@@ -97,7 +97,7 @@ def test_2a_sucesso_nao_tem_categoria_falha_no_resultado():
     categoria_falha=None - sem regressao no caminho feliz."""
     casa = _casa_mock("BTG Pactual Research", ok=True)
     with patch.object(research_mod, "CASAS", [casa]), \
-         patch.object(research_mod.store, "salvar_itens", return_value=True), \
+         patch.object(research_mod.store, "salvar_itens", return_value=(True, None)), \
          patch.object(research_mod, "registrar_tentativa"):
         resultado = research_mod.coletar_todas_disponiveis()
     _checar("2a ok=True", resultado["BTG Pactual Research"]["ok"] is True)
@@ -146,7 +146,7 @@ def test_2d_falha_de_persistencia_com_coleta_ok_usa_categoria_real_do_modulo_e_e
         "categoria_falha": xp_mod.categoria_ultima_falha,
     }
     with patch.object(research_mod, "CASAS", [casa]), \
-         patch.object(research_mod.store, "salvar_itens", return_value=False), \
+         patch.object(research_mod.store, "salvar_itens", return_value=(False, None)), \
          patch.object(research_mod, "registrar_tentativa"):
         resultado = research_mod.coletar_todas_disponiveis()
     _checar("2d ok=False (persistencia falhou)", resultado["XP Investimentos"]["ok"] is False)
@@ -263,7 +263,7 @@ def test_3g_excecao_na_verificacao_do_cooldown_nao_impede_coleta_nem_das_demais_
         return None
 
     with patch.object(research_mod, "CASAS", [casa_genial, casa_btg]), \
-         patch.object(research_mod.store, "salvar_itens", return_value=True), \
+         patch.object(research_mod.store, "salvar_itens", return_value=(True, None)), \
          patch.object(research_mod, "registrar_tentativa"), \
          patch.object(research_mod, "obter_status", side_effect=_obter_status_explode):
         resultado = research_mod.coletar_todas_disponiveis()

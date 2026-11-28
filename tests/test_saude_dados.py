@@ -597,6 +597,119 @@ def test_30_painel_aplica_sem_cron_autonomo_so_pros_coletores_da_lista():
         )
 
 
+def _nomes_registrados_por_macro():
+    """Nomes de coletor que data/macro.py passa pro 1o argumento de
+    registrar_tentativa, lidos da AST (nao por import/execucao - nada de
+    rede). So' literais: as chamadas com variavel (`nome_coletor`, em
+    obter_cenario_global) usam nomes ja' cobertos por outras entradas e
+    nao dao pra resolver estaticamente."""
+    import ast
+
+    caminho = Path(__file__).parent.parent / "data" / "macro.py"
+    arvore = ast.parse(caminho.read_text(encoding="utf-8"))
+    nomes = set()
+    for no in ast.walk(arvore):
+        if not isinstance(no, ast.Call):
+            continue
+        chamado = getattr(no.func, "id", None) or getattr(no.func, "attr", None)
+        if chamado != "registrar_tentativa" or not no.args:
+            continue
+        primeiro = no.args[0]
+        if isinstance(primeiro, ast.Constant) and isinstance(primeiro.value, str):
+            nomes.add(primeiro.value)
+    return nomes
+
+
+def test_31_todo_coletor_de_macro_que_registra_tentativa_aparece_no_painel():
+    """Bug real (auditoria completa 2026-11-26, achado na revisao da PR
+    #369): data/macro.py:obter_selic_meta_copom passou a chamar
+    registrar_tentativa("MACRO (BCB - Selic Copom)", ...) mas a entrada
+    nunca foi adicionada em REGISTRO_COLETORES - e obter_painel_saude()
+    itera ESTE registro, nunca a tabela coletores_status. Resultado: o
+    coletor gravava status e continuava 100% invisivel no painel, ou seja,
+    a instrumentacao nao resolvia nada na pratica.
+
+    Mesma ideia do test_17 (casas de research): derivar a lista esperada
+    da FONTE DE VERDADE - aqui, as chamadas reais de registrar_tentativa
+    em data/macro.py - em vez de repetir nomes a mao. Generaliza o
+    achado: qualquer linha de Saude nova que data/macro.py registrar sem
+    entrada no inventario quebra este teste."""
+    registrados_no_codigo = _nomes_registrados_por_macro()
+    _checar(
+        "31a a leitura da AST achou as chamadas de registrar_tentativa em data/macro.py",
+        len(registrados_no_codigo) >= 5,
+        f"(achou {sorted(registrados_no_codigo)})",
+    )
+    nomes_painel = {c["nome"] for c in saude_mod.REGISTRO_COLETORES}
+    faltando = registrados_no_codigo - nomes_painel
+    _checar(
+        "31b nenhum coletor de data/macro.py falta no inventario do painel",
+        not faltando,
+        f"faltando: {sorted(faltando)}",
+    )
+    _checar(
+        "31c especificamente 'MACRO (BCB - Selic Copom)' (plano B da Selic) esta registrado",
+        "MACRO (BCB - Selic Copom)" in nomes_painel,
+    )
+
+
+def test_32_linha_do_copom_e_separada_da_do_sgs_e_aparece_no_painel_montado():
+    """A linha do Copom (www.bcb.gov.br) nunca pode ser a mesma do SGS
+    (api.bcb.gov.br): registrar_tentativa faz upsert por `nome`, nome
+    igual faria uma sobrescrever o status da outra - e o Copom importa
+    justamente quando o SGS esta' quebrado. Aqui confirmamos as 2 linhas
+    distintas E que a nova de fato sai em obter_painel_saude()."""
+    por_nome = {c["nome"]: c for c in saude_mod.REGISTRO_COLETORES}
+    copom = por_nome.get("MACRO (BCB - Selic Copom)")
+    sgs = por_nome.get("MACRO (BCB - Selic)")
+    _checar("32a as 2 linhas existem e sao entradas distintas", copom is not None and sgs is not None)
+    _checar("32b fontes diferentes (nunca a mesma string de fonte)", copom["fonte"] != sgs["fonte"])
+    _checar("32c categoria Macro e instrumentado=True", copom["categoria"] == "Macro" and copom["instrumentado"] is True)
+
+    status_copom = {
+        "execucao_ok": True, "persistencia_ok": True, "parcial": False,
+        "registros_novos": 1, "ultimo_erro": None, "ultimo_sucesso_em": _ha(1),
+    }
+    with patch.object(saude_mod.coletores_status, "obter_todos_status",
+                      return_value={"MACRO (BCB - Selic Copom)": status_copom}):
+        painel = saude_mod.obter_painel_saude()
+    linha = next((item for item in painel if item["nome"] == "MACRO (BCB - Selic Copom)"), None)
+    _checar("32d a linha sai no painel montado (antes do fix nao saia de jeito nenhum)", linha is not None)
+    _checar(
+        "32e com tentativa recente de sucesso, o estado reflete o sucesso (nao AGUARDANDO_USO)",
+        linha["codigo_estado"].startswith("SUCESSO"),
+        linha["codigo_estado"],
+    )
+
+
+def test_33_falha_real_do_copom_aparece_como_alerta_mesmo_sendo_sob_demanda():
+    """Estar em _COLETORES_SOB_DEMANDA_SEM_CRON so' impede o falso-positivo
+    do SILENCIO (ver test_30) - uma falha REAL continua alertando, que e'
+    todo o motivo da instrumentacao existir."""
+    status_falha = {
+        "execucao_ok": False, "persistencia_ok": True, "parcial": False,
+        "registros_novos": 0, "ultimo_erro": "Timeout: site do BC fora",
+        "ultimo_sucesso_em": _ha(40), "ultima_tentativa_em": _ha(1),
+    }
+    with patch.object(saude_mod.coletores_status, "obter_todos_status",
+                      return_value={"MACRO (BCB - Selic Copom)": status_falha}):
+        painel = saude_mod.obter_painel_saude()
+    linha = next(item for item in painel if item["nome"] == "MACRO (BCB - Selic Copom)")
+    # o estado exato depende do texto do erro (aqui "Timeout" cai em
+    # FONTE_INDISPONIVEL, ver _TERMOS_INDISPONIBILIDADE) - o que este
+    # teste trava e' que a falha ALERTA, nunca vira AGUARDANDO_USO.
+    _checar(
+        "33a falha de execucao do Copom e' alerta de verdade (nunca mascarada por 'sob demanda')",
+        linha["alerta"] is True and linha["codigo_estado"] in saude_mod._ESTADOS_ALERTA,
+        f"({linha['codigo_estado']}, alerta={linha['alerta']})",
+    )
+    _checar(
+        "33b nunca classificada como silencio esperado quando houve falha real",
+        linha["codigo_estado"] != "AGUARDANDO_USO",
+        linha["codigo_estado"],
+    )
+
+
 if __name__ == "__main__":
     for nome, fn in list(globals().items()):
         if nome.startswith("test_") and callable(fn):

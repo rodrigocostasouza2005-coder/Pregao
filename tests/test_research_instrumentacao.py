@@ -38,7 +38,7 @@ def test_1a_sucesso_registra_execucao_ok_e_persistencia_ok():
     itens = [{"link": "https://x/1"}, {"link": "https://x/2"}]
     casa = _casa_fake(nome="Genial Analisa", fonte="analisa.genialinvestimentos.com.br", itens=itens)
     with patch.object(research_mod, "registrar_tentativa") as mock_reg, \
-         patch.object(research_mod.store, "salvar_itens", return_value=True):
+         patch.object(research_mod.store, "salvar_itens", return_value=(True, None)):
         n, ok = research_mod.coletar_casa(casa)
     _checar("1a retorna (2, True)", (n, ok) == (2, True), f"(n={n}, ok={ok})")
     _checar("1a chamou registrar_tentativa exatamente 1x", mock_reg.call_count == 1)
@@ -53,7 +53,7 @@ def test_1a_sucesso_registra_execucao_ok_e_persistencia_ok():
 def test_1b_persistencia_falha_registra_persistencia_ok_false():
     casa = _casa_fake(nome="XP Investimentos", fonte="conteudos.xpi.com.br (WP REST)", itens=[{"link": "https://x/1"}])
     with patch.object(research_mod, "registrar_tentativa") as mock_reg, \
-         patch.object(research_mod.store, "salvar_itens", return_value=False):
+         patch.object(research_mod.store, "salvar_itens", return_value=(False, None)):
         n, ok = research_mod.coletar_casa(casa)
     _checar("1b retorna (1, False) - fonte respondeu, gravacao falhou", (n, ok) == (1, False), f"(n={n}, ok={ok})")
     _, kwargs = mock_reg.call_args

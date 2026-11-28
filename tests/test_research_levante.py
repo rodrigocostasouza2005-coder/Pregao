@@ -114,7 +114,7 @@ def test_casa_registrada_e_coletada_pelo_fluxo_existente():
     assert casa["disponivel"] and casa["obter_relatorios"] is lv.obter_relatorios
     salvos = []
     with patch.object(lv, "permitido", return_value=True), patch.object(lv.requests, "get", return_value=_resp()), \
-         patch.object(research.store, "salvar_itens", side_effect=lambda itens: salvos.extend(itens) or True), \
+         patch.object(research.store, "salvar_itens", side_effect=lambda itens: salvos.extend(itens) or (True, None)), \
          patch.object(research, "registrar_tentativa", lambda *a, **k: None):
         n, ok = research.coletar_casa(casa)
     assert ok and n == 3 and {i["casa"] for i in salvos} == {"Levante Ideias de Investimentos"}

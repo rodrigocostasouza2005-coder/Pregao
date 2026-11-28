@@ -490,17 +490,29 @@ def obter_documentos_watchlist(tickers: list) -> tuple:
             logging.exception("Falha inesperada ao coletar documentos CVM para %s", ticker)
     todos.sort(key=lambda d: d["data"], reverse=True)
     persistencia_ok = True
+    falha_versionamento = None
     if todos:
-        persistencia_ok = salvar_documentos(todos)
+        persistencia_ok, falha_versionamento = salvar_documentos(todos)
     execucao_ok = len(falhas) < len(tickers)
+    # `falha_versionamento` (quando existe) e' uma coleta COMPLETA cujo
+    # histórico de versões não pôde ser arquivado - entra como `parcial`
+    # com o motivo real, na linha do PRÓPRIO CVM. Antes desta correção o
+    # CVM nunca lia esse sinal: ele ficava num estado de módulo de
+    # store.py e era consumido pela próxima casa de research que
+    # rodasse no mesmo processo, que reportava a falha do CVM como se
+    # fosse dela (bug real achado na revisão da PR #367).
+    erro_falhas = (
+        (f"falha em {len(falhas)}/{len(tickers)} ticker(s): " + ", ".join(falhas[:10]))
+        if falhas else (None if persistencia_ok else "falha ao persistir documentos CVM")
+    )
+    erro = " | ".join(parte for parte in (erro_falhas, falha_versionamento) if parte) or None
     registrar_tentativa(
         "CVM (watchlist)", "dados.cvm.gov.br (IPE/FCA - documentos por ticker)",
         execucao_ok=execucao_ok,
         persistencia_ok=persistencia_ok if execucao_ok else None,
         registros_novos=len(todos),
-        erro=(f"falha em {len(falhas)}/{len(tickers)} ticker(s): " + ", ".join(falhas[:10]))
-             if falhas else (None if persistencia_ok else "falha ao persistir documentos CVM"),
-        parcial=bool(falhas) and execucao_ok,
+        erro=erro,
+        parcial=(bool(falhas) or bool(falha_versionamento)) and execucao_ok,
         categoria="CVM",
     )
     return todos, falhas
@@ -560,9 +572,17 @@ def documento_confirmador(ticker: str, titulo: str, data_iso: str):
 _CASA_CVM = "CVM"
 
 
-def salvar_documentos(documentos: list) -> bool:
+def salvar_documentos(documentos: list) -> tuple[bool, str | None]:
     """Converte pro formato de data/research/store.salvar_itens (upsert
     em lote por link, mesmo mecanismo dos outros coletores de research).
+    Devolve `(persistencia_ok, falha_versionamento)`, repassando os 2
+    valores de store.salvar_itens - `falha_versionamento` e' None no caso
+    normal e, quando nao e', descreve uma falha TOTAL do versionamento
+    pra obter_documentos_watchlist registrar na PROPRIA linha de Saude
+    dos Dados do CVM ("CVM (watchlist)"). Esse 2o valor existe por causa
+    de um bug real achado na revisao da PR #367: o CVM usa o mesmo
+    store.salvar_itens das casas de research, e a falha de versionamento
+    de uma coleta do CVM era atribuida a' casa de research seguinte.
 
     Agrupa por 'link' ANTES de montar os itens (bug real corrigido,
     auditoria 2026-10-10): quando a watchlist tem 2+ tickers do mesmo
@@ -577,7 +597,7 @@ def salvar_documentos(documentos: list) -> bool:
     sobrescrito - a linha persistida ficava com so' 1 dos 2 tickers
     legitimamente associados ao documento."""
     if not documentos:
-        return True
+        return True, None
     por_link = {}
     for d in documentos:
         item = por_link.setdefault(d["link"], {

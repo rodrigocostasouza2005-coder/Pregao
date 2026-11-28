@@ -90,6 +90,14 @@
     },
     {
       "categoria": "Macro",
+      "fonte": "Banco Central (histórico Copom)",
+      "frequencia_esperada": "sob demanda (plano B do SGS)",
+      "idade_maxima_horas": 30,
+      "instrumentado": true,
+      "nome": "MACRO (BCB - Selic Copom)"
+    },
+    {
+      "categoria": "Macro",
       "fonte": "Banco Central (SGS)",
       "frequencia_esperada": "sob demanda (cache 4h)",
       "idade_maxima_horas": 30,

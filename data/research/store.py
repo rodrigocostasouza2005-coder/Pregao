@@ -11,6 +11,19 @@ from data.supabase_client import obter_cliente
 TTL_RECOLETA_MIN = 30
 RETENCAO_DIAS = 5
 
+# Tamanho do lote na consulta das versoes atuais feita por
+# _versionar_antes_do_upsert. Bug real (auditoria 2026-11-26): o
+# `select(...).in_("link", links)` era montado com TODOS os links do lote
+# de uma vez e o PostgREST recebe o filtro `in` na QUERY STRING - numa
+# coleta grande (CVM, ~700 documentos numa rodada; links de 100+
+# caracteres cada) a URL estourava antes de sair da maquina
+# (httpx.InvalidURL: "query too long", ou "JSON could not be generated"),
+# a excecao caia no except de melhor-esforco e NENHUMA versao anterior era
+# arquivada - silenciosamente, so' com um print no console. Dividir em
+# lotes mantem cada URL curta; 150 links por consulta deixa a query
+# string na casa de ~20 KB no pior caso realista, bem abaixo de qualquer
+# limite de cliente/servidor.
+_LOTE_CONSULTA_VERSIONAMENTO = 150
 
 def _linha_para_item(linha: dict) -> dict:
     """Converte uma linha do banco pro mesmo formato que os coletores
@@ -125,8 +138,28 @@ def contar_duplicados(itens: list) -> int:
     return len(links) - len(set(links))
 
 
-def salvar_itens(itens: list) -> bool:
-    """Upsert em lote por link. So envia as colunas de metadado (nunca
+def salvar_itens(itens: list) -> tuple[bool, str | None]:
+    """Upsert em lote por link. Devolve
+    `(persistencia_ok, falha_versionamento)`.
+
+    `falha_versionamento` e' None no caso normal e, quando nao e',
+    descreve uma falha TOTAL do versionamento (ver
+    _versionar_antes_do_upsert) - texto pronto pra quem chama repassar ao
+    SEU registrar_tentativa. Vai no RETORNO de proposito, nunca num
+    estado de modulo: a versao anterior desta correcao guardava a falha
+    numa global consumida depois (store.consumir_falha_versionamento) e
+    isso tinha 2 defeitos reais, achados na revisao independente da PR
+    #367 - (1) quem nao consumisse (data/cvm.py) deixava o residuo pra
+    tras e a PROXIMA casa de research reportava a falha do CVM como se
+    fosse dela, atribuicao errada na SAUDE DOS DADOS; (2) o servidor
+    Streamlit roda varias sessoes em threads do MESMO processo, que
+    compartilham a global - duas coletas concorrentes (ex: aba CVM numa
+    sessao e aba RESEARCH em outra) podiam sobrescrever/zerar o
+    resultado uma da outra antes do consumo. Com a informacao no retorno,
+    cada chamada carrega so' o proprio resultado e nao existe ordem de
+    chamadas nem estado compartilhado pra dar errado.
+
+    So envia as colunas de metadado (nunca
     resumo/modelo_resumo) - o upsert do PostgREST so mexe nas colunas
     presentes no payload, entao resumos ja salvos de uma coleta anterior
     nao sao apagados quando o item e' recoletado.
@@ -153,13 +186,13 @@ def salvar_itens(itens: list) -> bool:
     pra 'upsert falhou')."""
     cliente = obter_cliente()
     if cliente is None:
-        return False
+        return False, None
     if not itens:
-        return True
+        return True, None
     itens = list({it["link"]: it for it in itens}.values())
     agora = datetime.now(timezone.utc).isoformat()
 
-    _versionar_antes_do_upsert(cliente, itens)
+    falha_versionamento = _versionar_antes_do_upsert(cliente, itens)
 
     campos_presentes = [
         campo for campo in _CAMPOS_AMPLIADOS_CONTRATO
@@ -177,11 +210,11 @@ def salvar_itens(itens: list) -> bool:
     ]
     try:
         cliente.table("research_itens").upsert(linhas, on_conflict="link").execute()
-        return True
+        return True, falha_versionamento
     except Exception as exc:
         if not campos_presentes:
             print(f"[research.store] salvar_itens falhou ({len(linhas)} linha(s)): {exc!r}")
-            return False
+            return False, falha_versionamento
         print(
             f"[research.store] salvar_itens falhou com {campos_presentes!r} presente(s) "
             f"({len(linhas)} linha(s)): {exc!r} - tentando de novo sem essas colunas"
@@ -189,29 +222,67 @@ def salvar_itens(itens: list) -> bool:
         linhas_legado = [{k: v for k, v in linha.items() if k not in campos_presentes} for linha in linhas]
         try:
             cliente.table("research_itens").upsert(linhas_legado, on_conflict="link").execute()
-            return True
+            return True, falha_versionamento
         except Exception as exc2:
             print(f"[research.store] salvar_itens falhou mesmo sem {campos_presentes!r}: {exc2!r}")
-            return False
+            return False, falha_versionamento
 
 
-def _versionar_antes_do_upsert(cliente, itens: list) -> None:
+def _ler_versoes_atuais(cliente, links: list) -> tuple[list, int, int]:
+    """Linhas atuais de research_itens pros `links` dados, consultadas em
+    lotes de _LOTE_CONSULTA_VERSIONAMENTO (ver o comentario da constante:
+    um unico `in_` com todos os links estourava a URL em coleta grande).
+
+    Devolve (linhas, lotes_com_falha, total_de_lotes). Um lote que falha
+    nunca derruba os outros - versionar as versoes anteriores que DERAM
+    pra ler e' melhor que nao versionar nenhuma; o chamador usa a
+    contagem pra saber se a falha foi total (ai' sim ela e' devolvida pra
+    quem chamou, ver _versionar_antes_do_upsert/salvar_itens)."""
+    linhas = []
+    lotes_com_falha = 0
+    total_lotes = 0
+    for inicio in range(0, len(links), _LOTE_CONSULTA_VERSIONAMENTO):
+        fatia = links[inicio:inicio + _LOTE_CONSULTA_VERSIONAMENTO]
+        total_lotes += 1
+        try:
+            resp = cliente.table("research_itens").select("*").in_("link", fatia).execute()
+            linhas.extend(resp.data or [])
+        except Exception as exc:
+            lotes_com_falha += 1
+            print(
+                f"[research.store] versionamento: leitura das versoes atuais falhou no lote "
+                f"{total_lotes} ({len(fatia)} link(s)) (ignorado): {exc!r}"
+            )
+    return linhas, lotes_com_falha, total_lotes
+
+
+def _versionar_antes_do_upsert(cliente, itens: list) -> str | None:
     """Implementacao real de _arquivar_versao_anterior (ver docstring de
     salvar_itens) - funcao separada (nao inline) pra poder ser testada
     isolada, mockando so' `cliente`. Melhor esforco SEMPRE: qualquer
     excecao (leitura OU escrita) so' loga e retorna, nunca propaga -
-    quem chama (salvar_itens) sempre segue pro upsert principal."""
+    quem chama (salvar_itens) sempre segue pro upsert principal.
+
+    Devolve None quando deu pra consultar as versoes atuais (o caso
+    normal, inclusive quando so' ALGUNS lotes falharam) e a descricao da
+    falha quando TODOS os lotes falharam - ou seja, quando fatiar nao
+    resolveu. Esse texto sobe pelo retorno de salvar_itens ate' quem tem
+    o contexto pra registrar (nunca por estado de modulo - ver a
+    docstring de salvar_itens pros 2 bugs que isso causava)."""
     links = [it["link"] for it in itens if it.get("link")]
     if not links:
-        return
-    try:
-        resp = cliente.table("research_itens").select("*").in_("link", links).execute()
-        existentes = resp.data or []
-    except Exception as exc:
-        print(f"[research.store] versionamento: leitura das versoes atuais falhou (ignorado): {exc!r}")
-        return
+        return None
+    existentes, lotes_com_falha, total_lotes = _ler_versoes_atuais(cliente, links)
+    falha = None
+    if lotes_com_falha and lotes_com_falha == total_lotes:
+        falha = (
+            f"VERSIONAMENTO: consulta das versoes atuais falhou em {lotes_com_falha}/"
+            f"{total_lotes} lote(s) de ate' {_LOTE_CONSULTA_VERSIONAMENTO} links "
+            f"({len(links)} links no total) - nenhuma versao anterior foi arquivada "
+            "nesta coleta (upsert principal nao foi afetado)"
+        )
     if not existentes:
-        return
+        return falha
     por_link_novo = {it["link"]: it for it in itens}
     agora = datetime.now(timezone.utc).isoformat()
     linhas_historico = []
@@ -231,7 +302,7 @@ def _versionar_antes_do_upsert(cliente, itens: list) -> None:
             "substituido_em": agora,
         })
     if not linhas_historico:
-        return
+        return falha
     try:
         cliente.table("research_itens_historico").insert(linhas_historico).execute()
         print(f"[research.store] versionamento: {len(linhas_historico)} versao(oes) anterior(es) arquivada(s)")
@@ -240,6 +311,7 @@ def _versionar_antes_do_upsert(cliente, itens: list) -> None:
         # existir ainda no banco de quem esta rodando - versionamento e'
         # aditivo/melhor-esforco, nunca bloqueia o upsert principal.
         print(f"[research.store] versionamento: insert no historico falhou (tabela pode nao existir ainda, ignorado): {exc!r}")
+    return falha
 
 
 # Nord (data/research/nord.py) não tem RSS - descoberta é via sitemap/
