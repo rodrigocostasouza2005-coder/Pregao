@@ -364,6 +364,34 @@ REGISTRO_COLETORES = [
         "idade_maxima_horas": 6, "instrumentado": True,
     },
     {
+        # linha nova (auditoria 2026-11-26, continuacao da missao Selic
+        # Copom/PR #369): coletor_local.py:main ja' chamava
+        # registrar_tentativa("NEWS (resumos)", ...) desde a reformulacao
+        # editorial do Market News (PR #29), mas a entrada nunca existia
+        # neste inventario - mesmo gap de classe (tentativa gravada,
+        # painel nunca mostrava a linha) do Selic Copom, so' mais antigo.
+        # Pre-gera os resumos de IA (Groq) + extracao de materia pra NEWS
+        # (Brasil/Internacional) ANTES de qualquer usuario abrir a aba -
+        # caminho de codigo DIFERENTE de "NEWS (Brasil)"/"NEWS
+        # (Internacional)" acima (que medem o agregado obter_top_mercado*
+        # chamado pela UI, nao a pre-geracao): pode falhar isolado (ex:
+        # GROQ_API_KEY ausente so' quebra o resumo, nao a materia) sem
+        # aparecer em nenhuma das 2 linhas de NEWS existentes. Tem cron
+        # real (coletor_local.py, tanto o Agendador de Tarefas local
+        # seg-sex 07-20h quanto .github/workflows/coletores-nuvem.yml, o
+        # mesmo script na nuvem a cada ~30min seg-sex 07-20h BRT) - por
+        # isso NAO entra em _COLETORES_SOB_DEMANDA_SEM_CRON, mesmo padrao
+        # de "CALENDARIO"/casas de Research abaixo. Sem "leitor" dedicado
+        # de proposito: a chamada a registrar_tentativa ja' existe ha'
+        # muito tempo (PR #29), entao coletores_status ja' tem historico
+        # real - nao e' o caso HIBRIDO das casas de Research (que
+        # precisavam de fallback pra dado persistido antes da
+        # instrumentacao existir).
+        "nome": "NEWS (resumos)", "fonte": "Groq + extração de matéria",
+        "categoria": "Noticias", "frequencia_esperada": "coletor_local.py, ~30min (seg-sex 07-20h)",
+        "idade_maxima_horas": 48, "instrumentado": True,
+    },
+    {
         "nome": "MERCADO", "fonte": "yfinance (cotacoes em lote)",
         "categoria": "Cotacoes", "frequencia_esperada": "sob demanda (cache 90s)",
         "idade_maxima_horas": 2, "instrumentado": True,
@@ -630,6 +658,31 @@ REGISTRO_COLETORES = [
         "categoria": "Research", "frequencia_esperada": "coletor_local.py, ~30min (seg-sex 07-20h)",
         "idade_maxima_horas": 120, "instrumentado": True,
         "leitor": _leitor_hibrido("Levante Ideias de Investimentos", _leitor_research("Levante Ideias de Investimentos")),
+    },
+    {
+        # linha nova (auditoria 2026-11-26, continuacao da missao Selic
+        # Copom/PR #369): data/x_radar/__init__.py:executar_ciclo ja'
+        # chama registrar_tentativa("X Radar (Inteligência Social)", ...)
+        # em 3 pontos (sem credencial/sucesso/excecao, ver PR #202) desde
+        # 2026-10-30, mas a entrada nunca existia neste inventario - mesmo
+        # gap de classe do Selic Copom. Diferente das casas de Research
+        # HIBRIDAS acima: nao tinha NENHUM dado persistido antes desta
+        # instrumentacao (feature nasceu ja' instrumentada), entao sem
+        # "leitor" dedicado mesmo (direto de coletores_status, como CVM
+        # (DRE trimestral)/SEC EDGAR acima). Tem cron real e INCONDICIONAL
+        # (jobs/coordenador.py:_rodar_radar_x, chamado pelo mesmo
+        # .github/workflows/coletores-nuvem.yml a cada ~30min seg-sex
+        # 07-20h BRT, step com `if: always()`) - roda mesmo sem
+        # X_BEARER_TOKEN configurado (registra tentativa com
+        # execucao_ok=True e motivo exato "api.x.com (desligado)" nesse
+        # caso, nunca tenta rede) - por isso NAO entra em
+        # _COLETORES_SOB_DEMANDA_SEM_CRON: o silencio nunca deveria passar
+        # de ~30min mesmo com o conector desligado por falta de credencial
+        # (custo de API nao aprovado, ver docs/x-radar-inteligencia-
+        # social-20261030.md).
+        "nome": "X Radar (Inteligência Social)", "fonte": "api.x.com (busca recente, filtrada por universo/contas monitoradas)",
+        "categoria": "Research", "frequencia_esperada": ".github/workflows/coletores-nuvem.yml, ~30min (seg-sex 07-20h BRT)",
+        "idade_maxima_horas": 48, "instrumentado": True,
     },
     {
         "nome": "CALENDARIO", "fonte": "RI das empresas + NEWS + prazo CVM",

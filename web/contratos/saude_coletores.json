@@ -41,6 +41,14 @@
       "nome": "NEWS (ticker único)"
     },
     {
+      "categoria": "Noticias",
+      "fonte": "Groq + extração de matéria",
+      "frequencia_esperada": "coletor_local.py, ~30min (seg-sex 07-20h)",
+      "idade_maxima_horas": 48,
+      "instrumentado": true,
+      "nome": "NEWS (resumos)"
+    },
+    {
       "categoria": "Cotacoes",
       "fonte": "yfinance (cotacoes em lote)",
       "frequencia_esperada": "sob demanda (cache 90s)",
@@ -271,6 +279,14 @@
       "idade_maxima_horas": 120,
       "instrumentado": true,
       "nome": "Levante Ideias de Investimentos"
+    },
+    {
+      "categoria": "Research",
+      "fonte": "api.x.com (busca recente, filtrada por universo/contas monitoradas)",
+      "frequencia_esperada": ".github/workflows/coletores-nuvem.yml, ~30min (seg-sex 07-20h BRT)",
+      "idade_maxima_horas": 48,
+      "instrumentado": true,
+      "nome": "X Radar (Inteligência Social)"
     },
     {
       "categoria": "Calendario",
