@@ -125,7 +125,7 @@ def test_7_watchlist_so_salva_quando_ha_documento():
     salvou = []
     with patch.object(cvm_mod, "obter_cnpj", return_value=None), \
          patch.object(cvm_mod, "_documentos_brutos", return_value=[]), \
-         patch.object(cvm_mod, "salvar_documentos", side_effect=lambda docs: salvou.append(docs) or True):
+         patch.object(cvm_mod, "salvar_documentos", side_effect=lambda docs: salvou.append(docs) or (True, None)):
         documentos, falhas = cvm_mod.obter_documentos_watchlist(["MELI34"])
     _checar("7a nenhum documento (sem CNPJ) -> lista vazia, sem falha reportada (fonte respondeu)",
              documentos == [] and falhas == [])
@@ -141,8 +141,8 @@ def test_8_mesmo_documento_em_2_tickers_do_mesmo_emissor_mantem_os_2_tickers():
     ticker (tickers=[ticker]) e store.salvar_itens deduplicava por link
     mantendo so' a ULTIMA ocorrencia - o outro ticker era perdido."""
     itens_salvos = []
-    with patch.object(cvm_mod.store, "salvar_itens", side_effect=lambda itens: itens_salvos.append(itens) or True):
-        ok = cvm_mod.salvar_documentos([
+    with patch.object(cvm_mod.store, "salvar_itens", side_effect=lambda itens: itens_salvos.append(itens) or (True, None)):
+        ok, _falha = cvm_mod.salvar_documentos([
             {"ticker": "PETR3", "assunto": "Fato Relevante - Acordo X", "data": "2026-10-01",
              "tipo": "FATO_RELEVANTE", "link": "https://cvm/doc/123"},
             {"ticker": "PETR4", "assunto": "Fato Relevante - Acordo X", "data": "2026-10-01",
@@ -159,7 +159,7 @@ def test_8_mesmo_documento_em_2_tickers_do_mesmo_emissor_mantem_os_2_tickers():
 
 def test_9_documentos_de_links_diferentes_continuam_itens_separados():
     itens_salvos = []
-    with patch.object(cvm_mod.store, "salvar_itens", side_effect=lambda itens: itens_salvos.append(itens) or True):
+    with patch.object(cvm_mod.store, "salvar_itens", side_effect=lambda itens: itens_salvos.append(itens) or (True, None)):
         cvm_mod.salvar_documentos([
             {"ticker": "PETR4", "assunto": "Fato Relevante A", "data": "2026-10-01",
              "tipo": "FATO_RELEVANTE", "link": "https://cvm/doc/1"},
@@ -437,7 +437,7 @@ def test_17_excecao_em_ticker_nao_aborta_watchlist_cvm():
     doc = {"ticker": "VALE3", "data": "2026-10-13", "tipo": "FATO RELEVANTE", "assunto": "teste"}
     with (
         patch.object(cvm_mod, "obter_documentos_cvm", side_effect=[RuntimeError("falha isolada"), [doc]]),
-        patch.object(cvm_mod, "salvar_documentos", return_value=True),
+        patch.object(cvm_mod, "salvar_documentos", return_value=(True, None)),
         patch.object(cvm_mod, "logging") as mock_logging,
     ):
         todos, falhas = cvm_mod.obter_documentos_watchlist(["BAD1", "VALE3"])
@@ -455,7 +455,7 @@ def test_9_watchlist_registra_sucesso_e_persistencia():
         "link": "https://cvm.example/doc.pdf", "destaque": True,
     }
     with patch.object(cvm_mod, "obter_documentos_cvm", return_value=[documento]), \
-         patch.object(cvm_mod, "salvar_documentos", return_value=True), \
+         patch.object(cvm_mod, "salvar_documentos", return_value=(True, None)), \
          patch.object(cvm_mod, "registrar_tentativa") as registrar:
         documentos, falhas = cvm_mod.obter_documentos_watchlist(["PETR4"])
     _checar("9a watchlist retorna documento e sem falhas", len(documentos) == 1 and falhas == [])
@@ -476,7 +476,7 @@ def test_10_watchlist_registra_coleta_parcial_quando_ticker_falha():
     }
     with patch.object(cvm_mod, "obter_documentos_cvm",
                       side_effect=lambda ticker: [documento] if ticker == "PETR4" else None), \
-         patch.object(cvm_mod, "salvar_documentos", return_value=True), \
+         patch.object(cvm_mod, "salvar_documentos", return_value=(True, None)), \
          patch.object(cvm_mod, "registrar_tentativa") as registrar:
         documentos, falhas = cvm_mod.obter_documentos_watchlist(["PETR4", "VALE3"])
     kwargs = registrar.call_args.kwargs
@@ -485,3 +485,50 @@ def test_10_watchlist_registra_coleta_parcial_quando_ticker_falha():
     _checar("10b painel registra coleta parcial, sem chamar de sucesso completo",
             kwargs.get("execucao_ok") is True and kwargs.get("parcial") is True and
             "1/2 ticker(s)" in kwargs.get("erro", ""))
+
+
+# ============================================================
+# Falha de versionamento do CVM registrada NA LINHA DO CVM (bug real
+# achado na revisao independente da PR #367): data/cvm.py usa o MESMO
+# store.salvar_itens das casas de research. Na 1a versao da correcao o
+# motivo da falha ficava num estado de modulo de store.py pra ser
+# consumido depois, e o CVM nunca consumia - a falha (a) nunca era
+# registrada em lugar nenhum e (b) ficava de residuo pra proxima casa de
+# research do mesmo processo, que a reportava como se fosse erro proprio
+# (atribuicao errada real na SAUDE DOS DADOS). Agora o motivo volta no
+# RETORNO de salvar_itens/salvar_documentos e o CVM registra o seu.
+# ============================================================
+
+def test_11_falha_de_versionamento_do_cvm_e_registrada_na_linha_do_cvm():
+    _limpar_cache()
+    documento = {
+        "ticker": "PETR4", "data": "2026-11-26", "tipo": "FATO_RELEVANTE",
+        "assunto": "Fato Relevante X", "link": "https://cvm.example/doc.pdf",
+    }
+    motivo = "VERSIONAMENTO: consulta das versoes atuais falhou em 5/5 lote(s)"
+    with patch.object(cvm_mod, "obter_documentos_cvm", return_value=[documento]), \
+         patch.object(cvm_mod, "salvar_documentos", return_value=(True, motivo)), \
+         patch.object(cvm_mod, "registrar_tentativa") as registrar:
+        documentos, falhas = cvm_mod.obter_documentos_watchlist(["PETR4"])
+    kwargs = registrar.call_args.kwargs
+    _checar("11a coleta em si nao e' rebaixada (documento coletado e persistido)",
+            len(documentos) == 1 and falhas == [] and kwargs.get("execucao_ok") is True
+            and kwargs.get("persistencia_ok") is True)
+    _checar("11b a falha de versionamento chega a registrar_tentativa DO CVM",
+            kwargs.get("parcial") is True and motivo in (kwargs.get("erro") or ""),
+            f"(kwargs={kwargs})")
+
+
+def test_12_versionamento_ok_no_cvm_nunca_marca_parcial():
+    _limpar_cache()
+    documento = {
+        "ticker": "PETR4", "data": "2026-11-26", "tipo": "FATO_RELEVANTE",
+        "assunto": "Fato Relevante X", "link": "https://cvm.example/doc.pdf",
+    }
+    with patch.object(cvm_mod, "obter_documentos_cvm", return_value=[documento]), \
+         patch.object(cvm_mod, "salvar_documentos", return_value=(True, None)), \
+         patch.object(cvm_mod, "registrar_tentativa") as registrar:
+        cvm_mod.obter_documentos_watchlist(["PETR4"])
+    kwargs = registrar.call_args.kwargs
+    _checar("12 caminho normal continua sucesso completo (nada de parcial sem motivo real)",
+            kwargs.get("parcial") is False and kwargs.get("erro") is None, f"(kwargs={kwargs})")

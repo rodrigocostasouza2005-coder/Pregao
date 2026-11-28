@@ -151,7 +151,7 @@ def test_2a_item_com_publicado_em_inclui_a_coluna():
     itens = [{"link": "https://yt/1", "casa": "Genial (Lives)", "titulo": "Morning Call", "data": "2026-10-08",
               "publicado_em": "2026-10-08T08:30:00+00:00", "autor": "Morning Call", "tipo": "LIVE", "tickers": []}]
     with patch.object(store_mod, "obter_cliente", return_value=cliente):
-        ok = store_mod.salvar_itens(itens)
+        ok, _falha = store_mod.salvar_itens(itens)
     payload = cliente.table.return_value.upsert.call_args_list[0].args[0]
     _checar("2a upsert bem-sucedido -> True", ok is True)
     _checar("2b payload inclui publicado_em quando o item tem o campo", payload[0].get("publicado_em") == "2026-10-08T08:30:00+00:00")
@@ -180,7 +180,7 @@ def test_2c_coluna_ausente_no_banco_cai_pro_retry_sem_ela():
     itens = [{"link": "https://yt/2", "casa": "Genial (Lives)", "titulo": "Fechamento", "data": "2026-10-08",
               "publicado_em": "2026-10-08T20:00:00+00:00", "autor": "Fechamento de Mercado", "tipo": "LIVE", "tickers": []}]
     with patch.object(store_mod, "obter_cliente", return_value=cliente):
-        ok = store_mod.salvar_itens(itens)
+        ok, _falha = store_mod.salvar_itens(itens)
     _checar("2e 1a falha (coluna ausente) nao derruba a coleta - retry funciona", ok is True)
     _checar("2f exatamente 2 tentativas de upsert (1a com a coluna, retry sem ela)", cliente.table.return_value.upsert.call_count == 2)
     payload_retry = cliente.table.return_value.upsert.call_args_list[1].args[0]
@@ -192,7 +192,7 @@ def test_2d_erro_persistente_mesmo_sem_a_coluna_retorna_false():
     itens = [{"link": "https://yt/3", "casa": "Genial (Lives)", "titulo": "X", "data": "2026-10-08",
               "publicado_em": "2026-10-08T20:00:00+00:00", "autor": "", "tipo": "LIVE", "tickers": []}]
     with patch.object(store_mod, "obter_cliente", return_value=cliente):
-        ok = store_mod.salvar_itens(itens)
+        ok, _falha = store_mod.salvar_itens(itens)
     _checar("2h falha persistente (mesmo apos retry) -> False, nunca excecao propagada", ok is False)
 
 
@@ -218,7 +218,7 @@ def test_2f_mesmo_link_repetido_no_lote_colapsa_pra_1_linha_mantendo_a_ultima():
         {"link": "https://x.com/dup", "casa": "XP Investimentos", "titulo": "Versão final (mantida)", "data": "2026-10-16", "autor": "", "tipo": "ESTRATEGIA", "tickers": ["PETR4"]},
     ]
     with patch.object(store_mod, "obter_cliente", return_value=cliente):
-        ok = store_mod.salvar_itens(itens)
+        ok, _falha = store_mod.salvar_itens(itens)
     payload = cliente.table.return_value.upsert.call_args_list[0].args[0]
     _checar("2k upsert OK com link duplicado no lote de entrada", ok is True)
     _checar("2l payload tem so' 2 linhas (3 itens, 1 link repetido)", len(payload) == 2, f"(len={len(payload)})")
