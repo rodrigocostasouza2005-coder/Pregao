@@ -710,6 +710,59 @@ def test_33_falha_real_do_copom_aparece_como_alerta_mesmo_sendo_sob_demanda():
     )
 
 
+def _nomes_registrados_por_ast(caminho_relativo):
+    """Generaliza `_nomes_registrados_por_macro` (test_31) pra qualquer
+    arquivo-fonte: le' via AST (nunca import/execucao, nada de rede) os
+    literais passados ao 1o argumento de toda chamada a
+    `registrar_tentativa` nele. So' literais - chamada com variavel nao
+    da pra resolver estaticamente, mesma limitacao documentada la'."""
+    import ast
+
+    caminho = Path(__file__).parent.parent / caminho_relativo
+    arvore = ast.parse(caminho.read_text(encoding="utf-8"))
+    nomes = set()
+    for no in ast.walk(arvore):
+        if not isinstance(no, ast.Call):
+            continue
+        chamado = getattr(no.func, "id", None) or getattr(no.func, "attr", None)
+        if chamado != "registrar_tentativa" or not no.args:
+            continue
+        primeiro = no.args[0]
+        if isinstance(primeiro, ast.Constant) and isinstance(primeiro.value, str):
+            nomes.add(primeiro.value)
+    return nomes
+
+
+def test_34_todo_coletor_de_coletor_local_que_registra_tentativa_aparece_no_painel():
+    """Mesma classe de bug do test_31 (auditoria 2026-11-26, varredura
+    completa de todos os nomes literais passados a registrar_tentativa
+    em data/**, jobs/*.py e coletor_local.py contra REGISTRO_COLETORES),
+    achada num 2o arquivo: coletor_local.py:main ja' chamava
+    registrar_tentativa("NEWS (resumos)", ...) desde a reformulacao
+    editorial do Market News (PR #29) - bem antes da instrumentacao do
+    Selic Copom - mas a entrada nunca foi adicionada aqui. Mesma ideia:
+    derivar a lista esperada da FONTE DE VERDADE (as chamadas reais em
+    coletor_local.py) em vez de repetir nomes a mao - generaliza a
+    protecao pra qualquer nome novo que este arquivo passar a registrar."""
+    registrados_no_codigo = _nomes_registrados_por_ast("coletor_local.py")
+    _checar(
+        "34a a leitura da AST achou as chamadas de registrar_tentativa em coletor_local.py",
+        len(registrados_no_codigo) >= 2,
+        f"(achou {sorted(registrados_no_codigo)})",
+    )
+    nomes_painel = {c["nome"] for c in saude_mod.REGISTRO_COLETORES}
+    faltando = registrados_no_codigo - nomes_painel
+    _checar(
+        "34b nenhum coletor de coletor_local.py falta no inventario do painel",
+        not faltando,
+        f"faltando: {sorted(faltando)}",
+    )
+    _checar(
+        "34c especificamente 'NEWS (resumos)' (pre-geracao de resumos de IA) esta registrado",
+        "NEWS (resumos)" in nomes_painel,
+    )
+
+
 if __name__ == "__main__":
     for nome, fn in list(globals().items()):
         if nome.startswith("test_") and callable(fn):

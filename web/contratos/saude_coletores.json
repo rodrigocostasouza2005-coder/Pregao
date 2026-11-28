@@ -41,6 +41,14 @@
       "nome": "NEWS (ticker único)"
     },
     {
+      "categoria": "Noticias",
+      "fonte": "Groq + extração de matéria",
+      "frequencia_esperada": "coletor_local.py, ~30min (seg-sex 07-20h)",
+      "idade_maxima_horas": 48,
+      "instrumentado": true,
+      "nome": "NEWS (resumos)"
+    },
+    {
       "categoria": "Cotacoes",
       "fonte": "yfinance (cotacoes em lote)",
       "frequencia_esperada": "sob demanda (cache 90s)",
