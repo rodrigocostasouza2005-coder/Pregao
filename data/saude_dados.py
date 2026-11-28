@@ -277,6 +277,18 @@ def _leitor_hibrido(nome: str, leitor_fallback):
 # - "EQUITY (Fundamentos)" (data/prices.py:obter_indicadores, tk.info):
 #   so' ui/analises_tab.py (aba Fundamentos) - nenhum jobs/*.py ou
 #   coletor_local.py chama obter_indicadores.
+# - "MACRO (BCB - Selic Copom)" (data/macro.py:obter_selic_meta_copom,
+#   historico oficial de reunioes em www.bcb.gov.br): e' o PLANO B da meta
+#   Selic, e so' roda quando o plano A ja' falhou. jobs/morning_call.py
+#   passa a funcao como provedor, mas data/morning_call_editorial.py so'
+#   chama _selic_pelo_copom() quando a serie do SGS (plano A, linha
+#   "MACRO (BCB - Selic)") vem vazia/implausivel - numa semana em que o
+#   SGS funciona, o cron diario NUNCA toca nesta fonte. Fora disso, so'
+#   ui/macro_tab.py:_copom_vigente (usuario abrindo a aba MACRO).
+#   Silencio aqui e' o estado NORMAL e saudavel (significa "o SGS esta'
+#   de pe'"), nunca dado desatualizado - mesma classe de falso-positivo
+#   da investigacao 2026-11-19. Falha de verdade (tentativa com
+#   execucao_ok=False) continua reportada normalmente.
 #
 # Os demais coletores com frequencia_esperada "sob demanda" (MACRO (BCB/
 # Selic/CDI/Focus IPCA/Focus Selic/ANBIMA/Cenário Global), CVM/CVM (FCA)/
@@ -295,6 +307,7 @@ _COLETORES_SOB_DEMANDA_SEM_CRON = frozenset({
     "SEC EDGAR (XBRL)",
     "EARNINGS REVIEWER (persistencia)",
     "EQUITY (Fundamentos)",
+    "MACRO (BCB - Selic Copom)",
 })
 
 
@@ -406,6 +419,29 @@ REGISTRO_COLETORES = [
     {
         "nome": "MACRO (BCB - Selic)", "fonte": "Banco Central (SGS)",
         "categoria": "Macro", "frequencia_esperada": "sob demanda (cache 4h)",
+        "idade_maxima_horas": 30, "instrumentado": True,
+    },
+    {
+        # Linha nova (auditoria completa 2026-11-26): data/macro.py:
+        # obter_selic_meta_copom passou a chamar registrar_tentativa, mas
+        # sem esta entrada o coletor continuava 100% invisivel no painel -
+        # obter_painel_saude() itera ESTE registro, nunca a tabela
+        # coletores_status (mesma classe de gap do achado 2026-10-22 com
+        # BTG/Monte Bravo, ver test_17 em tests/test_saude_dados.py).
+        #
+        # Linha SEPARADA de "MACRO (BCB - Selic)" de proposito: e' a mesma
+        # informacao (meta Selic) por uma fonte DIFERENTE (www.bcb.gov.br,
+        # historico de reunioes do Copom, vs api.bcb.gov.br/SGS) e
+        # registrar_tentativa faz upsert por `nome` - nome igual faria uma
+        # sobrescrever o status da outra. Como e' o plano B acionado
+        # justamente quando o SGS cai, ela importa mais exatamente no
+        # momento em que a outra linha esta' vermelha.
+        #
+        # Esta' em _COLETORES_SOB_DEMANDA_SEM_CRON (ver justificativa la'):
+        # silencio e' o estado normal (o cron diario so' a aciona se o SGS
+        # falhar), entao nao pode virar DADOS_DESATUALIZADOS sozinho.
+        "nome": "MACRO (BCB - Selic Copom)", "fonte": "Banco Central (histórico Copom)",
+        "categoria": "Macro", "frequencia_esperada": "sob demanda (plano B do SGS)",
         "idade_maxima_horas": 30, "instrumentado": True,
     },
     {
