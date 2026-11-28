@@ -763,6 +763,31 @@ def test_34_todo_coletor_de_coletor_local_que_registra_tentativa_aparece_no_pain
     )
 
 
+def test_35_todo_coletor_de_x_radar_que_registra_tentativa_aparece_no_painel():
+    """Mesma classe de bug do test_31/test_34, achada num 3o arquivo:
+    data/x_radar/__init__.py:executar_ciclo ja' chama registrar_tentativa
+    ("X Radar (Inteligência Social)", ...) em 3 pontos (sem credencial,
+    sucesso e excecao - ver PR #202) desde 2026-10-30, mas a entrada nunca
+    foi adicionada aqui. Mesma ideia de derivar da FONTE DE VERDADE."""
+    registrados_no_codigo = _nomes_registrados_por_ast("data/x_radar/__init__.py")
+    _checar(
+        "35a a leitura da AST achou as chamadas de registrar_tentativa em data/x_radar/__init__.py",
+        len(registrados_no_codigo) >= 1,
+        f"(achou {sorted(registrados_no_codigo)})",
+    )
+    nomes_painel = {c["nome"] for c in saude_mod.REGISTRO_COLETORES}
+    faltando = registrados_no_codigo - nomes_painel
+    _checar(
+        "35b nenhum coletor de data/x_radar/__init__.py falta no inventario do painel",
+        not faltando,
+        f"faltando: {sorted(faltando)}",
+    )
+    _checar(
+        "35c especificamente 'X Radar (Inteligência Social)' esta registrado",
+        "X Radar (Inteligência Social)" in nomes_painel,
+    )
+
+
 if __name__ == "__main__":
     for nome, fn in list(globals().items()):
         if nome.startswith("test_") and callable(fn):

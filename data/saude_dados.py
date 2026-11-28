@@ -660,6 +660,31 @@ REGISTRO_COLETORES = [
         "leitor": _leitor_hibrido("Levante Ideias de Investimentos", _leitor_research("Levante Ideias de Investimentos")),
     },
     {
+        # linha nova (auditoria 2026-11-26, continuacao da missao Selic
+        # Copom/PR #369): data/x_radar/__init__.py:executar_ciclo ja'
+        # chama registrar_tentativa("X Radar (Inteligência Social)", ...)
+        # em 3 pontos (sem credencial/sucesso/excecao, ver PR #202) desde
+        # 2026-10-30, mas a entrada nunca existia neste inventario - mesmo
+        # gap de classe do Selic Copom. Diferente das casas de Research
+        # HIBRIDAS acima: nao tinha NENHUM dado persistido antes desta
+        # instrumentacao (feature nasceu ja' instrumentada), entao sem
+        # "leitor" dedicado mesmo (direto de coletores_status, como CVM
+        # (DRE trimestral)/SEC EDGAR acima). Tem cron real e INCONDICIONAL
+        # (jobs/coordenador.py:_rodar_radar_x, chamado pelo mesmo
+        # .github/workflows/coletores-nuvem.yml a cada ~30min seg-sex
+        # 07-20h BRT, step com `if: always()`) - roda mesmo sem
+        # X_BEARER_TOKEN configurado (registra tentativa com
+        # execucao_ok=True e motivo exato "api.x.com (desligado)" nesse
+        # caso, nunca tenta rede) - por isso NAO entra em
+        # _COLETORES_SOB_DEMANDA_SEM_CRON: o silencio nunca deveria passar
+        # de ~30min mesmo com o conector desligado por falta de credencial
+        # (custo de API nao aprovado, ver docs/x-radar-inteligencia-
+        # social-20261030.md).
+        "nome": "X Radar (Inteligência Social)", "fonte": "api.x.com (busca recente, filtrada por universo/contas monitoradas)",
+        "categoria": "Research", "frequencia_esperada": ".github/workflows/coletores-nuvem.yml, ~30min (seg-sex 07-20h BRT)",
+        "idade_maxima_horas": 48, "instrumentado": True,
+    },
+    {
         "nome": "CALENDARIO", "fonte": "RI das empresas + NEWS + prazo CVM",
         "categoria": "Calendario", "frequencia_esperada": "coletor_local.py, ~30min (seg-sex 07-20h)",
         "idade_maxima_horas": 48, "instrumentado": True,
