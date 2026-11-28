@@ -4,6 +4,14 @@
 Usa somente a página pública oficial de Carteira Recomendada de Ações.
 Não confunde recomendações genéricas por setor com composição de carteiras.
 Falhas de fonte, mês incorreto ou parsing parcial são rejeitados.
+
+Mesmo domínio (e mesmo WAF Akamai) do coletor de relatórios — ver a
+docstring de `data/research/genial.py` para o histórico completo do
+bloqueio. Rechecado com rede real em 2026-11-28: `_get(LISTAGEM_URL)`
+devolveu None após as 3 tentativas (81.1s) — `curl_chrome` e
+`curl_chrome_retry` com timeout de 23s "with 0 bytes received", e
+`requests` com ReadTimeout em 18s. Bloqueio externo inalterado; não há
+nada de código a corrigir aqui.
 """
 import re
 import time

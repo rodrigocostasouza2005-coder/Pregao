@@ -232,7 +232,8 @@ anteriores registradas em `sql/research.sql` e em
 **Ressalva importante para a decisão:** aplicar a migration é
 **necessário, não suficiente**. Hoje não existe fonte ATIVA escrevendo nessa
 tabela — `data/research/historico.py:COLETA_GENIAL_ATIVA = False` (coletor da
-Genial desativado por bloqueio externo) e a Genial é a única casa com dado
+Genial desativado por bloqueio externo, **reconfirmado com rede real em
+2026-11-28** — ver a seção abaixo) e a Genial é a única casa com dado
 estruturado de recomendação/preço-alvo pronto. Depois de aplicada, a tabela
 existe e fica vazia até alguma fonte voltar a alimentá-la; nada é preenchido
 retroativamente. O ganho imediato é parar de gerar `PGRST205` e sair do
@@ -246,3 +247,82 @@ filtra `.eq("casa", casa)`, essa chamada retornaria `[]` mesmo com histórico
 salvo. Não é observável hoje (a tabela não existe, então tudo retorna vazio
 de qualquer jeito) e virará um bug real no dia em que a migration for
 aplicada e a tabela tiver linhas. Decisão de corrigir: do Rodrigo.
+
+---
+
+## RECHECAGEM DO BLOQUEIO DA GENIAL — `COLETA_GENIAL_ATIVA` (2026-11-28)
+
+**Conclusão: AINDA BLOQUEADO. A flag permanece `False`. Não há nada de
+código a corrigir — é bloqueio externo, não decisão de produto.**
+
+Investigação pedida porque o bloqueio do BTG tinha acabado recentemente e
+valia checar se o da Genial também. Checado de verdade, não por suposição.
+
+### Por que estava `False` (histórico, não hipótese)
+
+A flag nasceu já em `False` no commit `81d0082` (2026-11-03), com o motivo
+no próprio comentário: *"bloqueios externos persistentes impedem
+atualização"*. Nunca houve um estado "ligada e depois desligada por
+decisão" — a desativação é a consolidação de um bloqueio técnico mapeado
+desde 2026-09-23 e documentado em detalhe na docstring de
+`data/research/genial.py`: WAF Akamai em `analisa.genialinvestimentos.com.br`,
+com 2 sintomas (timeout sem nenhum byte recebido, ou reset ativo de stream
+HTTP/2). Três rodadas anteriores de busca por via alternativa (2026-10-16,
+10-17, 10-18) esgotaram as opções legítimas — zona inteira bloqueada (não
+só o subdomínio), sem RSS/sitemap/API pública, canal de Telegram sem
+prévia pública, bucket S3 com conteúdo institucional (errado), e matérias
+de terceiros descartadas por integridade de origem.
+
+### Teste de hoje (rede real, sem mock)
+
+Diferente das rodadas anteriores, o ambiente **não** bloqueou o domínio
+antes da conexão: `analisa.genialinvestimentos.com.br` resolveu
+(`23.45.14.98`) e a raiz `genialinvestimentos.com.br` também
+(`2.17.47.72`). As requisições chegaram de fato na borda da Akamai — é a
+evidência mais forte já coletada, não um "não dá pra testar daqui".
+
+| Alvo | Caminho de código exercitado | Resultado |
+|---|---|---|
+| `analisa.genialinvestimentos.com.br` (home) | `genial._tentar_buscar(BASE_URL, orcamento_s=120)` | **None** em 30.5s — 4/4 perfis falharam |
+| `.../carteiras-recomendadas/renda-variavel/` | `genial_carteiras._get(LISTAGEM_URL)` | **None** em 81.1s — 3/3 tentativas falharam |
+| Feed de Lives (YouTube RSS) | `feedparser.parse(genial_lives._FEED_URL)` | **HTTP 200**, 15 entradas, mais recente de 2026-11-27 |
+
+Erros exatos na coleta de relatórios (os 2 sintomas já documentados, nada novo):
+
+- `impersonate=chrome http=1.1` → curl (28) timed out after 10017ms **"with 0 bytes received"**
+- `impersonate=chrome http=auto` → curl (92) **"HTTP/2 stream 1 reset by server (error 0x2 INTERNAL_ERROR)"**
+- `impersonate=chrome124 http=1.1` → curl (28) timed out, 0 bytes
+- `impersonate=safari17_0 http=1.1` → curl (28) timed out, 0 bytes
+
+`genial.categoria_ultima_falha()` devolveu `bloqueio_externo_conhecido` —
+classificação correta: é o padrão antigo, não uma regressão nova. Nenhuma
+tentativa de bypass nova foi feita; só se re-executou o caminho de coleta
+que o próprio projeto já implementa.
+
+### As 3 coisas diferentes chamadas "Genial"
+
+1. **Genial Analisa** (`data/research/genial.py`) — relatórios via
+   `__NEXT_DATA__`. **Bloqueada.** É a única fonte gateada por
+   `COLETA_GENIAL_ATIVA` (`historico.coletar_snapshot_genial`, chamada por
+   `coletor_local.py:353`).
+2. **Genial Analisa (carteiras)** (`data/research/genial_carteiras.py`) —
+   carteira recomendada. **Bloqueada**, mesmo domínio e mesmo WAF. Não
+   depende da flag; degrada sozinha devolvendo `None`.
+3. **Genial (Lives)** (`data/research/genial_lives.py`) — RSS do YouTube,
+   domínio totalmente diferente. **Funciona**, e não depende da flag.
+   Reativada em 2026-11-13 depois de um bloqueio que realmente acabou — é
+   exatamente o precedente que a Genial Analisa **não** reproduz hoje.
+
+### Consequência prática
+
+Ligar `COLETA_GENIAL_ATIVA = True` hoje não traria nenhum dado: faria
+`coletor_local.py` gastar ~30s por execução para receber `[]` de
+`obter_recomendacoes()` e gravar zero linhas. A flag em `False` é o
+comportamento correto, e o resto do sistema já trata essa fonte como
+indisponível sem fabricar número nem silenciar motivo
+(`motivo_ultima_falha()` aparece em SAÚDE DOS DADOS / DIAGNÓSTICO DE FONTES).
+
+**Próxima recheca:** só vale repetir se houver sinal externo de mudança.
+O teste é barato de refazer — `genial._tentar_buscar(genial.BASE_URL)` com
+rede real; se um dia devolver 200, o caminho é religar a flag com teste de
+regressão ponta a ponta, como foi feito com Genial (Lives).
