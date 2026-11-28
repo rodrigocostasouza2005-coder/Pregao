@@ -28,6 +28,16 @@ from .base import TTL_COLETA
 
 # Genial Analisa e XP permanecem no histórico já salvo, mas seus coletores
 # foram desativados: bloqueios externos persistentes impedem atualização.
+#
+# NÃO é decisão de produto reversível com 1 flag: é bloqueio de borda
+# (WAF Akamai) no domínio da fonte. Última reconfirmação com REDE REAL:
+# 2026-11-28 — DNS resolveu, as requisições chegaram na borda e os 4
+# perfis de impersonate reproduziram os 2 sintomas já documentados
+# (timeout com "0 bytes received" e reset ativo de stream HTTP/2).
+# Detalhe completo do teste na docstring de data/research/genial.py.
+# Religar esta flag só faz sentido depois de um teste de rede real voltar
+# a baixar a home — ver o precedente de Genial (Lives), onde o bloqueio
+# acabou de verdade e a fonte foi religada (2026-11-13).
 COLETA_GENIAL_ATIVA = False
 
 _CAMPOS_COMPARADOS = ("recomendacao", "preco_alvo")

@@ -78,7 +78,34 @@ de verdade, nenhum funcional:
 Conclusao desta rodada: nenhuma alternativa legitima encontrada - e' uma
 conclusao fundamentada (4 caminhos reais testados, nao suposicao), nao
 "nao tentamos". O parsing do __NEXT_DATA__ continua sendo a unica via
-conhecida; bloqueio de WAF permanece a causa real e inalterada."""
+conhecida; bloqueio de WAF permanece a causa real e inalterada.
+
+RECHECAGEM 2026-11-28 (rede real, sem mock, DNS resolvendo): o bloqueio
+CONTINUA ativo - COLETA_GENIAL_ATIVA (data/research/historico.py)
+permanece False de proposito, nada de codigo a corrigir.
+
+Diferente das rodadas anteriores, desta vez o ambiente NAO bloqueou o
+dominio antes da conexao: analisa.genialinvestimentos.com.br resolveu
+(23.45.14.98) e genialinvestimentos.com.br tambem (2.17.47.72). Ou seja,
+as requisicoes chegaram de fato na borda da Akamai - esta e' a evidencia
+mais forte ja' coletada, nao um "nao consegui testar daqui".
+
+_tentar_buscar(BASE_URL, orcamento_s=120) reproduziu os DOIS sintomas ja'
+documentados acima, nos 4 perfis de impersonate, em 30.5s:
+  - impersonate=chrome   http=1.1 -> curl (28) timed out after 10017ms
+                                     "with 0 bytes received"
+  - impersonate=chrome   http=auto-> curl (92) "HTTP/2 stream 1 reset by
+                                     server (error 0x2 INTERNAL_ERROR)"
+  - impersonate=chrome124 http=1.1-> curl (28) timed out, 0 bytes
+  - impersonate=safari17_0 http=1.1-> curl (28) timed out, 0 bytes
+categoria_ultima_falha() devolveu 'bloqueio_externo_conhecido' (correto:
+e' o padrao antigo, nao uma regressao nova).
+
+Nao e' o caso do BTG/Genial (Lives), onde o bloqueio REALMENTE acabou e a
+fonte foi religada (ver tests/test_research_casas_status.py). Aqui o
+comportamento da borda e' bit-a-bit o mesmo de 2026-09/10. Nenhuma
+tentativa de bypass nova foi feita - so' se re-executou o caminho de
+coleta que o proprio projeto ja' implementa."""
 
 import json
 import re
