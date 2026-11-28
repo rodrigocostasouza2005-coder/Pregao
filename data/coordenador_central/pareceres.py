@@ -181,16 +181,40 @@ def _parecer_market(dados):
     }
 
 
+# Identidade do Earnings Reviewer - FONTE ÚNICA pros 2 caminhos (com e sem
+# nota de resultados). Antes cada caminho repetia nome/especialidade como
+# string literal e os dois DIVERGIAM: "Earnings Reviewer — Analista de
+# Resultados" quando indisponível contra "Analista de Resultados" quando
+# disponível (achado real, auditoria de integridade 2026-11-28). O MESMO
+# especialista aparecia com 2 nomes diferentes na lista lateral da Visão 360
+# e no histórico do Comitê, dependendo apenas de a CVM ter respondido -
+# parecia um sexto especialista.
+_NOME_EARNINGS = "Analista de Resultados"
+_ESPECIALIDADE_EARNINGS = "DRE, balanço, fluxo de caixa e evolução trimestral"
+
+
 def _parecer_earnings(nota):
     if not nota.get("disponivel"):
+        # Mesmas CHAVES do caminho disponível (abaixo), nunca um subconjunto.
+        # Achado real da mesma auditoria: aqui faltavam "recomendacao",
+        # "metodo", "fontes" e "limitacoes". A ausência de "recomendacao"
+        # (não um "INSUFICIENTE" explícito) chegava como None na UI, que
+        # então mostrava o selo padrão sem nenhum rótulo - e, pior,
+        # `_cobertura_comite` só acertava a contagem por acidente, via o
+        # `or "INSUFICIENTE"` do lado dela. Agora o estado "sem base pra
+        # opinar" é afirmado por este módulo, não inferido por quem lê.
         return {
-            "id": "earnings_reviewer", "nome": "Earnings Reviewer — Analista de Resultados",
-            "especialidade": "DRE, balanço, fluxo de caixa e evolução trimestral",
+            "id": "earnings_reviewer", "nome": _NOME_EARNINGS,
+            "recomendacao": "INSUFICIENTE",
+            "especialidade": _ESPECIALIDADE_EARNINGS,
+            "metodo": "Compara variações YoY de receita, EBIT, lucro, margem bruta e ROIC quando disponíveis.",
             "vies": "SEM BASE SUFICIENTE",
             "tese": nota.get("motivo") or "Nota de resultados indisponível.",
             "pros": [], "contras": [], "preco_alvo": None,
             "preco_alvo_rotulo": "Não faz parte do escopo do Earnings Reviewer.",
             "periodo": nota.get("periodo_label"),
+            "fontes": nota.get("fontes") or [],
+            "limitacoes": nota.get("limitacoes") or [],
         }
     metricas = nota.get("metricas") or {}
     positivos, negativos, fatos = [], [], []
@@ -231,9 +255,9 @@ def _parecer_earnings(nota):
         vies = "MISTO"
     recomendacao = {"POSITIVO": "COMPRA", "NEGATIVO": "VENDA", "MISTO": "NEUTRO"}.get(vies, "INSUFICIENTE")
     return {
-        "id": "earnings_reviewer", "nome": "Analista de Resultados",
+        "id": "earnings_reviewer", "nome": _NOME_EARNINGS,
         "recomendacao": recomendacao,
-        "especialidade": "DRE, balanço, fluxo de caixa e evolução trimestral",
+        "especialidade": _ESPECIALIDADE_EARNINGS,
         "metodo": "Compara variações YoY de receita, EBIT, lucro, margem bruta e ROIC quando disponíveis.",
         "vies": vies,
         "tese": f"Resultado {nota.get('periodo_label') or 'mais recente'} — " + _montar_tese(vies, positivos, negativos, fatos),

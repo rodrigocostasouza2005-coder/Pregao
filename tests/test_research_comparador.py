@@ -141,7 +141,11 @@ def test_ticker_sem_nenhuma_publicacao():
         resultado = comp_mod.comparar_ticker("WEGE3")
     assert resultado["disponivel"] is True
     assert resultado["casas"] == []
-    assert "sem publicacoes estruturadas" in resultado["motivo"]
+    # Motivo de TELA: diz o fato sem jargão interno do projeto
+    # ("biblioteca permanente de research" é o nome do subsistema, não um
+    # termo que signifique algo pro investidor) - auditoria 2026-11-28.
+    assert "nenhuma casa de análise monitorada publicou relatório estruturado" in resultado["motivo"]
+    assert "biblioteca" not in resultado["motivo"]
 
 
 def test_relatorio_banco_indisponivel_propaga_estado_honesto():
@@ -178,7 +182,16 @@ def test_riscos_por_casa_ausente_quando_nenhuma_publicacao_tem_risco_extraido():
     assert resultado["riscos"]["n_casas_total"] == 1
     assert resultado["riscos"]["n_casas_com_riscos_extraidos"] == 0
     assert resultado["riscos"]["por_casa"] == {}
-    assert "nunca inventado" in resultado["riscos"]["motivo"]
+    # O motivo de TELA diz o fato, sem detalhe de infraestrutura (auditoria
+    # de integridade 2026-11-28): nome de coluna, arquivo .sql e estado de
+    # migration saíram daqui e viraram `motivo_tecnico` (diagnóstico), que
+    # nenhuma camada de UI lê.
+    motivo = resultado["riscos"]["motivo"]
+    assert "risco explícito extraído" in motivo
+    for vazamento in ("coluna", ".sql", "migration", "banco"):
+        assert vazamento not in motivo.lower(), f"detalhe técnico '{vazamento}' vazou pro motivo de tela"
+    assert "nunca inventado" in resultado["riscos"]["motivo_tecnico"]
+    assert "research_premissas_riscos.sql" in resultado["riscos"]["motivo_tecnico"]
 
 
 def test_riscos_por_casa_presente_com_fonte_rastreavel():

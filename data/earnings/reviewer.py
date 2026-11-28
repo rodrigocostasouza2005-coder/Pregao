@@ -438,11 +438,19 @@ def montar_nota_br(ticker: str, ano: int, trimestre: int) -> dict:
     if setor in SETORES_PLANO_CONTAS_INCOMPATIVEL:
         return {
             "ticker": ticker.upper(), "pais": "BR", "disponivel": False,
+            # Texto de TELA (chega ao usuário pelo perfil da empresa e pela
+            # Visão 360). O nome da constante interna CONTAS_DRE saiu daqui
+            # na auditoria de integridade de 2026-11-28 - identificador de
+            # código não é informação de investimento. O FATO (plano COSIF
+            # incompatível, dado não calculado de propósito pra não rotular
+            # número errado) continua inteiro; o detalhe de implementação
+            # foi pra `motivo_tecnico`, que nenhuma camada de UI lê.
             "motivo": f"instituição financeira/seguradora ({setor}) usa plano de contas "
-                      "regulatório próprio (COSIF) - os códigos do plano industrial/comercial "
-                      "usados nesta integração (CONTAS_DRE) têm outro significado nesse setor "
-                      "(ex: '3.01' não é receita líquida de vendas) - dado não calculado para "
-                      "evitar rótulo incorreto.",
+                      "regulatório próprio (COSIF), em que as mesmas linhas do balanço têm "
+                      "outro significado - dado não calculado para evitar rótulo incorreto.",
+            "motivo_tecnico": "os códigos do plano industrial/comercial usados nesta integração "
+                              "(CONTAS_DRE) têm outro significado nesse setor (ex: '3.01' não é "
+                              "receita líquida de vendas).",
         }
     # Causa ESPECÍFICA da falha, propagada sem reescrita (bug real
     # corrigido 2026-11-02 - caso BEEF3/Minerva usado na investigação

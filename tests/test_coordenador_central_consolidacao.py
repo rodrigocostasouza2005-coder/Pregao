@@ -514,3 +514,184 @@ def test_model_builder_e_valuation_reviewer_nunca_entram_na_divergencia_entre_an
     }
     consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
     assert consolidado["divergencias"]["entre_analistas_comite"] is None
+
+
+# ============================================================
+# INTEGRIDADE ANALÍTICA (revisão estrutural 2026-11-28)
+#
+# Os testes abaixo nasceram de achados REPRODUZIDOS com a análise de
+# BBSE3 realmente persistida em produção (execução de 2026-11-28T04:18):
+# recomendação COMPRA (score +5) sem nenhum preço justo, mas com rótulo
+# de método preenchido; duas confianças divergentes com o mesmo nome no
+# mesmo payload; potencial recalculado na tela com outra data-base.
+# ============================================================
+
+# Perfil real de BBSE3 na data do achado: rentabilidade/margem/caixa
+# excelentes e NENHUMA base de valuation (o setor "Seguros" tem 3 papéis
+# no universo, logo 2 pares - abaixo do mínimo de 3 exigido por
+# data/radar.py:comparaveis_setor).
+_FUNDAMENTOS_SEM_VALUATION = {
+    "preco": 37.34, "roe": 69.74, "margem_liquida": 88.22,
+    "divida_liquida_ebitda": -0.45, "fluxo_caixa_livre": 5702759936.0,
+    "pl": 7.87, "moeda": "BRL",
+}
+_SETORIAL_INSUFICIENTE = {
+    "setor": "Seguros", "pares_considerados": 2, "insuficiente": True,
+    "pl_mediana": None, "motivo": "menos de 3 pares do setor com dado válido",
+}
+
+
+def test_rotulo_de_metodo_nunca_existe_sem_preco_justo_correspondente():
+    """`metodo_preco_alvo_modelo` descrevia um método para um preço que
+    não existia (achado real em BBSE3: preco_alvo_modelo=None com
+    metodo="Estimativa mecânica por P/L setorial..."). Rótulo de
+    metodologia sem o número é pior que a ausência - sugere que o cálculo
+    foi feito. A ausência passa a ter motivo estruturado próprio."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_SEM_VALUATION,
+            "comparativo_setorial": _SETORIAL_INSUFICIENTE,
+        }),
+    }
+    sinal = consolidacao.consolidar(resultados, ticker="BBSE3")["sinal_comite"]
+    assert sinal["preco_alvo_modelo"] is None
+    assert sinal["metodo_preco_alvo_modelo"] is None, "método não pode existir sem preço justo"
+
+    motivo = sinal["motivo_preco_alvo_modelo"]
+    assert motivo["n_caminhos_bloqueados"] >= 2
+    por_caminho = {m["caminho"]: m for m in motivo["motivos"]}
+    assert "Múltiplo relativo (P/L do setor)" in por_caminho
+    assert "Consenso das casas de research" in por_caminho
+    # o motivo REAL que a fonte reportou, nunca um texto genérico
+    assert "menos de 3 pares" in por_caminho["Múltiplo relativo (P/L do setor)"]["motivo"]
+    assert por_caminho["Múltiplo relativo (P/L do setor)"]["pares_considerados"] == 2
+
+
+def test_metodo_do_preco_justo_sobrevive_quando_o_preco_existe():
+    """Contraprova: com DCF calculado, o rótulo de método continua
+    presente e nenhum motivo de ausência é inventado."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": _FUNDAMENTOS_CONCORDANTES}),
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": True, "metodo": "DCF de 5 anos",
+            "fonte_premissas": "premissas manuais", "data_base": "2026-11-28",
+            "cenarios": {"base": {"preco_alvo": 30.0, "upside_pct": 50.0}},
+            "sensibilidade": {"disponivel": True, "linhas": []},
+        }),
+    }
+    sinal = consolidacao.consolidar(resultados, ticker="PETR4")["sinal_comite"]
+    assert sinal["preco_alvo_modelo"] == 30.0
+    assert "Model Builder" in sinal["metodo_preco_alvo_modelo"]
+    assert sinal["motivo_preco_alvo_modelo"] is None
+
+
+def test_as_duas_confiancas_aparecem_separadas_com_o_que_cada_uma_mede():
+    """Achado real: `confianca["categoria"]` (proporção de especialistas
+    com evidência) devolvia BAIXA enquanto `sinal_comite["confianca"]`
+    (dimensões do score) devolvia MEDIA para a MESMA análise de BBSE3 -
+    duas respostas corretas em critérios diferentes, com o mesmo nome,
+    lidas por consumidores diferentes sem saber (a Visão 360 lê a
+    primeira; data/carteira_recomendada.py lê a segunda). Nenhuma das
+    duas fórmulas muda aqui - as duas passam a aparecer dizendo o que
+    medem, e a divergência fica marcada."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", evidencias=[], dados={
+            "fundamentos": _FUNDAMENTOS_SEM_VALUATION,
+            "comparativo_setorial": _SETORIAL_INSUFICIENTE,
+        }),
+        "comparador": _resultado("comparador", evidencias=[]),
+        "noticias": _resultado("noticias", evidencias=[{"fonte": "n"}]),
+    }
+    confianca = consolidacao.consolidar(resultados, ticker="BBSE3")["confianca"]
+
+    assert confianca["categoria"] == consolidacao.CONFIANCA_BAIXA
+    assert set(confianca["o_que_cada_confianca_mede"]) == {"categoria", "categoria_score_quantitativo"}
+    assert confianca["categoria_score_quantitativo"] is not None
+    assert confianca["divergem_entre_si"] == (
+        confianca["categoria"] != confianca["categoria_score_quantitativo"]
+    )
+
+    # Item 8 do pedido: valuation ausente precisa LIMITAR a convicção de
+    # forma explícita - sem este módulo decidir rebaixar a categoria por
+    # conta própria (isso é critério de produto, não bug).
+    assert any("preço justo" in x for x in confianca["limitacoes"])
+    assert "Valuation relativo (P/L contra a mediana do setor)" in confianca["dimensoes_nao_avaliadas"]
+    assert "Rentabilidade (ROE)" not in confianca["dimensoes_nao_avaliadas"]
+
+
+def test_potencial_de_cada_referencia_vem_junto_do_preco_base_que_o_originou():
+    """Pedido explícito desta missão: o potencial deixa de ser
+    recalculado na camada de UI. `precos_referencia` traz os 3 caminhos
+    de preço justo já com upside E com o preço-base contra o qual foi
+    medido - a tela não precisa dividir dois números nem escolher qual
+    cotação usar (o que produzia dois potenciais diferentes, de
+    data-base diferente, pro mesmo preço-alvo)."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": {**_FUNDAMENTOS_CONCORDANTES, "consultado_em": "2026-11-28T01:18:44-03:00"},
+            "comparativo_setorial": _SETORIAL_CONCORDANTE,
+        }),
+    }
+    sinal = consolidacao.consolidar(resultados, ticker="PETR4")["sinal_comite"]
+    referencias = {r["chave"]: r for r in sinal["precos_referencia"]}
+    assert set(referencias) == {"modelo", "pl_setorial", "consenso"}
+
+    pl_setorial = referencias["pl_setorial"]
+    assert pl_setorial["preco_alvo"] is not None
+    assert pl_setorial["upside_pct"] == sinal["upside_pl_setorial_pct"]
+    assert pl_setorial["preco_base"] == sinal["preco_atual"]
+    assert pl_setorial["preco_base_em"] == "2026-11-28T01:18:44-03:00"
+    assert pl_setorial["origem"] == "cálculo interno sobre múltiplo de pares"
+
+    # Referência sem preço nunca ganha rótulo de método (mesma regra do
+    # preço justo do modelo).
+    assert referencias["consenso"]["preco_alvo"] is None
+    assert referencias["consenso"]["metodo"] is None
+
+
+def test_earnings_reviewer_tem_a_mesma_identidade_e_as_mesmas_chaves_nos_dois_caminhos():
+    """O MESMO especialista aparecia com 2 nomes diferentes dependendo
+    apenas de a CVM ter respondido (achado real em BBSE3, onde o Earnings
+    Reviewer é indisponível por design - seguradora usa plano de contas
+    COSIF): "Earnings Reviewer — Analista de Resultados" sem nota contra
+    "Analista de Resultados" com nota. Na lista lateral de especialistas
+    da Visão 360 e no histórico do Comitê isso parecia um sexto
+    especialista. O caminho indisponível também omitia a chave
+    "recomendacao" (chegava como None na UI) em vez de afirmar
+    INSUFICIENTE."""
+    motivo_cosif = ("instituição financeira/seguradora (Seguros) usa plano de contas regulatório "
+                    "próprio (COSIF) - dado não calculado para evitar rótulo incorreto")
+    indisponivel = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": _FUNDAMENTOS_SEM_VALUATION}),
+        "resultados_corporativos": _resultado(
+            "resultados_corporativos", disponivel=False,
+            dados={"disponivel": False, "motivo": motivo_cosif},
+        ),
+    }
+    disponivel = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": _FUNDAMENTOS_CONCORDANTES}),
+        "resultados_corporativos": _resultado("resultados_corporativos", dados={
+            "disponivel": True, "periodo_label": "3T26",
+            "metricas": {
+                "receita_liquida": {"yoy_variacao_pct": 12.0},
+                "lucro_liquido_consolidado": {"yoy_variacao_pct": 8.0},
+            },
+        }),
+    }
+
+    def earnings(resultados, ticker):
+        analistas = consolidacao.consolidar(resultados, ticker=ticker)["pareceres_analistas"]["analistas"]
+        return next(a for a in analistas if a["id"] == "earnings_reviewer")
+
+    sem_nota = earnings(indisponivel, "BBSE3")
+    com_nota = earnings(disponivel, "PETR4")
+
+    assert sem_nota["nome"] == com_nota["nome"], "mesmo especialista nunca pode ter 2 nomes"
+    assert sem_nota["especialidade"] == com_nota["especialidade"]
+    # contrato de chaves idêntico - nunca um subconjunto quando falta dado
+    assert set(com_nota) - set(sem_nota) == set()
+    # "sem base pra opinar" é AFIRMADO, não inferido por quem lê
+    assert sem_nota["recomendacao"] == "INSUFICIENTE"
+    assert "COSIF" in sem_nota["tese"]
+    # e segue contando corretamente como especialista sem parecer
+    assert com_nota["recomendacao"] in ("COMPRA", "VENDA", "NEUTRO")
