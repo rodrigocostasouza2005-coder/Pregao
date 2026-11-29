@@ -321,14 +321,25 @@ def test_valuation_mostra_resumo_e_cenarios_com_motivo_quando_nao_ha_dcf():
     do pedido; seção vazia com cabeçalho é pior que seção ausente."""
     at = _roda(_script())
     textos = _textos(at)
-    assert "PREÇO JUSTO · DCF" in textos
+    # "MODELO", não "DCF": o campo tem 2 caminhos de origem (DCF do Model
+    # Builder e o fallback por P/L setorial), e rotulá-lo como "DCF"
+    # afirmava um método que podia não ser o que produziu o número
+    # (achado da revisão independente da PR #372).
+    assert "PREÇO JUSTO · MODELO" in textos
     assert "52,00" in textos                     # preco_alvo_modelo do consolidado
     assert "CONSENSO DAS CASAS" in textos
     assert "DCF interativo" in textos
     # sem parecer do Model Builder neste mock: nenhum cabeçalho de cenário
-    # vazio, e o status do cálculo fica dito explicitamente.
+    # vazio (não há cenários pra mostrar).
     assert "bear / base / bull" not in textos
-    assert "Nenhum modelo de preço justo foi executado" in textos
+    # MAS existe preço justo (52,00, via o fallback por P/L setorial no
+    # consolidado), então a tela NÃO pode afirmar que nada rodou - ela
+    # nomeia o método que produziu aquele número. Esta asserção era o
+    # inverso disto e passava por causa do bug do achado 2 da revisão
+    # independente: `modelado` só enxergava o caminho DCF, então a tela
+    # exibia 52,00 e, logo abaixo, "nenhum modelo executado".
+    assert "Nenhum modelo de preço justo foi executado" not in textos
+    assert "Modelo utilizado" in textos
 
 
 # ============================================================
@@ -897,3 +908,126 @@ def test_sem_analise_do_comite_o_recalculo_local_fica_rotulado_como_tal():
     at = _roda(_script(analises=[]))
     textos = _textos(at)
     assert "calculado na consolidação" not in textos
+
+
+# ============================================================
+# REVISÃO INDEPENDENTE DA PR #372 (achados 2, 5, 7, 8)
+# ============================================================
+
+def _script_custom(ticker, linha, perfil, consolidado) -> str:
+    """Script de AppTest com os 4 mocks que variam entre os testes
+    abaixo - mesmo mecanismo de _script()/_script_bbse3()."""
+    analise_repr = repr({
+        "id": "a6b0e9f4", "status": "PARCIAL",
+        "iniciado_em": "2026-11-28T04:18:41+00:00", "resultado": consolidado,
+    })
+    lista = [{"id": "a6b0e9f4", "status": "PARCIAL", "iniciado_em": "2026-11-28T04:18:41+00:00"}]
+    return (
+        "import sys\n"
+        f"sys.path.insert(0, r\"{_RAIZ}\")\n"
+        "from unittest.mock import patch\n"
+        "import streamlit as st\n"
+        "import ui.visao_360_tab as v360\n"
+        "import ui.coordenador_tab as coord\n"
+        f"with patch.object(v360, 'obter_cotacao', return_value={_COT_OK!r}), \\\n"
+        "     patch.object(v360, 'obter_indicadores', return_value={}), \\\n"
+        f"     patch.object(v360, 'linha_valuation', return_value={linha!r}), \\\n"
+        f"     patch.object(v360, '_contexto_cacheado', return_value={_CONTEXTO_VAZIO!r}), \\\n"
+        f"     patch.object(v360, 'listar_analises_por_ticker', return_value={lista!r}), \\\n"
+        f"     patch.object(v360, 'obter_analise', return_value={analise_repr}), \\\n"
+        "     patch.object(v360, 'render_news_ticker'), \\\n"
+        f"     patch.object(coord, 'obter_perfil_empresa', return_value={perfil!r}):\n"
+        f"    v360.render_visao_360({ticker!r}, {{'formato_numerico': 'BR'}})\n"
+    )
+
+
+def test_preco_justo_por_fallback_de_pl_nao_gera_autocontradicao():
+    """Achado 2: `modelado` só reconhecia o caminho DCF
+    (`model_builder.recomendacao == "MODELADO"`), ignorando o fallback
+    legado em que `sinal_comite["preco_alvo_modelo"]` é preenchido pela
+    estimativa mecânica por P/L setorial. A tela mostrava o preço real E,
+    logo abaixo, "Nenhum modelo de preço justo foi executado nesta
+    análise" - autocontradição da mesma classe que esta missão veio
+    eliminar."""
+    consolidado = _consolidado_bbse3()
+    sinal = consolidado["sinal_comite"]
+    sinal["preco_alvo_modelo"] = 44.10
+    sinal["upside_modelo_pct"] = 18.1
+    sinal["metodo_preco_alvo_modelo"] = (
+        "Estimativa mecânica por P/L setorial; DCF indisponível até receber premissas completas."
+    )
+    sinal["motivo_preco_alvo_modelo"] = None
+
+    at = _roda(_script_custom("BBSE3", _LINHA_BBSE3, _PERFIL_SEM_RESEARCH, consolidado))
+    textos = _textos(at)
+    assert "44,10" in textos, "o preço justo do fallback precisa aparecer"
+    assert "Nenhum modelo de preço justo foi executado" not in textos, (
+        "autocontradição: preço exibido e, ao lado, 'nenhum modelo executado'"
+    )
+    # a nota descreve o método REAL que produziu o número, nunca "DCF"
+    assert "Estimativa mecânica por P/L setorial" in textos
+    assert "PREÇO JUSTO · DCF" not in textos
+
+
+def test_sem_nenhum_preco_justo_a_tela_continua_dizendo_que_nada_rodou():
+    """Contraprova do achado 2: sem preço justo por nenhum caminho, a
+    afirmação de "nenhum modelo executado" continua correta."""
+    at = _roda(_script_bbse3())
+    assert "Nenhum modelo de preço justo foi executado" in _textos(at)
+
+
+def test_crescimento_de_receita_bloqueado_pela_cvm_tambem_ganha_motivo():
+    """Achado 7: a docstring de `_motivos_indicador_ausente` listava 3
+    indicadores bloqueados por COSIF, mas o corpo só emitia motivo pra 2 -
+    "Crescimento de receita" ficava com "0 de 1 indicadores disponíveis" e
+    nenhuma explicação."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    assert "Crescimento de receita (YoY)" in textos
+    assert "mesma série trimestral da CVM bloqueada acima" in textos
+    assert "3 com motivo conhecido" in textos
+
+
+def test_perguntas_contadas_na_cobertura_sao_de_fato_renderizadas():
+    """Achado 8: `drivers_de_receita` e `estrutura_de_custo` entravam na
+    contagem de "pontos sem resposta" da nota de cobertura, mas nenhuma
+    chamada as renderizava - a tela prometia 7 pontos e só tinha 5 blocos
+    onde procurá-los."""
+    def _com_evidencia(texto):
+        return {
+            "dado": [texto], "disponivel": True, "motivo_indisponivel": None,
+            "evidencias": [{"casa": "Casa A", "texto": texto,
+                            "data_publicacao": "2026-11-20", "link": None}],
+        }
+
+    perfil = {
+        **_PERFIL_SEM_RESEARCH,
+        "research": {**_PERFIL_SEM_RESEARCH["research"], "casas": ["Casa A"]},
+        "perguntas": {
+            **_PERFIL_SEM_RESEARCH["perguntas"],
+            "drivers_de_receita": _com_evidencia("Prêmios de seguro rural em expansão"),
+            "estrutura_de_custo": _com_evidencia("Sinistralidade é o principal custo"),
+        },
+    }
+    at = _roda(_script_custom("BBSE3", _LINHA_BBSE3, perfil, _consolidado_bbse3()))
+    textos = _textos(at)
+    assert "Drivers de receita" in textos
+    assert "Prêmios de seguro rural em expansão" in textos
+    assert "Estrutura de custo" in textos
+    assert "Sinistralidade é o principal custo" in textos
+
+
+def test_seguradora_fora_do_universo_curado_usa_setor_do_yfinance():
+    """Achado 5: sem `linha['setor']` nem entrada em
+    `config.IBOVESPA_SETORES`, o antigo "fallback yfinance" via
+    `config.info_ativo` era código morto (aquela função nunca devolve
+    setor/indústria), e a empresa caía como não-financeira recebendo o
+    DCF de FCFF inadequado. Agora o setor/indústria do PERFIL (yfinance,
+    já carregado nesta renderização) resolve."""
+    linha_sem_setor = {**_LINHA_BBSE3, "ticker": "ZZZZ3", "setor": None}
+    at = _roda(_script_custom("ZZZZ3", linha_sem_setor, _PERFIL_SEM_RESEARCH, _consolidado_bbse3()))
+    textos = _textos(at)
+    # ZZZZ3 não existe em config.IBOVESPA_SETORES e linha['setor'] é None;
+    # só o perfil (Financial Services / Insurance - Diversified) informa.
+    assert "P/VP justificado por rentabilidade" in textos
+    assert "DCF interativo" not in textos

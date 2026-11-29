@@ -142,9 +142,11 @@ _CRITERIOS_EXPLICITOS = {
         "verdade divergentes sobre o mesmo ativo."
     ),
     "risco": (
-        "Confiança do Comitê (ALTA/MEDIA/BAIXA/INSUFICIENTE) + lista de "
-        "critérios 'contrários' (pontos negativos) da própria análise. "
-        "INSUFICIENTE nunca entra na carteira."
+        "AS DUAS confianças do Comitê (ALTA/MEDIA/BAIXA/INSUFICIENTE) + "
+        "lista de critérios 'contrários' (pontos negativos) da própria "
+        "análise. São duas medidas distintas: cobertura de dimensões do "
+        "score e evidência trazida pelos especialistas. INSUFICIENTE em "
+        "QUALQUER uma delas nunca entra na carteira."
     ),
     "diversificacao_setorial": (
         "Classificação setorial curada (data/research/classificacao.py, "
@@ -246,6 +248,16 @@ def _extrair_sinal(linha: dict) -> dict | None:
         "preco_alvo_modelo": _numero(sinal_comite.get("preco_alvo_modelo")),
         "metodo_preco_alvo_modelo": sinal_comite.get("metodo_preco_alvo_modelo"),
         "preco_alvo_pl_setorial": _numero(sinal_comite.get("preco_alvo_pl_setorial")),
+        # SEGUNDA confiança do consolidado - a baseada em EVIDÊNCIA de
+        # especialista (consolidacao.py:_confianca), diferente da de
+        # `sinal_comite` acima, que mede quantas dimensões quantitativas o
+        # score conseguiu avaliar. Achado da revisão independente da
+        # PR #372: este módulo aloca CAPITAL REAL e só lia a segunda - a
+        # menos rigorosa das duas. Um ticker no perfil de BBSE3
+        # (sinal_comite.confianca=MEDIA, confianca.categoria=BAIXA por
+        # evidência fraca) entrava na carteira sem que a medida mais
+        # exigente do próprio terminal fosse consultada.
+        "confianca_evidencia": (resultado.get("confianca") or {}).get("categoria"),
         "resumo_executivo": resultado.get("resumo_executivo"),
         "analise_id": linha.get("id"),
         "analise_em": linha.get("iniciado_em"),
@@ -425,9 +437,22 @@ def montar_carteira_recomendada(
         }
 
     sinais = [s for s in (_extrair_sinal(linha) for linha in linhas) if s is not None]
+    # AS DUAS confianças do consolidado precisam passar - este módulo
+    # aloca capital real, e checar só uma delas (comportamento anterior:
+    # apenas `sinal_comite["confianca"]`, a que mede cobertura de
+    # dimensão) deixava passar ticker que a medida de EVIDÊNCIA já tinha
+    # reprovado. Critério escolhido: a mais restritiva vence - basta UMA
+    # das duas ser INSUFICIENTE pra excluir. É a escolha conservadora
+    # coerente com o que a Visão 360 diz ao usuário ("a exibida é a mais
+    # exigente das duas"); nenhuma das duas fórmulas foi alterada.
+    # `confianca_evidencia` ausente (análise antiga, gravada antes de a
+    # consolidação expor o campo) nunca exclui por si só - ausência de
+    # dado não é reprovação.
     elegiveis = [
         s for s in sinais
-        if s["sinal"] == _SINAL_ELEGIVEL and s.get("confianca") not in _CONFIANCA_EXCLUIDA
+        if s["sinal"] == _SINAL_ELEGIVEL
+        and s.get("confianca") not in _CONFIANCA_EXCLUIDA
+        and s.get("confianca_evidencia") not in _CONFIANCA_EXCLUIDA
     ]
     elegiveis.sort(key=lambda s: (s.get("score") if s.get("score") is not None else -999), reverse=True)
 
@@ -470,6 +495,7 @@ def montar_carteira_recomendada(
             "data_revisao": (agora + timedelta(days=_CADENCIA_REVISAO_DIAS)).date().isoformat(),
             "liquidez": liquidez,
             "confianca_comite": sinal.get("confianca"),
+            "confianca_evidencia_comite": sinal.get("confianca_evidencia"),
             "sinal_comite": sinal.get("sinal"),
             "score_comite": sinal.get("score"),
             "origem_analise_id": sinal.get("analise_id"),

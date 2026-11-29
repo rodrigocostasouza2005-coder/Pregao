@@ -695,3 +695,109 @@ def test_earnings_reviewer_tem_a_mesma_identidade_e_as_mesmas_chaves_nos_dois_ca
     assert "COSIF" in sem_nota["tese"]
     # e segue contando corretamente como especialista sem parecer
     assert com_nota["recomendacao"] in ("COMPRA", "VENDA", "NEUTRO")
+
+
+# ============================================================
+# REVISÃO INDEPENDENTE DA PR #372
+# ============================================================
+
+def test_rotulo_de_metodo_e_anulado_na_FONTE_nao_so_na_copia():
+    """Achado 4: a PR #372 anulou só a cópia derivada em consolidacao.py
+    (`sinal_comite["metodo_preco_alvo_modelo"]`), deixando a FONTE errada
+    em `pareceres_analistas` - qualquer consumidor que leia o parecer
+    direto reproduzia o bug. Agora o rótulo some na origem, nos 3
+    analistas que publicam preço-alvo."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_SEM_VALUATION,
+            "comparativo_setorial": _SETORIAL_INSUFICIENTE,
+        }),
+    }
+    analistas = {
+        a["id"]: a for a in
+        consolidacao.consolidar(resultados, ticker="BBSE3")["pareceres_analistas"]["analistas"]
+    }
+    for id_analista in ("valuation_comparables", "model_builder", "valuation_reviewer"):
+        parecer = analistas[id_analista]
+        assert parecer.get("preco_alvo") is None, id_analista
+        assert parecer.get("preco_alvo_rotulo") is None, (
+            f"{id_analista}: rótulo de método sem preço correspondente"
+        )
+
+
+def test_rotulo_do_parecer_de_valuation_sobrevive_com_estimativa_por_pl_setorial():
+    """Contraprova do achado 4: quando a estimativa mecânica por P/L
+    setorial EXISTE (sem DCF), o rótulo que a descreve continua lá."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_CONCORDANTES,
+            "comparativo_setorial": _SETORIAL_CONCORDANTE,
+        }),
+    }
+    valuation = next(
+        a for a in consolidacao.consolidar(resultados, ticker="PETR4")["pareceres_analistas"]["analistas"]
+        if a["id"] == "valuation_comparables"
+    )
+    assert valuation["preco_alvo"] is not None
+    assert "P/L setorial" in valuation["preco_alvo_rotulo"]
+
+
+def test_categoria_mais_exigente_e_calculada_de_verdade_nao_suposta():
+    """Achado 6: a UI afirmava que a confiança exibida era "a mais
+    exigente das duas" sem que nada no código tivesse comparado as duas
+    escalas. Agora a consolidação ordena de fato."""
+    assert consolidacao._categoria_mais_exigente("ALTA", "BAIXA") == "BAIXA"
+    assert consolidacao._categoria_mais_exigente("BAIXA", "ALTA") == "BAIXA"
+    assert consolidacao._categoria_mais_exigente("MEDIA", "INSUFICIENTE") == "INSUFICIENTE"
+    assert consolidacao._categoria_mais_exigente("ALTA", "ALTA") == "ALTA"
+    # categoria desconhecida/ausente nunca vira a resposta por acidente
+    assert consolidacao._categoria_mais_exigente("ALTA", None) == "ALTA"
+    assert consolidacao._categoria_mais_exigente("ALTA", "QUALQUER-COISA") == "ALTA"
+    assert consolidacao._categoria_mais_exigente(None, None) is None
+
+
+def test_consolidado_expoe_a_mais_exigente_entre_as_duas_confiancas():
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", evidencias=[], dados={
+            "fundamentos": _FUNDAMENTOS_SEM_VALUATION,
+            "comparativo_setorial": _SETORIAL_INSUFICIENTE,
+        }),
+        "comparador": _resultado("comparador", evidencias=[]),
+        "noticias": _resultado("noticias", evidencias=[{"fonte": "n"}]),
+    }
+    confianca = consolidacao.consolidar(resultados, ticker="BBSE3")["confianca"]
+    esperada = consolidacao._categoria_mais_exigente(
+        confianca["categoria"], confianca["categoria_score_quantitativo"]
+    )
+    assert confianca["categoria_mais_exigente"] == esperada
+    # é de fato a mais cautelosa das duas, na escala real
+    rigor = consolidacao._RIGOR_CONFIANCA
+    assert rigor[confianca["categoria_mais_exigente"]] <= rigor[confianca["categoria"]]
+
+
+def test_toda_dimensao_que_o_score_emite_tem_rotulo_no_mapa_de_exibicao():
+    """Achado 10: `_DIMENSOES_SCORE` duplica os literais de `grupo` de
+    data/research/sinal.py. Uma dimensão nova lá que não entre aqui
+    sumiria silenciosamente de "dimensões não avaliadas", dando ao
+    usuário a impressão de cobertura total. Este teste cobre todas as 7
+    dimensões de uma vez, com dado que as ativa."""
+    from data.research.sinal import calcular_sinal_comite
+
+    analise_completa = {
+        "fundamentos": {"preco": 20.0, "roe": 25.0, "margem_liquida": 20.0,
+                        "divida_liquida_ebitda": 0.5, "fluxo_caixa_livre": 500.0, "pl": 10.0},
+        "fundamentos_historicos": {"receita_liquida": {"yoy_pct_serie": [12.0]}, "disponivel": True},
+        "comparativo_setorial": {"pl_mediana": 18.0},
+        "cobertura_research": {"cobertura": [
+            {"casa": "Casa A", "recomendacao": "COMPRA"},
+            {"casa": "Casa B", "recomendacao": "COMPRA"},
+        ]},
+    }
+    sinal = calcular_sinal_comite(analise_completa)
+    grupos = {c["grupo"] for c in sinal["criterios"]}
+    assert len(grupos) == 7, f"esperava as 7 dimensões ativadas, veio {sorted(grupos)}"
+    faltando = grupos - set(consolidacao._DIMENSOES_SCORE)
+    assert not faltando, f"dimensões sem rótulo em _DIMENSOES_SCORE: {sorted(faltando)}"
+    # e, com tudo avaliado, nada aparece como "não avaliada"
+    confianca = consolidacao._qualificar_confianca({"categoria": "ALTA"}, sinal)
+    assert confianca["dimensoes_nao_avaliadas"] == []

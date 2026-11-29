@@ -144,3 +144,49 @@ def test_upside_so_existe_com_cotacao_valida():
     # preço justo == cotação => potencial nulo (tolerância de ponto
     # flutuante: o múltiplo passa por duas divisões antes de voltar a 20).
     assert abs(vs.calcular_pvp_justo_gordon(premissas, preco_atual=20.0)["upside_pct"]) < 1e-9
+
+
+# ============================================================
+# REVISÃO INDEPENDENTE DA PR #372 (achados 5 e 9)
+# ============================================================
+
+def test_classificacao_funciona_com_setor_e_industria_do_yfinance():
+    """Achado 5: a Visão 360 usava `config.info_ativo(ticker)` como
+    "fallback yfinance" pra decidir o setor, mas essa função NUNCA
+    devolve setor/indústria (só ticker/mercado/pais/moeda/
+    simbolo_provedor) - era código morto. Na prática, banco/seguradora
+    fora do dict curado `config.IBOVESPA_SETORES` caía silenciosamente
+    como não-financeiro e recebia o DCF de FCFF inadequado.
+
+    O fallback real é o perfil institucional, que traz estes rótulos.
+    Este teste fixa que eles bastam sozinhos, sem o rótulo interno."""
+    # só os rótulos do yfinance, sem nenhum setor interno (caso de um
+    # banco/seguradora fora do universo curado)
+    assert vs.metodo_adequado(None, None, "Financial Services",
+                              "Insurance - Property & Casualty")["metodo"] == vs.METODO_PVP_GORDON
+    assert vs.metodo_adequado(None, None, "Financial Services",
+                              "Banks - Regional")["metodo"] == vs.METODO_PVP_GORDON
+    # e uma não-financeira com rótulos do yfinance segue no DCF
+    assert vs.metodo_adequado(None, None, "Energy",
+                              "Oil & Gas Integrated")["metodo"] == vs.METODO_DCF_FCFF
+
+
+def test_setor_bloqueado_pela_cvm_e_sempre_reconhecido_como_financeiro():
+    """Achado 9: `data/earnings/reviewer.py:SETORES_PLANO_CONTAS_
+    INCOMPATIVEL` (casamento EXATO, decide se o plano de contas da CVM é
+    incompatível) e `e_instituicao_financeira` (substring, decide o
+    MODELO DE VALUATION) são duas listas deliberadamente diferentes, mas
+    não podem divergir num sentido: tudo que é bloqueado lá tem de ser
+    reconhecido como financeiro aqui.
+
+    Sem este invariante, acrescentar um setor só em reviewer.py faria a
+    empresa perder a nota da CVM E ainda receber o DCF de FCFF errado -
+    exatamente o defeito que valuation_setorial.py existe pra evitar."""
+    from data.earnings.reviewer import SETORES_PLANO_CONTAS_INCOMPATIVEL
+
+    for setor in SETORES_PLANO_CONTAS_INCOMPATIVEL:
+        assert vs.e_instituicao_financeira(setor), (
+            f"setor {setor!r} bloqueia a nota da CVM mas não é reconhecido como "
+            "instituição financeira pelo seletor de método de valuation"
+        )
+        assert vs.metodo_adequado(setor)["metodo"] == vs.METODO_PVP_GORDON

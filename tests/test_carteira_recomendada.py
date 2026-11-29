@@ -24,7 +24,7 @@ import data.carteira_recomendada as cr
 def _linha(ticker, sinal="COMPRA", score=6, confianca="ALTA", preco_atual=100.0,
            preco_alvo_consenso=120.0, preco_alvo_modelo=None, preco_alvo_pl_setorial=None,
            contrarios=None, resumo="Tese resumida.", iniciado_em="2026-11-12T03:00:00+00:00",
-           status="CONCLUIDA", analise_id="id-1"):
+           status="CONCLUIDA", analise_id="id-1", confianca_evidencia=None):
     return {
         "id": analise_id,
         "ticker": ticker,
@@ -32,6 +32,11 @@ def _linha(ticker, sinal="COMPRA", score=6, confianca="ALTA", preco_atual=100.0,
         "iniciado_em": iniciado_em,
         "resultado": {
             "resumo_executivo": resumo,
+            # SEGUNDA confianca do consolidado (consolidacao.py:_confianca),
+            # baseada em EVIDENCIA de especialista - distinta da de
+            # sinal_comite abaixo. None = analise antiga, gravada antes de o
+            # campo existir.
+            "confianca": ({"categoria": confianca_evidencia} if confianca_evidencia else {}),
             "sinal_comite": {
                 "sinal": sinal,
                 "score": score,
@@ -981,3 +986,61 @@ class TestEstadoTese:
             resultado = cr.estado_tese("PETR4", itens_atuais=[item_atual])
         obter_itens.assert_not_called()
         assert resultado["preco_atual"] == 110.0
+
+
+# ---------------------------------------------------------------------
+# REVISÃO INDEPENDENTE DA PR #372 (achado crítico 3)
+# ---------------------------------------------------------------------
+
+def test_confianca_de_evidencia_insuficiente_exclui_da_alocacao_real():
+    """Este módulo aloca CAPITAL REAL e só lia `sinal_comite["confianca"]`
+    - a confiança que mede cobertura de dimensões do score. Um ticker com
+    sinal COMPRA e score positivo, mas cuja confiança de EVIDÊNCIA
+    (consolidacao.py:_confianca) é INSUFICIENTE, continuava entrando na
+    carteira apesar de a medida mais rigorosa do próprio terminal já ter
+    reprovado. Critério adotado: a mais restritiva vence - basta UMA das
+    duas ser INSUFICIENTE pra excluir."""
+    linhas = [
+        _linha("PETR4", sinal="COMPRA", confianca="ALTA", score=9, confianca_evidencia="ALTA"),
+        # score "confiante", evidência inexistente -> fora
+        _linha("VALE3", sinal="COMPRA", confianca="MEDIA", score=8, confianca_evidencia="INSUFICIENTE"),
+    ]
+    with patch("data.research.classificacao.classificar_setor",
+               _setores_fake({"PETR4": "Petróleo", "VALE3": "Mineração"})):
+        carteira = cr.montar_carteira_recomendada(
+            agora=_AGORA, provedor_analises=_provedor(linhas),
+            incluir_liquidez=False, incluir_macro=False,
+        )
+    assert [i["ticker"] for i in carteira["itens"]] == ["PETR4"]
+    assert carteira["universo_elegivel"] == 1
+
+
+def test_confianca_de_evidencia_fraca_mas_nao_insuficiente_continua_elegivel():
+    """BAIXA não exclui - só INSUFICIENTE. O critério de exclusão não foi
+    endurecido além do que já valia pra outra confiança; as duas fórmulas
+    seguem intactas."""
+    linhas = [_linha("PETR4", sinal="COMPRA", confianca="MEDIA", score=7,
+                     confianca_evidencia="BAIXA")]
+    with patch("data.research.classificacao.classificar_setor", _setores_fake({"PETR4": "Petróleo"})):
+        carteira = cr.montar_carteira_recomendada(
+            agora=_AGORA, provedor_analises=_provedor(linhas),
+            incluir_liquidez=False, incluir_macro=False,
+        )
+    assert [i["ticker"] for i in carteira["itens"]] == ["PETR4"]
+    # e a ficha do ativo expõe AS DUAS confianças, nunca só uma
+    item = carteira["itens"][0]
+    assert item["confianca_comite"] == "MEDIA"
+    assert item["confianca_evidencia_comite"] == "BAIXA"
+
+
+def test_analise_antiga_sem_confianca_de_evidencia_nao_e_excluida_por_ausencia():
+    """Ausência de dado não é reprovação: análise gravada antes de a
+    consolidação expor o campo continua elegível pela regra antiga."""
+    linhas = [_linha("PETR4", sinal="COMPRA", confianca="ALTA", score=9, confianca_evidencia=None)]
+    with patch("data.research.classificacao.classificar_setor", _setores_fake({"PETR4": "Petróleo"})):
+        carteira = cr.montar_carteira_recomendada(
+            agora=_AGORA, provedor_analises=_provedor(linhas),
+            incluir_liquidez=False, incluir_macro=False,
+        )
+    assert [i["ticker"] for i in carteira["itens"]] == ["PETR4"]
+    assert carteira["itens"][0]["confianca_evidencia_comite"] is None

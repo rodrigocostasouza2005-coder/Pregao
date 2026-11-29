@@ -372,10 +372,22 @@ def _parecer_valuation(dados, comparador, research=None):
         "vies": vies, "tese": tese,
         "pros": pros, "contras": contras,
         "preco_alvo": alvo_principal,
+        # O rótulo descreve o método que produziu `preco_alvo` - e só
+        # existe quando existe preço. A versão anterior escolhia entre
+        # dois textos olhando APENAS `alvo_dcf`, então, quando nem o DCF
+        # nem a estimativa por P/L setorial existiam (alvo_principal=None,
+        # caso real de BBSE3: sem premissas de DCF e com o setor "Seguros"
+        # abaixo do mínimo de pares), ainda assim afirmava "Estimativa
+        # mecânica por P/L setorial..." - um método para um preço
+        # inexistente. A PR #372 corrigira só a CÓPIA derivada disso em
+        # consolidacao.py (`sinal_comite["metodo_preco_alvo_modelo"]`),
+        # deixando a FONTE errada para qualquer consumidor que leia
+        # `pareceres_analistas` direto (achado da revisão independente).
         "preco_alvo_rotulo": (
             "DCF: valor presente de 5 anos de FCF + valor terminal por Gordon Growth; ver cenários e premissas."
             if alvo_dcf is not None else
             "Estimativa mecânica por P/L setorial; DCF indisponível até receber premissas completas. Não é alvo de research."
+            if alvo_proprio is not None else None
         ),
         "preco_alvo_pl_setorial": alvo_proprio,
         "upside_pl_setorial_pct": upside_proprio,
@@ -476,7 +488,12 @@ def montar_pareceres(resultados, ticker=None):
         "recomendacao": "MODELADO" if modelo.get("disponivel") else "INSUFICIENTE",
         "vies": "MODELO DISPONÍVEL" if modelo.get("disponivel") else "SEM PREMISSAS SUFICIENTES",
         "tese": modelo.get("motivo") or modelo.get("metodo") or "DCF indisponível.",
-        "preco_alvo": alvo_base, "preco_alvo_rotulo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+        # Mesma regra do parecer de valuation acima: rótulo de método só
+        # existe junto do preço que ele descreve (revisão da PR #372).
+        "preco_alvo": alvo_base,
+        "preco_alvo_rotulo": (
+            "Preço-alvo do cenário-base calculado pelo Model Builder." if alvo_base is not None else None
+        ),
         "cenarios": cenarios, "premissas": modelo.get("premissas") or {},
         "sensibilidade": modelo.get("sensibilidade"),
         "moeda": modelo.get("moeda"), "data_base": modelo.get("data_base"),
@@ -518,7 +535,10 @@ def montar_pareceres(resultados, ticker=None):
         "pros": ["Nenhuma inconsistência encontrada na revisão independente."] if revisao_disponivel and not achados else [],
         "contras": [f"{a.get('tipo')}: {a.get('descricao')}" for a in achados if isinstance(a, dict)],
         "preco_alvo": alvo_base,
-        "preco_alvo_rotulo": "Mesmo preço-alvo do cenário-base do Model Builder, sob revisão independente - não é um novo cálculo.",
+        "preco_alvo_rotulo": (
+            "Mesmo preço-alvo do cenário-base do Model Builder, sob revisão independente - não é um novo cálculo."
+            if alvo_base is not None else None
+        ),
         "preco_atual": preco, "upside_pct": upside_base_modelo,
         "moeda": modelo.get("moeda"),
         "achados": achados, "limitacoes": limitacoes,

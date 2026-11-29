@@ -326,6 +326,16 @@ def _confianca(resultados: dict, divergencia_comite: dict | None = None) -> dict
 # o indicador que sustenta a dimensão. Casar pelo literal do grupo (e não
 # por semelhança de texto) é o que mantém a lista de "não avaliadas"
 # correta se um rótulo de exibição mudar.
+#
+# Este mapa DUPLICA, por natureza, os literais de `grupo` de
+# data/research/sinal.py:calcular_sinal_comite - uma dimensão nova lá que
+# não entre aqui sumiria silenciosamente de "dimensões não avaliadas",
+# dando ao usuário a impressão de cobertura total (achado da revisão
+# independente da PR #372). Importar de lá não resolve: `sinal.py` emite
+# os literais inline, sem constante exportável, e extraí-los mudaria um
+# módulo de decisão fora do escopo desta missão. O invariante (todo grupo
+# emitido por sinal.py existe aqui) é testado em
+# tests/test_coordenador_central_consolidacao.py.
 _DIMENSOES_SCORE = {
     "Rentabilidade": "Rentabilidade (ROE)",
     "Margem": "Margem líquida",
@@ -335,6 +345,30 @@ _DIMENSOES_SCORE = {
     "Valuation relativo": "Valuation relativo (P/L contra a mediana do setor)",
     "Research independente": "Research independente (casas monitoradas)",
 }
+
+
+# Ordem de RIGOR das 4 categorias, da mais exigente pra menos. As duas
+# confianças do consolidado usam critérios diferentes mas a MESMA escala
+# de 4 rótulos, então são ordenáveis entre si. Explicitar a ordem é o que
+# permite a tela AFIRMAR qual das duas é a mais rigorosa em vez de supor
+# (achado da revisão independente da PR #372: a UI dizia "a exibida acima
+# é a mais exigente das duas" sem que nada no código tivesse comparado as
+# duas - afirmação que podia ser simplesmente falsa).
+_RIGOR_CONFIANCA = {CONFIANCA_INSUFICIENTE: 0, CONFIANCA_BAIXA: 1, CONFIANCA_MEDIA: 2, CONFIANCA_ALTA: 3}
+
+
+def _categoria_mais_exigente(*categorias):
+    """A categoria de menor rigor entre as informadas (a mais exigente
+    como leitura: é a que impõe mais cautela). Categoria desconhecida ou
+    ausente é ignorada - nunca vira a resposta por acidente. None quando
+    nenhuma das informadas é reconhecida."""
+    conhecidas = [
+        str(c).strip().upper() for c in categorias
+        if c is not None and str(c).strip().upper() in _RIGOR_CONFIANCA
+    ]
+    if not conhecidas:
+        return None
+    return min(conhecidas, key=lambda c: _RIGOR_CONFIANCA[c])
 
 
 def _qualificar_confianca(confianca: dict, sinal_comite: dict) -> dict:
@@ -389,6 +423,10 @@ def _qualificar_confianca(confianca: dict, sinal_comite: dict) -> dict:
             "categoria_score_quantitativo": "número de dimensões quantitativas independentes que o score conseguiu avaliar",
         },
         "divergem_entre_si": bool(categoria and categoria_score and categoria != categoria_score),
+        # Qual das duas de fato impõe mais cautela, comparada na escala
+        # real (ver _RIGOR_CONFIANCA) - a tela usa este campo em vez de
+        # afirmar por conta própria qual é a mais exigente.
+        "categoria_mais_exigente": _categoria_mais_exigente(categoria, categoria_score),
         "limitacoes": limitacoes,
         "dimensoes_nao_avaliadas": nao_avaliadas,
     }

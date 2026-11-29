@@ -566,7 +566,15 @@ def _cobertura_comite(consolidado: dict) -> dict:
 # revisão independente). Qualquer rótulo novo pros 3 campos entra aqui,
 # nunca como string solta dentro de uma das 2 funções.
 _ROTULO_PRECO_ALVO = {
-    "preco_alvo_modelo": "PREÇO JUSTO · DCF",
+    # "MODELO", não "DCF": `preco_alvo_modelo` tem DOIS caminhos de origem
+    # na consolidação (DCF do Model Builder e, quando ele não roda, o
+    # fallback legado da estimativa mecânica por P/L setorial). Rotular o
+    # campo como "DCF" fazia a tela afirmar um método que podia não ser o
+    # que produziu aquele número - mesma autocontradição apontada pela
+    # revisão independente da PR #372 na nota de modelo abaixo. O método
+    # REAL de cada análise aparece logo abaixo da faixa, vindo de
+    # `sinal_comite["metodo_preco_alvo_modelo"]`.
+    "preco_alvo_modelo": "PREÇO JUSTO · MODELO",
     "preco_alvo_pl_setorial": "REFERÊNCIA · P/L SETORIAL",
     "preco_alvo_consenso": "CONSENSO DAS CASAS",
 }
@@ -717,13 +725,25 @@ def _render_veredito(ticker: str, comite: dict, prefs: dict):
     # data/coordenador_central/consolidacao.py:_qualificar_confianca.
     if confianca.get("divergem_entre_si") and confianca.get("categoria_score_quantitativo"):
         medidas = confianca.get("o_que_cada_confianca_mede") or {}
+        # "a mais exigente" é AFIRMADO só quando a consolidação de fato
+        # comparou as duas na escala de rigor e a exibida venceu (campo
+        # `categoria_mais_exigente`). Antes a frase era fixa, sem que nada
+        # no código tivesse ordenado as duas escalas - achado da revisão
+        # independente da PR #372.
+        mais_exigente = confianca.get("categoria_mais_exigente")
+        if mais_exigente and str(mais_exigente).upper() == str(categoria_confianca).upper():
+            fecho = "A exibida acima é a mais cautelosa das duas."
+        elif mais_exigente:
+            fecho = (f"A leitura mais cautelosa das duas é {html.escape(str(mais_exigente))}.")
+        else:
+            fecho = "As duas medem coisas diferentes e não são intercambiáveis."
         esquerda += (
             "<div class='v360-nota'>Há duas leituras de confiança nesta análise e elas divergem: "
             f"<b>{html.escape(str(categoria_confianca))}</b> por "
             f"{html.escape(str(medidas.get('categoria') or 'evidência dos especialistas'))}, e "
             f"<b>{html.escape(str(confianca['categoria_score_quantitativo']))}</b> por "
             f"{html.escape(str(medidas.get('categoria_score_quantitativo') or 'cobertura do score'))}. "
-            "A exibida acima é a mais exigente das duas.</div>"
+            f"{fecho}</div>"
         )
     # O que a análise NÃO conseguiu sustentar - item 8 do pedido
     # ("se valuation não estiver calculado, isso deve limitar
@@ -934,6 +954,16 @@ def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str
     with linha1_esq:
         ds.secao("O negócio", "o que faz e como ganha dinheiro")
         comite_ui.render_perfil_identificacao(perfil.get("identificacao") or {}, perguntas)
+        # "Drivers de receita" e "estrutura de custo" são o lado "COMO
+        # ganha dinheiro" do item 4 do pedido (fontes de receita, drivers
+        # de receita/lucro, estrutura de custo) e já eram CONTADOS na nota
+        # de cobertura de research - mas nenhuma chamada os renderizava em
+        # lugar nenhum da tela, então a contagem prometia 7 pontos sem
+        # resposta e a tela só tinha 5 blocos onde procurá-los (achado da
+        # revisão independente da PR #372). Entram aqui, no bloco que já
+        # responde "como ganha dinheiro".
+        _render_pergunta_perfil(perguntas, "drivers_de_receita", "Drivers de receita", omitir)
+        _render_pergunta_perfil(perguntas, "estrutura_de_custo", "Estrutura de custo", omitir)
     with linha1_dir:
         ds.secao("Momento atual", "acontecimentos e perspectivas")
         _render_pergunta_perfil(perguntas, "perspectivas", "Perspectivas", omitir)
@@ -999,6 +1029,19 @@ def _motivos_indicador_ausente(consolidado: dict | None, perfil: dict | None) ->
     indicadores_comite = (_analista(consolidado or {}, "market_researcher") or {}).get("indicadores") or {}
     if roic_motivo and not adicionais.get("roic_disponivel"):
         motivos.append(("ROIC", roic_motivo.rstrip(".")))
+        # Crescimento de receita vem da MESMA série trimestral da CVM que
+        # o ROIC (data/earnings/reviewer.py:serie_historica_br), logo o
+        # mesmo bloqueio de plano de contas o derruba junto. A docstring
+        # acima sempre listou os 3 indicadores, mas o corpo só emitia
+        # motivo pra 2 - a categoria "Crescimento" ficava com "0 de 1
+        # indicadores disponíveis" e nenhuma explicação (achado da revisão
+        # independente da PR #372).
+        if indicadores_comite.get("receita_liquida_yoy_pct") is None:
+            motivos.append((
+                "Crescimento de receita (YoY)",
+                "depende da mesma série trimestral da CVM bloqueada acima - sem ela não há "
+                "comparação anual de receita para este ativo",
+            ))
 
     setorial = (((consolidado or {}).get("visao_especialistas") or {}).get("analise_ticker") or {})
     setorial = ((setorial.get("dados") or {}).get("comparativo_setorial")) or {}
@@ -1172,7 +1215,8 @@ def _render_cenarios_dcf(model_builder: dict, prefs: dict):
     return True
 
 
-def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict):
+def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict,
+                      perfil: dict | None = None):
     """Seção central do terminal, em 3 partes claramente separadas:
 
     1. RESUMO - preço atual, preço justo de cada modelo que existe,
@@ -1228,22 +1272,37 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
         )
     else:
         data_base = model_builder.get("data_base") or comite_ui.fmt_data((comite.get("analise") or {}).get("iniciado_em"))
-        # O rótulo do modelo só descreve o DCF quando o DCF de fato
-        # rodou. Antes esta nota afirmava "Modelo: DCF de 5 anos +
-        # Gordon Growth, líquido de dívida" em TODA análise com
-        # consolidado - inclusive nas (muitas) em que nenhum DCF foi
-        # calculado, e inclusive pra seguradora/banco, onde esse modelo
-        # não é o aplicável. Mesmo princípio da correção de
-        # `metodo_preco_alvo_modelo` na consolidação: rótulo de método
-        # nunca existe sem o cálculo correspondente.
-        modelado = str(model_builder.get("recomendacao") or "INSUFICIENTE").upper() == "MODELADO"
-        if modelado:
+        # A nota descreve O MÉTODO QUE DE FATO PRODUZIU O NÚMERO exibido -
+        # nunca um método fixo, nunca um texto que contradiga a própria
+        # faixa de métricas logo acima.
+        #
+        # Dois bugs distintos foram corrigidos aqui, nesta ordem:
+        # (a) a versão original afirmava "Modelo: DCF de 5 anos + Gordon
+        #     Growth, líquido de dívida" em TODA análise com consolidado,
+        #     inclusive nas (muitas) sem DCF nenhum e inclusive pra
+        #     seguradora/banco, onde esse modelo não é o aplicável;
+        # (b) a 1a correção passou a checar só `model_builder.recomendacao
+        #     == "MODELADO"`, que conhece APENAS o caminho do DCF - mas
+        #     `sinal_comite["preco_alvo_modelo"]` também é preenchido pelo
+        #     fallback legado da estimativa mecânica por P/L setorial (ver
+        #     consolidacao.py, bloco `if alvo_modelo is None:`). Quando o
+        #     DCF não rodava e esse fallback preenchia um preço, a tela
+        #     mostrava o valor real em "PREÇO JUSTO · DCF" E, logo abaixo,
+        #     "Nenhum modelo de preço justo foi executado nesta análise" -
+        #     a mesma classe de autocontradição que esta missão veio
+        #     eliminar (achado da revisão independente da PR #372).
+        #
+        # A fonte da verdade agora é a dupla que a consolidação mantém
+        # consistente: existe preço justo <=> existe rótulo de método.
+        preco_justo = sinal.get("preco_alvo_modelo")
+        metodo_usado = sinal.get("metodo_preco_alvo_modelo")
+        if preco_justo is not None:
             st.markdown(
-                f"<div class='v360-nota'>Modelo utilizado: DCF de 5 anos + Gordon Growth, líquido de "
-                f"dívida (motor único em data/coordenador_central/dcf.py) · data-base "
-                f"{html.escape(str(data_base))}. Modelos diferentes podem apontar preços justos "
-                "diferentes para o mesmo papel — isso é esperado (premissas e fontes distintas), "
-                "não um erro.</div>",
+                "<div class='v360-nota'>Modelo utilizado: "
+                + html.escape(str(metodo_usado or "método não identificado nesta análise"))
+                + f" · data-base {html.escape(str(data_base))}. Modelos diferentes podem apontar "
+                "preços justos diferentes para o mesmo papel — isso é esperado (premissas e fontes "
+                "distintas), não um erro.</div>",
                 unsafe_allow_html=True,
             )
         else:
@@ -1268,7 +1327,7 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
     # pra banco/seguradora o modelo setorial substitui o DCF genérico
     # (que é estruturalmente inadequado ali, não só impreciso) e o
     # controle de FCF/WACC nem aparece - ver _render_metodo_adequado.
-    if _render_metodo_adequado(ticker, linha, prefs):
+    if _render_metodo_adequado(ticker, linha, prefs, perfil):
         return
 
     ds.secao("DCF interativo", "premissas informadas por você")
@@ -1370,7 +1429,7 @@ def _render_valuation_ausente(sinal: dict):
     ds.lista_compacta(linhas)
 
 
-def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict):
+def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict, perfil: dict | None = None):
     """Qual método de valuation se aplica a ESTA empresa, e o modelo
     setorial quando o DCF genérico não serve - item 7 do pedido
     ("métodos adequados ao setor e estrutura da empresa... não obrigar
@@ -1388,9 +1447,27 @@ def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict):
     Para instituição financeira/seguradora, o controle abaixo calcula o
     P/VP justificado de Gordon — (ROE − g) ÷ (Ke − g) × VPA — com o MESMO
     contrato de premissas do DCF: o PREGÃO nunca assume Ke nem g."""
-    setor_interno = (linha or {}).get("setor") or config.IBOVESPA_SETORES.get(ticker)
-    info = config.info_ativo(ticker) or {}
-    escolha = valuation_setorial.metodo_adequado(setor_interno, info.get("setor"), info.get("industria"))
+    # Fontes de setor, da mais curada pra mais ampla. `config.info_ativo`
+    # foi REMOVIDO daqui (achado da revisão independente da PR #372): ele
+    # nunca devolve "setor"/"industria" - só ticker/mercado/pais/moeda/
+    # simbolo_provedor -, então `info.get("setor")` era sempre None e o
+    # "fallback yfinance" era código morto. Na prática, qualquer banco ou
+    # seguradora fora do dict curado `config.IBOVESPA_SETORES` caía
+    # silenciosamente como não-financeiro e recebia o DCF de FCFF errado -
+    # exatamente o defeito que valuation_setorial.py existe pra evitar.
+    #
+    # O fallback REAL é o perfil institucional (data/prices.py:
+    # obter_perfil_institucional, via data/empresa_perfil.py), que traz
+    # setor e indústria do yfinance - os mesmos campos que já aparecem no
+    # cabeçalho "O negócio" desta tela. É dado já buscado e já cacheado
+    # nesta renderização: zero requisição nova.
+    identificacao = (perfil or {}).get("identificacao") or {}
+    escolha = valuation_setorial.metodo_adequado(
+        (linha or {}).get("setor"),
+        config.IBOVESPA_SETORES.get(ticker),
+        identificacao.get("setor"),
+        identificacao.get("industria"),
+    )
 
     ds.secao("Método aplicável", "escolhido pela estrutura de capital da empresa")
     st.markdown(
@@ -1873,7 +1950,7 @@ def render_visao_360(ticker: str, prefs: dict):
     with coluna_valuation:
         with st.container(border=True):
             ds.painel_titulo("VALUATION")
-            _render_valuation(ticker, linha, comite, prefs)
+            _render_valuation(ticker, linha, comite, prefs, perfil)
 
     # --- ANDAR 3: APROFUNDAMENTO (uma seção por vez) ---
     with st.container(border=True):

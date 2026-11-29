@@ -47,6 +47,20 @@ _TABELA = "earnings_reviews"
 # de verdade (achado durante a validacao com ITUB4 na evolucao da
 # Conclusao de Investimento). Usa a classificacao setorial que o projeto
 # ja mantem (config.IBOVESPA_SETORES) - nenhuma fonte nova.
+# RELAÇÃO COM data/coordenador_central/valuation_setorial.py (revisão da
+# PR #372): aquele módulo também classifica "é instituição financeira?",
+# mas responde outra pergunta (qual MODELO DE VALUATION se aplica) e usa
+# casamento por substring sobre vários rótulos de fonte (universo interno
+# + setor/indústria do yfinance), porque precisa cobrir ticker fora deste
+# dict curado. Aqui o casamento é EXATO de propósito: a pergunta é se o
+# plano de contas da CVM é incompatível, e errar pra mais bloquearia nota
+# de empresa que a integração consegue ler corretamente.
+# As duas listas são deliberadamente diferentes, mas não podem
+# DIVERGIR num sentido: tudo que é bloqueado aqui tem de ser reconhecido
+# como financeiro lá. Esse invariante é testado em
+# tests/test_valuation_setorial.py (ver o teste de sincronia) - sem ele,
+# acrescentar um setor só aqui faria a empresa perder a nota da CVM e
+# ainda receber o DCF de FCFF inadequado.
 SETORES_PLANO_CONTAS_INCOMPATIVEL = {"Bancos", "Bancos e Serviços Financeiros", "Seguros"}
 
 LIMITACOES_PADRAO = (
