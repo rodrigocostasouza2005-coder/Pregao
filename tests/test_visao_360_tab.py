@@ -1031,3 +1031,99 @@ def test_seguradora_fora_do_universo_curado_usa_setor_do_yfinance():
     # só o perfil (Financial Services / Insurance - Diversified) informa.
     assert "P/VP justificado por rentabilidade" in textos
     assert "DCF interativo" not in textos
+
+
+# ============================================================
+# 2a REVISÃO INDEPENDENTE DA PR #372 (achados 1 e 4)
+# ============================================================
+
+def _consolidado_bbse3_fallback_pl() -> dict:
+    """BBSE3 sem DCF, com a estimativa por P/L setorial preenchendo
+    `preco_alvo_modelo` - o MESMO número dos dois campos."""
+    consolidado = _consolidado_bbse3()
+    sinal = consolidado["sinal_comite"]
+    sinal["preco_alvo_modelo"] = 44.10
+    sinal["upside_modelo_pct"] = 18.1
+    sinal["preco_alvo_pl_setorial"] = 44.10
+    sinal["upside_pl_setorial_pct"] = 18.1
+    sinal["origem_preco_alvo_modelo"] = "PL_SETORIAL"
+    sinal["metodo_preco_alvo_modelo"] = (
+        "Estimativa mecânica por P/L setorial; DCF indisponível até receber premissas completas."
+    )
+    sinal["motivo_preco_alvo_modelo"] = {
+        "n_caminhos_bloqueados": 2,
+        "motivos": [
+            {"caminho": "DCF (Model Builder)", "campos_faltantes": ["premissas_dcf"],
+             "motivo": "Premissas DCF explícitas não fornecidas; Model Builder não estima taxas."},
+            {"caminho": "Consenso das casas de research", "campos_faltantes": [],
+             "motivo": "nenhuma casa monitorada publicou preço-alvo para este ativo",
+             "n_casas_com_preco_alvo": 0},
+        ],
+    }
+    sinal["precos_referencia"] = [
+        {"chave": "modelo", "rotulo": "Preço justo (mesma estimativa por P/L setorial abaixo)",
+         "preco_alvo": 44.10, "upside_pct": 18.1, "metodo": sinal["metodo_preco_alvo_modelo"],
+         "duplica": "pl_setorial", "preco_base": 37.34, "preco_base_em": "2026-11-28T01:18:44-03:00"},
+        {"chave": "pl_setorial", "rotulo": "Referência por múltiplo relativo (P/L do setor)",
+         "preco_alvo": 44.10, "upside_pct": 18.1, "metodo": "Cotação × P/L mediano do setor ÷ P/L atual",
+         "duplica": None, "preco_base": 37.34, "preco_base_em": "2026-11-28T01:18:44-03:00"},
+        {"chave": "consenso", "rotulo": "Consenso das casas de research", "preco_alvo": None,
+         "upside_pct": None, "metodo": None, "duplica": None,
+         "preco_base": 37.34, "preco_base_em": "2026-11-28T01:18:44-03:00"},
+    ]
+    consolidado["confianca"]["limitacoes"] = [
+        "Nenhum modelo de valor próprio (DCF) rodou nesta análise - o preço justo exibido é uma "
+        "estimativa por múltiplo relativo, que parte do preço de mercado atual e não o questiona.",
+    ]
+    return consolidado
+
+
+def test_preco_de_fallback_nao_aparece_duas_vezes_como_dois_metodos():
+    """Achado 1: a tela mostrava o MESMO número 2x - uma vez como "PREÇO
+    JUSTO · MODELO" atribuído a "Model Builder" com subtítulo "DCF vs.
+    cotação" (nenhum DCF rodou), outra como "REFERÊNCIA · P/L SETORIAL" -
+    fazendo 1 proxy fraco parecer 2 métodos independentes convergindo."""
+    at = _roda(_script_custom("BBSE3", _LINHA_BBSE3, _PERFIL_SEM_RESEARCH,
+                              _consolidado_bbse3_fallback_pl()))
+    textos = _textos(at)
+    # O rótulo de preço justo some das DUAS faixas que montam a mesma
+    # informação - Veredito e Resumo de Valuation. A 1a correção deste bug
+    # só tratou o Resumo e deixou o Veredito intacto; por isso a asserção
+    # é sobre a tela inteira, não sobre um bloco.
+    assert "REFERÊNCIA · P/L SETORIAL" in textos
+    assert "PREÇO JUSTO · MODELO" not in textos
+    # e o campo que sobrou diz que ESTE número é também o preço justo -
+    # a informação não some, só deixa de ser contada 2x
+    assert "também usado como preço justo" in textos
+    # e nunca o subtítulo factualmente errado (nenhum DCF rodou).
+    # "Model Builder" ainda aparece legitimamente na LISTA de caminhos
+    # bloqueados ("DCF (Model Builder)") - o que não pode existir é a
+    # ATRIBUIÇÃO do preço a ele na faixa de métricas do Resumo.
+    assert "DCF vs. cotação" not in textos
+    # a razão da omissão fica explícita, nunca silenciosa
+    assert "recebeu a MESMA estimativa por P/L setorial" in textos
+
+
+def test_campos_faltantes_do_dcf_aparecem_mesmo_com_fallback_preenchido():
+    """Achado 4: a explicação de `campos_faltantes` era suprimida sempre
+    que o fallback preenchia um preço - o analista perdia a informação de
+    quais inputs destravariam o DCF real."""
+    at = _roda(_script_custom("BBSE3", _LINHA_BBSE3, _PERFIL_SEM_RESEARCH,
+                              _consolidado_bbse3_fallback_pl()))
+    textos = _textos(at)
+    assert "Nenhum modelo de valor próprio (DCF) rodou" in textos
+    assert "DCF (Model Builder)" in textos
+    assert "premissas_dcf" in textos
+    # e nunca afirma "valuation indisponível" com um preço na tela
+    assert "Valuation indisponível" not in textos
+    assert "44,10" in textos
+
+
+def test_limite_de_conviccao_do_fallback_chega_na_tela():
+    """Achado 2 (lado da tela): a limitação precisa ficar visível no
+    veredito quando o preço justo vem só do múltiplo relativo."""
+    at = _roda(_script_custom("BBSE3", _LINHA_BBSE3, _PERFIL_SEM_RESEARCH,
+                              _consolidado_bbse3_fallback_pl()))
+    textos = _textos(at)
+    assert "Limite de convicção" in textos
+    assert "Nenhum modelo de valor próprio (DCF) rodou" in textos

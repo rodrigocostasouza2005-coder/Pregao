@@ -841,8 +841,13 @@ def montar_relatorio_comparativo(ticker: str) -> dict:
         motivo = comparacao.get("motivo") or "sem publicacoes estruturadas"
         return {
             "disponivel": True, "ticker": comparacao["ticker"],
-            "resumo_executivo": f"Nenhuma casa de research monitorada tem publicacao estruturada sobre "
-                                 f"{comparacao['ticker']} na biblioteca permanente de research. {motivo}.",
+            # `motivo` (vindo de comparar_ticker) JÁ é a frase completa e
+            # voltada ao usuário desde a limpeza de 2026-11-28. Concatená-la
+            # com uma frase fixa quase idêntica dizia a mesma coisa 2x - e a
+            # metade fixa ainda reintroduzia o jargão "biblioteca permanente
+            # de research" que tinha acabado de sair da outra. Agora o
+            # resumo é o motivo, com o ticker nomeado.
+            "resumo_executivo": f"{comparacao['ticker']}: {motivo}.",
             "consenso": {
                 "n_casas_total": 0, "n_casas_com_recomendacao_classificada": 0,
                 "amostra_insuficiente": True, "categoria_mais_comum": None,

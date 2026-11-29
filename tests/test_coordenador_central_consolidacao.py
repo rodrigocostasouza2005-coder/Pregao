@@ -801,3 +801,111 @@ def test_toda_dimensao_que_o_score_emite_tem_rotulo_no_mapa_de_exibicao():
     # e, com tudo avaliado, nada aparece como "não avaliada"
     confianca = consolidacao._qualificar_confianca({"categoria": "ALTA"}, sinal)
     assert confianca["dimensoes_nao_avaliadas"] == []
+
+
+# ============================================================
+# 2a REVISÃO INDEPENDENTE DA PR #372 - origem ambígua de
+# `preco_alvo_modelo` (raiz comum dos achados 1, 2 e 4)
+# ============================================================
+
+def _resultados_so_fallback_pl():
+    """Sem premissas de DCF, mas COM mediana setorial - o caso em que a
+    estimativa mecânica por P/L setorial preenche `preco_alvo_modelo`."""
+    return {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_CONCORDANTES,
+            "comparativo_setorial": _SETORIAL_CONCORDANTE,
+        }),
+        # Fiel ao pipeline real (fluxos.py:analisar_ticker SEMPRE aciona o
+        # model_builder): sem premissas explícitas ele volta indisponível
+        # NOMEANDO o campo que falta - é essa lista que o analista precisa
+        # ver pra saber o que destravaria o DCF.
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": False, "cenarios": {}, "campos_faltantes": ["premissas_dcf"],
+            "motivo": "Premissas DCF explícitas não fornecidas; Model Builder não estima taxas automaticamente.",
+        }),
+    }
+
+
+def test_origem_do_preco_alvo_distingue_dcf_real_de_fallback_mecanico():
+    """`preco_alvo_modelo` carrega DOIS métodos muito diferentes em força
+    (DCF real x regra de três sobre o P/L mediano) e, até 2026-11-29,
+    nada no payload dizia qual - raiz de 3 defeitos distintos na 2a
+    revisão independente."""
+    sinal_fallback = consolidacao.consolidar(_resultados_so_fallback_pl(), ticker="PETR4")["sinal_comite"]
+    assert sinal_fallback["preco_alvo_modelo"] is not None
+    assert sinal_fallback["origem_preco_alvo_modelo"] == consolidacao.ORIGEM_ALVO_PL_SETORIAL
+    # é literalmente o MESMO número do campo de P/L setorial
+    assert sinal_fallback["preco_alvo_modelo"] == sinal_fallback["preco_alvo_pl_setorial"]
+
+    com_dcf = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": _FUNDAMENTOS_CONCORDANTES}),
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": True, "metodo": "DCF de 5 anos",
+            "fonte_premissas": "premissas manuais", "data_base": "2026-11-29",
+            "cenarios": {"base": {"preco_alvo": 30.0, "upside_pct": 50.0}},
+            "sensibilidade": {"disponivel": True, "linhas": []},
+        }),
+    }
+    sinal_dcf = consolidacao.consolidar(com_dcf, ticker="PETR4")["sinal_comite"]
+    assert sinal_dcf["origem_preco_alvo_modelo"] == consolidacao.ORIGEM_ALVO_DCF
+
+    # e sem preço nenhum, a origem é None (nunca um rótulo órfão)
+    sem_preco = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_SEM_VALUATION,
+            "comparativo_setorial": _SETORIAL_INSUFICIENTE,
+        }),
+    }
+    assert consolidacao.consolidar(sem_preco, ticker="BBSE3")["sinal_comite"]["origem_preco_alvo_modelo"] is None
+
+
+def test_limitacao_de_conviccao_nao_e_suprimida_pelo_fallback_de_pl():
+    """Achado 2: `_qualificar_confianca` checava só `preco_alvo_modelo is
+    None`, então o fallback mecânico SUPRIMIA o aviso exatamente no caso
+    que ele foi criado pra capturar (nenhum DCF rodou)."""
+    confianca = consolidacao.consolidar(_resultados_so_fallback_pl(), ticker="PETR4")["confianca"]
+    assert any("Nenhum modelo de valor próprio (DCF) rodou" in x for x in confianca["limitacoes"]), (
+        "preço vindo só do múltiplo relativo não pode passar como modelo de valor"
+    )
+    # e a limitação some quando um DCF real roda
+    com_dcf = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": _FUNDAMENTOS_CONCORDANTES}),
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": True, "fonte_premissas": "premissas manuais", "data_base": "2026-11-29",
+            "cenarios": {"base": {"preco_alvo": 30.0, "upside_pct": 50.0}},
+            "sensibilidade": {"disponivel": True, "linhas": []},
+        }),
+    }
+    limitacoes_dcf = consolidacao.consolidar(com_dcf, ticker="PETR4")["confianca"]["limitacoes"]
+    assert not any("DCF) rodou" in x for x in limitacoes_dcf)
+    assert not any("Nenhum preço justo próprio" in x for x in limitacoes_dcf)
+
+
+def test_campos_faltantes_do_dcf_continuam_visiveis_com_fallback_preenchido():
+    """Achado 4: `motivo_preco_alvo_modelo` só era populado quando NENHUM
+    preço existia, então o fallback por P/L escondia do analista QUAIS
+    premissas destravariam o DCF real - informações complementares, não
+    mutuamente exclusivas."""
+    sinal = consolidacao.consolidar(_resultados_so_fallback_pl(), ticker="PETR4")["sinal_comite"]
+    motivo = sinal["motivo_preco_alvo_modelo"]
+    assert motivo is not None, "o bloqueio do DCF precisa continuar reportado"
+    caminhos = {m["caminho"] for m in motivo["motivos"]}
+    assert "DCF (Model Builder)" in caminhos
+    dcf = next(m for m in motivo["motivos"] if m["caminho"] == "DCF (Model Builder)")
+    assert "premissas_dcf" in dcf["campos_faltantes"]
+    # o caminho que FUNCIONOU não aparece como bloqueado
+    assert "Múltiplo relativo (P/L do setor)" not in caminhos
+
+
+def test_referencia_duplicada_e_marcada_para_nao_virar_dois_metodos():
+    """Achado 1 (lado do dado): sem DCF, a referência "modelo" recebe o
+    MESMO número da "pl_setorial". Quem exibe precisa saber disso pra não
+    mostrar 1 proxy fraco 2x, como se fossem 2 métodos convergindo."""
+    sinal = consolidacao.consolidar(_resultados_so_fallback_pl(), ticker="PETR4")["sinal_comite"]
+    referencias = {r["chave"]: r for r in sinal["precos_referencia"]}
+    assert referencias["modelo"]["duplica"] == "pl_setorial"
+    assert referencias["modelo"]["preco_alvo"] == referencias["pl_setorial"]["preco_alvo"]
+    assert "P/L setorial" in referencias["modelo"]["rotulo"]
+    assert referencias["pl_setorial"]["duplica"] is None
+    assert referencias["consenso"]["duplica"] is None

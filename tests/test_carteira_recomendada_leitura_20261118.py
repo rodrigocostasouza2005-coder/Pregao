@@ -117,7 +117,10 @@ def test_posicao_confianca_baixa_aparece_como_merece_atencao():
     html, _, _ = _capturar(tab.render_visao_geral, _carteira(itens=itens), PREFS)
     assert "LEITURA DA CARTEIRA" in html
     assert "Posições que merecem atenção" in html
-    assert "MGLU3 (confiança BAIXA, 2 risco(s) listado(s) pelo Comitê)" in html
+    # O alerta nomeia QUAL das duas confianças está fraca: "cobertura do
+    # score" e "evidência dos especialistas" são medidas diferentes e a
+    # ação do analista muda conforme a que falhou (2a revisão da PR #372).
+    assert "MGLU3 (confiança BAIXA em cobertura do score, 2 risco(s) listado(s) pelo Comitê)" in html
     assert "PETR4 (" not in html.split("Posições que merecem atenção")[1]
 
 
@@ -139,3 +142,31 @@ def test_setor_unico_ativo_abaixo_do_limiar_nao_mostra_concentracao():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------------
+# 2a REVISÃO INDEPENDENTE DA PR #372 (achado 3)
+# ---------------------------------------------------------------------
+
+def test_confianca_de_evidencia_baixa_tambem_dispara_o_alerta():
+    """A seção "Posições que merecem atenção" só olhava
+    `confianca_comite` (cobertura do score). Como a exclusão automática
+    da carteira só acontece em INSUFICIENTE, um ticker com cobertura ALTA
+    e EVIDÊNCIA BAIXA ficava na carteira sem nenhum alerta visual."""
+    itens = [
+        _item(ticker="PETR4", peso=15.0, confianca="ALTA"),
+        _item(ticker="VALE3", peso=10.0, setor="Mineração", confianca="ALTA"),
+    ]
+    itens[1]["confianca_evidencia_comite"] = "BAIXA"
+    html, _, _ = _capturar(tab.render_visao_geral, _carteira(itens=itens), PREFS)
+    assert "Posições que merecem atenção" in html
+    assert "VALE3 (confiança BAIXA em evidência dos especialistas, 1 risco(s) listado(s) pelo Comitê)" in html
+    # o ticval com as duas confianças boas não é sinalizado
+    assert "PETR4 (confiança BAIXA" not in html
+
+
+def test_as_duas_confiancas_fracas_aparecem_nomeadas_no_mesmo_alerta():
+    itens = [_item(ticker="MGLU3", peso=10.0, setor="Varejo", confianca="BAIXA")]
+    itens[0]["confianca_evidencia_comite"] = "BAIXA"
+    html, _, _ = _capturar(tab.render_visao_geral, _carteira(itens=itens), PREFS)
+    assert "cobertura do score e evidência dos especialistas" in html

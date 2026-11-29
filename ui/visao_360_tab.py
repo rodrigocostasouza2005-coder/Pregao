@@ -754,16 +754,28 @@ def _render_veredito(ticker: str, comite: dict, prefs: dict):
             f"<div class='v360-aviso-confianca'>Limite de convicção: {html.escape(str(limitacao))}</div>"
         )
 
-    metricas = [
-        (_ROTULO_PRECO_ALVO["preco_alvo_modelo"],
-         _reais(sinal.get("preco_alvo_modelo"), fmt, fallback="não calculado", moeda=moeda), "Model Builder"),
-        ("POTENCIAL", ds.variacao_html(upside, fmt) if isinstance(upside, (int, float)) else "—",
-         "sobre a cotação"),
+    # MESMA deduplicação do Resumo de VALUATION (ver _render_valuation):
+    # sem DCF, `preco_alvo_modelo` é uma CÓPIA de `preco_alvo_pl_setorial`,
+    # e exibir os dois aqui mostrava 1 proxy fraco 2x - um deles atribuído
+    # a "Model Builder", que não produziu nada nesta análise. A 1a correção
+    # deste bug só tratou o Resumo e deixou o Veredito intacto; as duas
+    # faixas montam a mesma informação e precisam da mesma regra.
+    duplicata_pl = sinal.get("origem_preco_alvo_modelo") == "PL_SETORIAL"
+    metricas = []
+    if not duplicata_pl:
+        metricas += [
+            (_ROTULO_PRECO_ALVO["preco_alvo_modelo"],
+             _reais(sinal.get("preco_alvo_modelo"), fmt, fallback="não calculado", moeda=moeda), "Model Builder"),
+            ("POTENCIAL", ds.variacao_html(upside, fmt) if isinstance(upside, (int, float)) else "—",
+             "sobre a cotação"),
+        ]
+    metricas += [
         ("SCORE", html.escape(str(sinal.get("score"))) if sinal.get("score") is not None else "—",
          "sinal quantitativo"),
         ("COBERTURA", f"{cobertura['n_com_parecer']}/{cobertura['n_total']}", "especialistas com parecer"),
         (_ROTULO_PRECO_ALVO["preco_alvo_pl_setorial"],
-         _reais(sinal.get("preco_alvo_pl_setorial"), fmt, fallback="não calculado", moeda=moeda), "múltiplo relativo"),
+         _reais(sinal.get("preco_alvo_pl_setorial"), fmt, fallback="não calculado", moeda=moeda),
+         "múltiplo relativo" + (" · também usado como preço justo" if duplicata_pl else "")),
         (_ROTULO_PRECO_ALVO["preco_alvo_consenso"],
          _reais(sinal.get("preco_alvo_consenso"), fmt, fallback="não disponível", moeda=moeda), "casas de research"),
     ]
@@ -1247,20 +1259,44 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
     alvo_consenso = sinal.get("preco_alvo_consenso")
     upside_modelo = sinal.get("upside_modelo_pct")
 
+    # Quando o DCF não roda, a consolidação copia a estimativa por P/L
+    # setorial para `preco_alvo_modelo` - os dois campos passam a ter o
+    # MESMO número. Mostrar as duas linhas então fazia 1 proxy fraco
+    # parecer 2 métodos independentes convergindo no mesmo preço, ainda
+    # por cima atribuindo um deles a "Model Builder" e rotulando o
+    # potencial como "DCF vs. cotação" quando nenhum DCF existiu (achado
+    # da 2a revisão independente da PR #372). A origem agora vem marcada
+    # no consolidado (`origem_preco_alvo_modelo`): sendo duplicata, a
+    # linha do modelo sai do Resumo e só a do P/L setorial fica - a
+    # informação não some, deixa de ser contada duas vezes.
+    duplicata_pl = sinal.get("origem_preco_alvo_modelo") == "PL_SETORIAL"
     ds.secao("Resumo", "preço atual × preço justo estimado")
     resumo = [
         ("PREÇO ATUAL", _reais(preco_atual, fmt, fallback="indisponível"),
          comite_ui.fmt_data(sinal.get("preco_atual_consultado_em")) if sinal.get("preco_atual_consultado_em") else None),
-        (_ROTULO_PRECO_ALVO["preco_alvo_modelo"],
-         _reais(alvo_modelo, fmt, fallback="não calculado", moeda=moeda), "Model Builder"),
-        ("POTENCIAL", ds.variacao_html(upside_modelo, fmt) if isinstance(upside_modelo, (int, float)) else "—",
-         "DCF vs. cotação"),
+    ]
+    if not duplicata_pl:
+        resumo += [
+            (_ROTULO_PRECO_ALVO["preco_alvo_modelo"],
+             _reais(alvo_modelo, fmt, fallback="não calculado", moeda=moeda), "Model Builder"),
+            ("POTENCIAL", ds.variacao_html(upside_modelo, fmt) if isinstance(upside_modelo, (int, float)) else "—",
+             "DCF vs. cotação"),
+        ]
+    resumo += [
         (_ROTULO_PRECO_ALVO["preco_alvo_pl_setorial"],
          _reais(alvo_pl, fmt, fallback="não calculado", moeda=moeda), "múltiplo relativo"),
         (_ROTULO_PRECO_ALVO["preco_alvo_consenso"],
          _reais(alvo_consenso, fmt, fallback="não disponível", moeda=moeda), "estimativa de terceiro"),
     ]
     st.markdown(ds.faixa_metricas_html(resumo, grande=True, minimo=150), unsafe_allow_html=True)
+    if duplicata_pl:
+        st.markdown(
+            "<div class='v360-nota'>Não há preço justo de modelo próprio nesta análise: o campo de "
+            "preço justo do Comitê recebeu a MESMA estimativa por P/L setorial mostrada acima (nenhum "
+            "DCF foi calculado), por isso aparece uma vez só — dois rótulos para o mesmo número "
+            "sugeririam dois métodos independentes chegando ao mesmo preço.</div>",
+            unsafe_allow_html=True,
+        )
     _render_potencial_referencias(sinal, alvo_pl, alvo_consenso, preco_atual, fmt)
     _render_valuation_ausente(sinal)
 
@@ -1296,7 +1332,17 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
         # consistente: existe preço justo <=> existe rótulo de método.
         preco_justo = sinal.get("preco_alvo_modelo")
         metodo_usado = sinal.get("metodo_preco_alvo_modelo")
-        if preco_justo is not None:
+        if duplicata_pl:
+            # A nota de deduplicação logo abaixo do Resumo já nomeou o
+            # método (estimativa por P/L setorial) e explicou por que só
+            # aparece uma vez - repetir aqui seria dizer o mesmo 2x na
+            # mesma coluna (regra de UX do pedido: eliminar repetição
+            # entre seções). Só a data-base ainda não foi dita.
+            st.markdown(
+                f"<div class='v360-nota'>Data-base da análise: {html.escape(str(data_base))}.</div>",
+                unsafe_allow_html=True,
+            )
+        elif preco_justo is not None:
             st.markdown(
                 "<div class='v360-nota'>Modelo utilizado: "
                 + html.escape(str(metodo_usado or "método não identificado nesta análise"))
@@ -1417,8 +1463,21 @@ def _render_valuation_ausente(sinal: dict):
     motivos = [m for m in (motivo.get("motivos") or []) if isinstance(m, dict)]
     if not motivos:
         return
-    ds.vazio("Valuation indisponível — dados insuficientes para uma estimativa confiável. "
-             f"Os {len(motivos)} caminhos de preço justo do terminal estão bloqueados por motivos diferentes:")
+    # O motivo passa a existir SEMPRE que o DCF real não rodou - inclusive
+    # quando a estimativa por P/L setorial preencheu o campo de preço
+    # justo. Antes, esse preenchimento suprimia toda esta seção e o
+    # analista perdia justamente a lista de premissas que destravariam o
+    # DCF (achado da 2a revisão independente da PR #372: são informações
+    # complementares, não mutuamente exclusivas). A frase de abertura
+    # muda conforme exista ou não algum preço estimado - afirmar
+    # "valuation indisponível" com um número na tela seria a mesma
+    # autocontradição que esta missão veio eliminar.
+    if sinal.get("preco_alvo_modelo") is None:
+        ds.vazio("Valuation indisponível — dados insuficientes para uma estimativa confiável. "
+                 f"Os {len(motivos)} caminhos de preço justo do terminal estão bloqueados por motivos diferentes:")
+    else:
+        ds.vazio("Nenhum modelo de valor próprio (DCF) rodou nesta análise. O que bloqueou cada "
+                 "caminho mais forte de preço justo:")
     linhas = []
     for item in motivos:
         detalhe = str(item.get("motivo") or "motivo não informado")
