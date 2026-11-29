@@ -148,6 +148,25 @@ def _consolidado(*, sinal="COMPRA", confianca="ALTA", analistas=None) -> dict:
             "upside_modelo_pct": 35.1, "preco_alvo_pl_setorial": 44.0,
             "preco_alvo_consenso": 46.5, "moeda_preco_alvo_modelo": "R$",
             "preco_atual_consultado_em": "2026-11-24T18:00:00+00:00",
+            "upside_pl_setorial_pct": 14.3, "upside_consenso_pct": 20.8,
+            "metodo_preco_alvo_modelo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+            "motivo_preco_alvo_modelo": None,
+            # Campo real da consolidação desde 2026-11-28: o potencial de
+            # cada referência já vem calculado, com o preço-base que o
+            # originou - a tela não recalcula mais (ver
+            # _render_potencial_referencias).
+            "precos_referencia": [
+                {"chave": "modelo", "rotulo": "Preço justo (modelo próprio)", "preco_alvo": 52.0,
+                 "upside_pct": 35.1, "metodo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+                 "preco_base": 38.5, "preco_base_em": "2026-11-24T18:00:00+00:00"},
+                {"chave": "pl_setorial", "rotulo": "Referência por múltiplo relativo (P/L do setor)",
+                 "preco_alvo": 44.0, "upside_pct": 14.3,
+                 "metodo": "Cotação × P/L mediano do setor ÷ P/L atual (lucro por ação implícito constante)",
+                 "preco_base": 38.5, "preco_base_em": "2026-11-24T18:00:00+00:00"},
+                {"chave": "consenso", "rotulo": "Consenso das casas de research", "preco_alvo": 46.5,
+                 "upside_pct": 20.8, "metodo": "Mediana dos preços-alvo publicados pelas casas monitoradas",
+                 "preco_base": 38.5, "preco_base_em": "2026-11-24T18:00:00+00:00"},
+            ],
         },
         "confianca": {"categoria": confianca, "justificativa": "Convergência entre especialistas."},
         "resumo_executivo": f"Comitê recomenda {sinal} para PETR4.",
@@ -293,15 +312,23 @@ def test_rotulos_dos_3_precos_alvo_sao_identicos_no_veredito_e_na_valuation():
 
 
 def test_valuation_mostra_resumo_e_cenarios_com_motivo_quando_nao_ha_dcf():
+    """Sem cenários de DCF, a seção "Cenários" NÃO é renderizada vazia -
+    o motivo aparece uma vez só (revisão estrutural 2026-11-28).
+
+    Antes o cabeçalho "Cenários" saía sempre e, sem DCF, repetia na mesma
+    coluna o que a nota de valuation ausente já tinha dito logo acima com
+    mais detalhe. Eliminar repetição entre seções é regra explícita de UX
+    do pedido; seção vazia com cabeçalho é pior que seção ausente."""
     at = _roda(_script())
     textos = _textos(at)
     assert "PREÇO JUSTO · DCF" in textos
     assert "52,00" in textos                     # preco_alvo_modelo do consolidado
     assert "CONSENSO DAS CASAS" in textos
     assert "DCF interativo" in textos
-    # sem parecer do Model Builder neste mock -> cenários dizem por que não existem
-    assert "Cenários" in textos
-    assert "não calculados" in textos or "não existem para este ticker" in textos
+    # sem parecer do Model Builder neste mock: nenhum cabeçalho de cenário
+    # vazio, e o status do cálculo fica dito explicitamente.
+    assert "bear / base / bull" not in textos
+    assert "Nenhum modelo de preço justo foi executado" in textos
 
 
 # ============================================================
@@ -562,3 +589,311 @@ v360.render_visao_360("", {{"formato_numerico": "BR"}})
     at = _roda(script)
     textos = _textos(at)
     assert "Selecione um ticker" in textos
+
+
+# ============================================================
+# REVISÃO ESTRUTURAL DE CONTEÚDO (2026-11-28)
+#
+# Cenário reproduzido com o payload REAL de BBSE3 (análise persistida de
+# 2026-11-28T04:18): COMPRA com score +5, nenhum preço justo, confiança
+# BAIXA, zero cobertura de research, ROIC e P/L setorial estruturalmente
+# indisponíveis (seguradora em plano COSIF; setor "Seguros" com 2 pares).
+# ============================================================
+
+_LINHA_BBSE3 = {
+    "ticker": "BBSE3", "setor": "Seguros", "moeda": "R$", "moeda_fonte": "BRL",
+    "preco": 37.34, "preco_erro": None, "consultado_em": "2026-11-28T13:52:27-03:00",
+    "pl": 7.8776374, "pvp": 5.378079, "dividend_yield": 12.2926, "roe": 69.745004,
+    "margem_liquida": 88.225996, "divida_liquida_ebitda": -0.4589, "valor_mercado": 72486215680,
+    "ebitda": 9954863104, "ev_ebitda": 6.8225, "divida_liquida": -4568579072,
+    "fluxo_caixa_livre": 5702759936, "desatualizado": False, "alerta_qualidade": [],
+}
+
+# O MESMO literal que data/empresa_perfil.py:_MOTIVO_SEM_RESEARCH produz
+# hoje - o teste de dedup abaixo prova que ele NÃO aparece repetido na
+# tela, então precisa ser exatamente o texto real.
+_MOTIVO_SEM_RESEARCH_BBSE3 = "nenhum relatório monitorado deste ativo trata deste ponto"
+
+_PERFIL_SEM_RESEARCH = {
+    "identificacao": {
+        "setor": "Financial Services", "industria": "Insurance - Diversified", "pais": "Brazil",
+        "resumo_negocio": "BB Seguridade atua em seguros, previdência e capitalização no Brasil.",
+        "disponivel": True,
+    },
+    "noticias_recentes": [], "noticias_disponivel": False,
+    "research": {
+        "disponivel": True, "casas": [],
+        "motivo": "sem publicacoes estruturadas para este ticker na biblioteca permanente de research",
+        "indicadores_adicionais": {
+            "disponivel": True, "roe": 69.745004, "roic": None, "roic_disponivel": False,
+            "roic_motivo": ("instituição financeira/seguradora (Seguros) usa plano de contas "
+                            "regulatório próprio (COSIF) - dado não calculado para evitar rótulo incorreto."),
+        },
+    },
+    "perguntas": {
+        "o_que_a_empresa_faz": {
+            "dado": "BB Seguridade atua em seguros, previdência e capitalização no Brasil.",
+            "disponivel": True, "motivo_indisponivel": None,
+        },
+        # Fiel ao payload real de BBSE3: "pressões de margem" fica
+        # DISPONÍVEL (as margens numéricas existem, mesmo sem research),
+        # e "o que quebraria a tese" tem o motivo específico de riscos -
+        # não o motivo genérico de research.
+        "pressoes_de_margem": {
+            "dado": {"margens_atuais": {"margem_liquida_pct": 88.22}, "evidencias_research": []},
+            "disponivel": True, "motivo_indisponivel": None, "evidencias": [],
+        },
+        "o_que_quebraria_a_tese": {
+            "disponivel": False,
+            "motivo_indisponivel": "nenhuma das publicações monitoradas deste ativo traz risco explícito extraído",
+        },
+        **{
+            chave: {"disponivel": False,
+                    "motivo_indisponivel": _MOTIVO_SEM_RESEARCH_BBSE3}
+            for chave in ("perspectivas", "riscos", "posicao_competitiva", "vantagens_competitivas",
+                          "concorrentes", "drivers_de_receita", "estrutura_de_custo")
+        },
+    },
+}
+
+
+def _consolidado_bbse3() -> dict:
+    """O consolidado de BBSE3 como a consolidação o devolve DEPOIS das
+    correções de integridade desta missão (ver
+    tests/test_coordenador_central_consolidacao.py)."""
+    return {
+        "ticker": "BBSE3",
+        "sinal_comite": {
+            "sinal": "COMPRA", "score": 5, "dimensoes_avaliadas": 4,
+            "justificativa": "Saldo quantitativo positivo (+5) em 4 dimensões avaliadas.",
+            "confianca": "MEDIA",
+            "preco_atual": 37.34, "preco_atual_consultado_em": "2026-11-28T01:18:44-03:00",
+            "preco_alvo_modelo": None, "upside_modelo_pct": None,
+            "metodo_preco_alvo_modelo": None,
+            "preco_alvo_pl_setorial": None, "upside_pl_setorial_pct": None,
+            "preco_alvo_consenso": None, "upside_consenso_pct": None,
+            "moeda_preco_alvo_modelo": "BRL",
+            "criterios": [
+                {"grupo": "Rentabilidade", "pontos": 2, "fonte": "Fundamentos atuais",
+                 "justificativa": "ROE de 69.7%: forte retorno sobre patrimônio"},
+                {"grupo": "Margem", "pontos": 1, "fonte": "Fundamentos atuais",
+                 "justificativa": "Margem líquida de 88.2%: margem robusta"},
+                {"grupo": "Alavancagem", "pontos": 1, "fonte": "Fundamentos atuais",
+                 "justificativa": "Dívida líquida/EBITDA de -0.46x: baixa alavancagem"},
+                {"grupo": "Geração de caixa", "pontos": 1, "fonte": "Fundamentos atuais",
+                 "justificativa": "Fluxo de caixa livre positivo"},
+            ],
+            "motivo_preco_alvo_modelo": {
+                "n_caminhos_bloqueados": 3,
+                "motivos": [
+                    {"caminho": "DCF (Model Builder)", "campos_faltantes": ["premissas_dcf"],
+                     "motivo": "Premissas DCF explícitas não fornecidas; Model Builder não estima taxas."},
+                    {"caminho": "Múltiplo relativo (P/L do setor)", "campos_faltantes": [],
+                     "motivo": "menos de 3 pares do setor com dado válido",
+                     "setor": "Seguros", "pares_considerados": 2},
+                    {"caminho": "Consenso das casas de research", "campos_faltantes": [],
+                     "motivo": "nenhuma casa monitorada publicou preço-alvo para este ativo",
+                     "n_casas_com_preco_alvo": 0},
+                ],
+            },
+            "precos_referencia": [
+                {"chave": "modelo", "rotulo": "Preço justo (modelo próprio)", "preco_alvo": None,
+                 "upside_pct": None, "metodo": None, "preco_base": 37.34,
+                 "preco_base_em": "2026-11-28T01:18:44-03:00"},
+                {"chave": "pl_setorial", "rotulo": "Referência por múltiplo relativo (P/L do setor)",
+                 "preco_alvo": None, "upside_pct": None, "metodo": None, "preco_base": 37.34,
+                 "preco_base_em": "2026-11-28T01:18:44-03:00"},
+                {"chave": "consenso", "rotulo": "Consenso das casas de research", "preco_alvo": None,
+                 "upside_pct": None, "metodo": None, "preco_base": 37.34,
+                 "preco_base_em": "2026-11-28T01:18:44-03:00"},
+            ],
+        },
+        "confianca": {
+            "categoria": "BAIXA",
+            "justificativa": "1 de 6 especialista(s) acionado(s) trouxeram evidência real.",
+            "categoria_score_quantitativo": "MEDIA",
+            "o_que_cada_confianca_mede": {
+                "categoria": "proporção de especialistas acionados que trouxeram evidência real",
+                "categoria_score_quantitativo": "número de dimensões quantitativas independentes que o score conseguiu avaliar",
+            },
+            "divergem_entre_si": True,
+            "limitacoes": [
+                "Nenhum preço justo próprio foi estimado nesta análise - a recomendação se apoia só em "
+                "indicadores e não em uma medida de valor contra preço.",
+            ],
+            "dimensoes_nao_avaliadas": [
+                "Crescimento de receita (série trimestral da CVM)",
+                "Valuation relativo (P/L contra a mediana do setor)",
+                "Research independente (casas monitoradas)",
+            ],
+        },
+        "resumo_executivo": "Análise consolidada para BBSE3.",
+        "pareceres_analistas": {"analistas": [], "casas_research": [], "preco_alvo_consenso": {}},
+        "divergencias": {"cross_comparador_memoria": None, "entre_analistas_comite": None},
+        "pontos_atencao": [], "conclusao": [], "evidencias": [],
+        "visao_especialistas": {
+            "analise_ticker": {"dados": {"comparativo_setorial": {
+                "setor": "Seguros", "pares_considerados": 2, "insuficiente": True,
+                "pl_mediana": None, "motivo": "menos de 3 pares do setor com dado válido",
+            }}},
+        },
+    }
+
+
+def _script_bbse3(secao=None) -> str:
+    consolidado = _consolidado_bbse3()
+    analise_repr = repr({
+        "id": "a6b0e9f4", "status": "PARCIAL",
+        "iniciado_em": "2026-11-28T04:18:41+00:00", "resultado": consolidado,
+    })
+    pre_selecao = f"st.session_state['v360_aprofundar_BBSE3'] = {secao!r}\n" if secao else ""
+    return f'''
+import sys
+sys.path.insert(0, r"{_RAIZ}")
+from unittest.mock import patch
+import streamlit as st
+import ui.visao_360_tab as v360
+import ui.coordenador_tab as coord
+
+{pre_selecao}
+with patch.object(v360, "obter_cotacao", return_value={_COT_OK!r}), \\
+     patch.object(v360, "obter_indicadores", return_value={{"margem_ebitda": 95.587, "margem_operacional": 95.588}}), \\
+     patch.object(v360, "linha_valuation", return_value={_LINHA_BBSE3!r}), \\
+     patch.object(v360, "_contexto_cacheado", return_value={_CONTEXTO_VAZIO!r}), \\
+     patch.object(v360, "listar_analises_por_ticker", return_value=[{{"id": "a6b0e9f4", "status": "PARCIAL", "iniciado_em": "2026-11-28T04:18:41+00:00"}}]), \\
+     patch.object(v360, "obter_analise", return_value={analise_repr}), \\
+     patch.object(v360, "render_news_ticker"), \\
+     patch.object(coord, "obter_perfil_empresa", return_value={_PERFIL_SEM_RESEARCH!r}):
+    v360.render_visao_360("BBSE3", {{"formato_numerico": "BR"}})
+'''
+
+
+def test_score_transparente_mostra_criterios_pesos_e_dimensoes_ausentes():
+    """Item 14: o score precisa ser auditável. `criterios`,
+    `dimensoes_avaliadas` e `dimensoes_nao_avaliadas` SEMPRE existiram no
+    consolidado e NENHUMA tela os lia - o usuário via "SCORE 5" sem saber
+    de onde vinha."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    # cada critério com sua dimensão, peso e fonte
+    assert "Rentabilidade" in textos
+    assert "ROE de 69.7%" in textos
+    assert "+2" in textos and "+1" in textos
+    assert "Fundamentos atuais" in textos
+    # e o que NÃO entrou no score, com a regra de corte explícita
+    assert "Valuation relativo (P/L contra a mediana do setor)" in textos
+    assert "Research independente (casas monitoradas)" in textos
+    assert "não pontua" in textos
+    assert "score ≥ +4" in textos
+    assert "NÃO inclui DCF" in textos
+
+
+def test_valuation_ausente_explica_os_tres_caminhos_bloqueados():
+    """Item 7: sem dado suficiente, dizer "Valuation indisponível" E o que
+    falta. Antes a tela só dizia "não calculado" em 3 campos."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    assert "Valuation indisponível" in textos
+    assert "dados insuficientes para uma estimativa confiável" in textos
+    assert "DCF (Model Builder)" in textos
+    assert "premissas_dcf" in textos
+    assert "menos de 3 pares do setor com dado válido" in textos
+    assert "nenhuma casa monitorada publicou preço-alvo" in textos
+
+
+def test_confianca_baixa_com_valuation_ausente_limita_a_conviccao_na_tela():
+    """Item 8: valuation não calculado precisa LIMITAR explicitamente a
+    convicção - e as duas confianças divergentes precisam aparecer."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    assert "COMPRA" in textos
+    assert "CONFIANÇA BAIXA" in textos
+    assert "Limite de convicção" in textos
+    assert "Nenhum preço justo próprio foi estimado" in textos
+    # as duas leituras de confiança, cada uma dizendo o que mede
+    assert "duas leituras de confiança" in textos
+    assert "proporção de especialistas" in textos
+    assert "dimensões quantitativas" in textos
+
+
+def test_seguradora_recebe_multiplo_justo_e_nunca_o_dcf_de_fcff():
+    """Escopo da missão: BBSE3 é seguradora - o DCF de FCFF líquido de
+    dívida é estruturalmente inadequado (a dívida líquida é NEGATIVA e
+    seria somada ao acionista como caixa livre). O método aplicável é o
+    P/VP justificado de Gordon, e o controle de FCF/WACC não aparece."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    assert "Método aplicável" in textos
+    assert "P/VP justificado por rentabilidade" in textos
+    assert "(ROE − g) ÷ (Ke − g)" in textos
+    assert "insumo da operação" in textos
+    # o DCF genérico não é oferecido pra este setor
+    assert "DCF interativo" not in textos
+    assert "Taxa de desconto / WACC" not in textos
+    # e o modelo setorial pede as premissas, sem assumir nenhuma
+    assert any("Custo de capital próprio" in str(n.label) for n in at.number_input)
+    assert any("Crescimento perpétuo" in str(n.label) for n in at.number_input)
+    assert "Informe Ke e g" in textos
+
+
+def test_empresa_nao_financeira_continua_com_dcf_interativo():
+    """Contraprova: PETR4 (não-financeira) mantém o DCF de sempre."""
+    at = _roda(_script())
+    textos = _textos(at)
+    assert "DCF interativo" in textos
+    assert "DCF de fluxo de caixa livre da firma" in textos
+    assert "P/VP justificado por rentabilidade" not in textos
+
+
+def test_sem_cobertura_de_research_a_causa_e_dita_uma_vez_so():
+    """Item 5: PROIBIDO repetir "nenhuma casa de research monitorada
+    publicou trecho explícito..." como análise. Em BBSE3 esse parágrafo
+    aparecia em 7 das 18 perguntas, espalhado por 3 blocos da tela."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    assert "SEM COBERTURA DE RESEARCH" in textos
+    assert textos.count(_MOTIVO_SEM_RESEARCH_BBSE3) == 0, (
+        "o motivo por pergunta não pode mais aparecer: a causa é dita uma vez acima"
+    )
+    # a causa aparece UMA vez, com o que ela deixa sem resposta
+    assert textos.count("Nenhuma casa de análise monitorada tem relatório estruturado") == 1
+    assert "concorrentes" in textos and "perspectivas" in textos
+    # ausência de dado nunca se lê como sinal positivo
+    assert "ausência de informação não é sinal favorável" in textos
+    # e o bloco de risco nunca fica em branco (branco se leria como "sem riscos")
+    assert "Nenhum risco de relatório de casa está disponível" in textos
+
+
+def test_indicador_vazio_por_limite_estrutural_mostra_o_motivo_real():
+    """Item 15: ROIC e P/L setorial saíam como "—" enquanto o motivo
+    EXATO já estava calculado em outro módulo e não era exibido em tela
+    nenhuma - "—" se lê como falha momentânea, não como lacuna conhecida
+    e permanente do setor."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    assert "Indicadores não calculados para este ativo" in textos
+    assert "COSIF" in textos
+    assert "menos de 3 pares do setor" in textos
+    # as aspas do nome do setor saem escapadas no HTML (&quot;) - o que
+    # importa é o setor e a contagem de pares aparecerem
+    assert "Seguros" in textos and "2 par(es) comparável(is)" in textos
+    assert "não é uma falha momentânea" in textos
+
+
+def test_potencial_das_referencias_vem_da_consolidacao_nao_da_tela():
+    """Pedido explícito: o potencial deixa de ser recalculado na UI. Com
+    análise do Comitê, o número vem de `precos_referencia` e a tela diz
+    contra qual cotação foi medido."""
+    at = _roda(_script())
+    textos = _textos(at)
+    assert "calculado na consolidação" in textos
+    # e nunca apresenta o recálculo local como se fosse da consolidação
+    assert "Potencial recalculado agora" not in textos
+
+
+def test_sem_analise_do_comite_o_recalculo_local_fica_rotulado_como_tal():
+    """Sem consolidado não existe `precos_referencia`; o fallback local
+    sobrevive, mas rotulado - nunca confundido com o da consolidação."""
+    at = _roda(_script(analises=[]))
+    textos = _textos(at)
+    assert "calculado na consolidação" not in textos

@@ -94,6 +94,7 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 import config
+from data.coordenador_central import valuation_setorial
 from data.coordenador_central.persistencia import listar_analises_por_ticker, obter_analise
 from data.market_makers import contexto_ticker
 from data.prices import obter_cotacao, obter_indicadores
@@ -571,6 +572,81 @@ _ROTULO_PRECO_ALVO = {
 }
 
 
+# Regra de corte do score, copiada do ÚNICO lugar que a aplica
+# (data/research/sinal.py:calcular_sinal_comite) pra poder ser EXIBIDA -
+# nunca reaplicada aqui (esta tela não decide recomendação nenhuma).
+_LIMIAR_SCORE_COMPRA = 4
+_MINIMO_DIMENSOES_SCORE = 3
+
+
+def _render_score_detalhado(sinal: dict, confianca: dict):
+    """Como o score foi formado - item 14 do pedido ("precisa ser
+    transparente: quais dimensões avaliadas, peso de cada uma, critérios,
+    como dado ausente afeta o score").
+
+    Nada aqui é calculado: `criterios` (grupo, pontos, justificativa,
+    fonte), `dimensoes_avaliadas` e `dimensoes_nao_avaliadas` já vêm
+    prontos do consolidado. Achado real da auditoria de 2026-11-28: esses
+    campos SEMPRE existiram em `sinal_comite` e NENHUMA tela do app os
+    lia (confirmado por grep em ui/*.py) - o usuário via "SCORE 5" sem
+    nenhuma forma de saber de onde vinha, que é exatamente a reclamação
+    do item 14. Em BBSE3 o +5 vinha de 4 critérios de rentabilidade/
+    caixa e de nenhum de valuation ou crescimento.
+
+    Fica num expander: é aprofundamento de quem quer auditar o número,
+    não informação de primeira leitura (regra de UX: conclusão primeiro,
+    aprofundamento opcional)."""
+    criterios = [c for c in (sinal.get("criterios") or []) if isinstance(c, dict)]
+    nao_avaliadas = [str(d) for d in (confianca.get("dimensoes_nao_avaliadas") or [])]
+    if not criterios and not nao_avaliadas:
+        return
+
+    score = sinal.get("score")
+    n_dimensoes = sinal.get("dimensoes_avaliadas")
+    titulo = "Como o score foi calculado"
+    if score is not None and n_dimensoes is not None:
+        titulo += f" ({score:+d} em {n_dimensoes} dimensão(ões))"
+    with st.expander(titulo):
+        if criterios:
+            st.markdown(
+                ds.tabela_html(
+                    [("Dimensão", "e"), ("Pontos", "d"), ("Leitura", "e"), ("Fonte", "e")],
+                    [[
+                        (html.escape(str(c.get("grupo") or "—")), "e"),
+                        (f"<span class='{ds.classe_sinal(c.get('pontos'))}'>"
+                         + html.escape(f"{int(c['pontos']):+d}" if isinstance(c.get("pontos"), int) else "—")
+                         + "</span>", "d"),
+                        (html.escape(str(c.get("justificativa") or "—")), "e"),
+                        (html.escape(str(c.get("fonte") or "—")), "e"),
+                    ] for c in criterios],
+                    min_largura=640,
+                ),
+                unsafe_allow_html=True,
+            )
+        # "Como dado ausente afeta o score" (pedido literal): dimensão que
+        # não pôde ser avaliada não pontua - nem a favor, nem contra.
+        if nao_avaliadas:
+            ds.secao("Dimensões que não entraram no score", f"{len(nao_avaliadas)} de "
+                     f"{len(criterios) + len(nao_avaliadas)}")
+            ds.lista_compacta(html.escape(d) for d in nao_avaliadas)
+            st.markdown(
+                "<div class='v360-nota'>Dimensão sem dado disponível não pontua — nem a favor, nem "
+                "contra. O score é a SOMA do que pôde ser avaliado, então um papel com menos "
+                "dimensões cobertas tem um score menos informativo que outro com todas, mesmo que o "
+                "número final seja parecido.</div>",
+                unsafe_allow_html=True,
+            )
+        st.markdown(
+            f"<div class='v360-nota'>Regra de corte (data/research/sinal.py, não reaplicada aqui): "
+            f"score ≥ +{_LIMIAR_SCORE_COMPRA} → COMPRA · score ≤ −{_LIMIAR_SCORE_COMPRA} → VENDA · "
+            f"entre os dois → NEUTRO. Menos de {_MINIMO_DIMENSOES_SCORE} dimensões avaliadas → "
+            "INSUFICIENTE (sem sinal direcional), e fundamento marcado como desatualizado bloqueia "
+            "o sinal direcional. O score NÃO inclui DCF, preço justo nem preço-alvo de casa — é só "
+            "o saldo dos indicadores acima.</div>",
+            unsafe_allow_html=True,
+        )
+
+
 def _render_veredito(ticker: str, comite: dict, prefs: dict):
     """Resumo executivo do Comitê no topo da tela: RECOMENDAÇÃO,
     CONFIANÇA, PREÇO-ALVO, POTENCIAL, SCORE e COBERTURA - organizados em
@@ -633,6 +709,30 @@ def _render_veredito(ticker: str, comite: dict, prefs: dict):
         )
     if confianca.get("justificativa"):
         esquerda += f"<div class='v360-nota'>{html.escape(str(confianca['justificativa']))}</div>"
+    # As DUAS confianças, quando divergem (campo novo da consolidação,
+    # 2026-11-28): a categoria exibida acima mede evidência de
+    # especialista; o score mede quantas dimensões quantitativas foram
+    # avaliadas. Para BBSE3 eram BAIXA e MEDIA ao mesmo tempo, e a tela
+    # mostrava só uma sem dizer que existia outra - ver
+    # data/coordenador_central/consolidacao.py:_qualificar_confianca.
+    if confianca.get("divergem_entre_si") and confianca.get("categoria_score_quantitativo"):
+        medidas = confianca.get("o_que_cada_confianca_mede") or {}
+        esquerda += (
+            "<div class='v360-nota'>Há duas leituras de confiança nesta análise e elas divergem: "
+            f"<b>{html.escape(str(categoria_confianca))}</b> por "
+            f"{html.escape(str(medidas.get('categoria') or 'evidência dos especialistas'))}, e "
+            f"<b>{html.escape(str(confianca['categoria_score_quantitativo']))}</b> por "
+            f"{html.escape(str(medidas.get('categoria_score_quantitativo') or 'cobertura do score'))}. "
+            "A exibida acima é a mais exigente das duas.</div>"
+        )
+    # O que a análise NÃO conseguiu sustentar - item 8 do pedido
+    # ("se valuation não estiver calculado, isso deve limitar
+    # explicitamente a convicção"). Lista estruturada da consolidação,
+    # nunca um texto montado aqui.
+    for limitacao in (confianca.get("limitacoes") or []):
+        esquerda += (
+            f"<div class='v360-aviso-confianca'>Limite de convicção: {html.escape(str(limitacao))}</div>"
+        )
 
     metricas = [
         (_ROTULO_PRECO_ALVO["preco_alvo_modelo"],
@@ -672,6 +772,7 @@ def _render_veredito(ticker: str, comite: dict, prefs: dict):
         "para o mesmo ticker, e isso não é erro.</div>",
         unsafe_allow_html=True,
     )
+    _render_score_detalhado(sinal, confianca)
     # Link sempre-visível no nível DECISÃO - existia aqui antes do
     # redesign de 2026-11-26 e foi enterrado por engano dentro de
     # APROFUNDAMENTO > HISTÓRICO DE ANÁLISES, atrás do seletor de seção
@@ -737,6 +838,76 @@ def _render_momento_mercado(ticker: str):
         ds.lista_compacta(linhas_mudanca)
 
 
+# As perguntas do perfil cuja ÚNICA fonte possível é research de casa
+# monitorada (ver data/empresa_perfil.py:_perguntas) - quando não há
+# cobertura, TODAS ficam indisponíveis pelo MESMO motivo, e repetir a
+# explicação em cada uma era exatamente o "frase vazia repetida" que o
+# pedido proíbe. A causa é dita UMA vez por `_render_cobertura_research`.
+_PERGUNTAS_DEPENDENTES_DE_RESEARCH = (
+    ("concorrentes", "concorrentes"),
+    ("posicao_competitiva", "posição competitiva"),
+    ("vantagens_competitivas", "vantagens competitivas"),
+    ("drivers_de_receita", "drivers de receita"),
+    ("estrutura_de_custo", "estrutura de custo"),
+    ("riscos", "riscos"),
+    ("perspectivas", "perspectivas"),
+)
+
+
+def _render_cobertura_research(perfil: dict | None) -> set:
+    """Diz UMA vez que este ativo não tem cobertura de research e lista,
+    de forma compacta, o que depende dela - devolvendo o conjunto de
+    perguntas que as seções abaixo devem então OMITIR em vez de repetir o
+    mesmo motivo (item 5 do pedido: "PROIBIDO mensagem tipo 'nenhuma casa
+    de research monitorada publicou trecho explícito...' como análise - se
+    não há info, tratar de forma compacta e inteligente, não como frase
+    vazia repetida").
+
+    Reproduzido com BBSE3: 7 das 18 perguntas do perfil voltavam
+    indisponíveis com o MESMO parágrafo, que aparecia 7 vezes espalhado
+    por 3 blocos da tela. Ausência de informação continua visível e
+    explícita (nunca escondida, nunca tratada como evidência positiva) -
+    só deixa de ser dita 7 vezes.
+
+    Devolve o conjunto VAZIO quando há cobertura: aí cada pergunta volta
+    a se explicar sozinha, porque os motivos passam a ser diferentes entre
+    si (uma casa pode cobrir receita e não cobrir concorrência)."""
+    perguntas = (perfil or {}).get("perguntas") or {}
+    research = (perfil or {}).get("research") or {}
+    if research.get("casas"):
+        return set()
+
+    sem_resposta = [
+        (chave, rotulo) for chave, rotulo in _PERGUNTAS_DEPENDENTES_DE_RESEARCH
+        if not (perguntas.get(chave) or {}).get("disponivel")
+    ]
+    if len(sem_resposta) < 2:
+        return set()
+
+    motivo = str(research.get("motivo") or "").strip()
+    st.markdown(
+        f"{ds.badge_html('SEM COBERTURA DE RESEARCH', ds.NIVEL_ALERTA)}"
+        "<div class='v360-texto' style='margin-top:0.3rem;'>Nenhuma casa de análise monitorada tem "
+        "relatório estruturado sobre este ativo na base do PREGÃO. Isso deixa "
+        f"<b>{len(sem_resposta)}</b> pontos da análise qualitativa sem resposta: "
+        + html.escape(", ".join(rotulo for _, rotulo in sem_resposta))
+        + ". Os indicadores financeiros, o valuation e o veredito do Comitê abaixo não dependem de "
+        "research e continuam válidos — mas a leitura qualitativa do negócio fica incompleta, e "
+        "<b>ausência de informação não é sinal favorável</b>.</div>"
+        + (f"<div class='v360-nota'>Situação apurada na base: {html.escape(motivo)}.</div>" if motivo else ""),
+        unsafe_allow_html=True,
+    )
+    return {chave for chave, _ in sem_resposta}
+
+
+def _render_pergunta_perfil(perguntas: dict, chave: str, rotulo: str, omitir: set):
+    """1 pergunta do perfil, a menos que a causa da ausência já tenha
+    sido dita uma vez por `_render_cobertura_research` (aí omitir)."""
+    if chave in omitir:
+        return
+    comite_ui.render_perfil_pergunta((perguntas or {}).get(chave), rotulo)
+
+
 def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str | None):
     """Visão executiva do negócio em 4 blocos, 2 por linha (pedido
     explícito: "não exibir como parágrafos enormes... leitura inicial
@@ -754,20 +925,32 @@ def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str
         ds.vazio(str(motivo_perfil or "Perfil da empresa indisponível no momento."))
         return
 
+    # A causa comum de ausência, dita UMA vez acima dos 4 blocos (ver
+    # _render_cobertura_research) - as perguntas em `omitir` já estão
+    # explicadas e não repetem o motivo cada uma.
+    omitir = _render_cobertura_research(perfil)
+
     linha1_esq, linha1_dir = st.columns(2, gap="medium")
     with linha1_esq:
         ds.secao("O negócio", "o que faz e como ganha dinheiro")
         comite_ui.render_perfil_identificacao(perfil.get("identificacao") or {}, perguntas)
     with linha1_dir:
         ds.secao("Momento atual", "acontecimentos e perspectivas")
-        comite_ui.render_perfil_pergunta(perguntas.get("perspectivas"), "Perspectivas")
-        comite_ui.render_perfil_pergunta(perguntas.get("pressoes_de_margem"), "Pressões sobre a margem")
+        _render_pergunta_perfil(perguntas, "perspectivas", "Perspectivas", omitir)
+        _render_pergunta_perfil(perguntas, "pressoes_de_margem", "Pressões sobre a margem", omitir)
         _render_momento_mercado(ticker)
 
     linha2_esq, linha2_dir = st.columns(2, gap="medium")
     with linha2_esq:
         ds.secao("Principais riscos", "o que quebraria a tese")
-        comite_ui.render_perfil_pergunta(perguntas.get("riscos"), "Riscos identificados")
+        _render_pergunta_perfil(perguntas, "riscos", "Riscos identificados", omitir)
+        if "riscos" in omitir:
+            # O bloco de risco nunca pode ficar visualmente vazio: risco é
+            # o que quebra a tese, e uma seção em branco aqui se lê como
+            # "não há riscos" - o oposto do que a ausência de dado diz.
+            ds.vazio("Nenhum risco de relatório de casa está disponível para este ativo (ver a nota de "
+                     "cobertura acima). Os riscos quantitativos detectados nos próprios indicadores, "
+                     "quando existem, aparecem nos pontos contrários do veredito.")
         comite_ui.render_perfil_pergunta_quebra_tese(perguntas.get("o_que_quebraria_a_tese"))
     with linha2_dir:
         # As 3 perguntas, uma a uma, em vez de render_perfil_posicionamento
@@ -775,16 +958,61 @@ def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str
         # com o cabeçalho de seção acima, o subtítulo embutido repetia o
         # mesmo rótulo 2x seguidas na tela (visto no Playwright).
         ds.secao("Posicionamento competitivo", "concorrentes, vantagens, barreiras")
-        comite_ui.render_perfil_pergunta(perguntas.get("posicao_competitiva"), "Posição competitiva")
-        comite_ui.render_perfil_pergunta(perguntas.get("vantagens_competitivas"), "Vantagens competitivas")
-        comite_ui.render_perfil_pergunta(perguntas.get("concorrentes"), "Concorrentes")
+        _render_pergunta_perfil(perguntas, "posicao_competitiva", "Posição competitiva", omitir)
+        _render_pergunta_perfil(perguntas, "vantagens_competitivas", "Vantagens competitivas", omitir)
+        _render_pergunta_perfil(perguntas, "concorrentes", "Concorrentes", omitir)
+        if {"posicao_competitiva", "vantagens_competitivas", "concorrentes"} <= omitir:
+            ds.vazio("Posicionamento competitivo não avaliado: as 3 perguntas deste bloco só têm "
+                     "resposta a partir de relatório de casa monitorada (ver a nota de cobertura acima).")
 
 
 # ============================================================
 # BLOCO D - Indicadores fundamentalistas por categoria.
 # ============================================================
 
-def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | None, prefs: dict):
+def _motivos_indicador_ausente(linha: dict, consolidado: dict | None, perfil: dict | None) -> list:
+    """Por que indicadores específicos saem vazios NESTE ticker, usando só
+    motivos que outras camadas JÁ apuraram.
+
+    Item 15 do pedido ("indicador de rentabilidade indisponível na área
+    fundamentalista enquanto o especialista mostra ROE") e item 6
+    ("cada indicador... interpretação"). Achado real em BBSE3: ROIC,
+    crescimento de receita e P/L mediano do setor apareciam como "—" na
+    grade, enquanto o motivo EXATO de cada um já existia calculado em
+    outro módulo e nunca era mostrado em nenhuma tela:
+
+    - ROIC: `perfil["research"]["indicadores_adicionais"]["roic_motivo"]`
+      = seguradora usa plano de contas COSIF, então os códigos de conta
+      do plano industrial não significam receita líquida - dado não
+      calculado de propósito, pra não rotular número errado.
+    - Crescimento de receita: mesmo bloqueio (vem da mesma série da CVM).
+    - P/L mediano do setor: `comparativo_setorial["motivo"]` = "menos de
+      3 pares do setor com dado válido" (o setor "Seguros" tem 3 papéis
+      no universo do PREGÃO, logo 2 pares) - limite ESTRUTURAL, não
+      falha transitória: nunca vai preencher sozinho.
+
+    Sem isso, "—" se lê como "a fonte falhou agora, tente depois", quando
+    na verdade é uma lacuna conhecida e permanente pro setor."""
+    motivos = []
+    adicionais = ((perfil or {}).get("research") or {}).get("indicadores_adicionais") or {}
+    roic_motivo = str(adicionais.get("roic_motivo") or "").strip()
+    indicadores_comite = (_analista(consolidado or {}, "market_researcher") or {}).get("indicadores") or {}
+    if roic_motivo and not adicionais.get("roic_disponivel"):
+        motivos.append(("ROIC", roic_motivo.rstrip(".")))
+
+    setorial = (((consolidado or {}).get("visao_especialistas") or {}).get("analise_ticker") or {})
+    setorial = ((setorial.get("dados") or {}).get("comparativo_setorial")) or {}
+    if indicadores_comite.get("pl_mediana_setor_x") is None and setorial.get("motivo"):
+        detalhe = str(setorial["motivo"]).rstrip(".")
+        if setorial.get("setor"):
+            detalhe += (f" — o setor \"{setorial['setor']}\" tem "
+                        f"{setorial.get('pares_considerados')} par(es) comparável(is) no universo do PREGÃO")
+        motivos.append(("P/L mediana do setor", detalhe))
+    return motivos
+
+
+def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | None, prefs: dict,
+                        perfil: dict | None = None):
     """Indicadores por CATEGORIA (Valuation, Rentabilidade, Crescimento,
     Saúde financeira) em vez de uma fileira única de 7 números sem
     agrupamento - cada categoria só mostra o que a fonte de fato reportou
@@ -864,6 +1092,20 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
         st.markdown(ds.faixa_metricas_html(itens_grade, minimo=142), unsafe_allow_html=True)
         st.markdown(f"<div class='v360-nota'>{html.escape(nota_fonte)}</div>", unsafe_allow_html=True)
 
+    # Por que um indicador específico está vazio NESTE ticker - motivo
+    # real já apurado por outra camada, nunca um texto genérico.
+    motivos_ausencia = _motivos_indicador_ausente(linha, consolidado, perfil)
+    if motivos_ausencia:
+        ds.secao("Indicadores não calculados para este ativo", f"{len(motivos_ausencia)} com motivo conhecido")
+        ds.lista_compacta(
+            f"<b>{html.escape(rotulo)}</b>: {html.escape(detalhe)}" for rotulo, detalhe in motivos_ausencia
+        )
+        st.markdown(
+            "<div class='v360-nota'>Esses indicadores não aparecem por uma limitação conhecida da fonte "
+            "para este setor — não é uma falha momentânea que se resolve recarregando a página.</div>",
+            unsafe_allow_html=True,
+        )
+
     if linha.get("preco_erro"):
         ds.vazio("A cotação usada nos múltiplos não foi obtida nesta consulta - múltiplos que dependem "
                  "do preço (P/L, P/VP, EV/EBITDA, dividend yield) podem estar defasados.")
@@ -881,6 +1123,22 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
 _ROTULO_CENARIO = {"pessimista": "BEAR · PESSIMISTA", "base": "BASE", "otimista": "BULL · OTIMISTA"}
 
 
+def _cenarios_dcf_disponiveis(model_builder: dict) -> list:
+    """Os cenários que de fato têm preço-alvo numérico, na ordem de
+    leitura (bear -> base -> bull). Extraído de `_render_cenarios_dcf`
+    pra que o CABEÇALHO da seção possa ser decidido antes de renderizar
+    (uma seção "Cenários" vazia é pior que nenhuma seção)."""
+    cenarios = (model_builder or {}).get("cenarios") or {}
+    return [
+        (chave, cenarios.get(chave) or {}) for chave in ("pessimista", "base", "otimista")
+        if isinstance((cenarios.get(chave) or {}).get("preco_alvo"), (int, float))
+    ]
+
+
+def _tem_cenarios_dcf(model_builder: dict) -> bool:
+    return bool(_cenarios_dcf_disponiveis(model_builder))
+
+
 def _render_cenarios_dcf(model_builder: dict, prefs: dict):
     """Os 3 cenários do DCF do Comitê lado a lado (bear/base/bull), com
     preço-alvo, potencial e as 2 premissas que mudam entre eles
@@ -892,11 +1150,7 @@ def _render_cenarios_dcf(model_builder: dict, prefs: dict):
     (premissas, valor da firma, sensibilidade WACC × crescimento) NÃO é
     repetido aqui - fica só no parecer do Model Builder, no
     aprofundamento, pra mesma informação não aparecer 2x na tela."""
-    cenarios = (model_builder or {}).get("cenarios") or {}
-    disponiveis = [
-        (chave, cenarios.get(chave) or {}) for chave in ("pessimista", "base", "otimista")
-        if isinstance((cenarios.get(chave) or {}).get("preco_alvo"), (int, float))
-    ]
+    disponiveis = _cenarios_dcf_disponiveis(model_builder)
     if not disponiveis:
         return False
     fmt = prefs["formato_numerico"]
@@ -963,39 +1217,59 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
          _reais(alvo_consenso, fmt, fallback="não disponível", moeda=moeda), "estimativa de terceiro"),
     ]
     st.markdown(ds.faixa_metricas_html(resumo, grande=True, minimo=150), unsafe_allow_html=True)
-    _render_potencial_referencias(alvo_pl, alvo_consenso, preco_atual, fmt)
+    _render_potencial_referencias(sinal, alvo_pl, alvo_consenso, preco_atual, fmt)
+    _render_valuation_ausente(sinal)
 
     if comite["estado"] != "ok":
         ds.vazio(
             "Preço justo proprietário (DCF do Comitê), referência por P/L setorial e consenso das casas "
-            "só aparecem depois de uma análise do Comitê para este ticker. Abaixo, o DCF interativo "
-            "calcula um preço-alvo com as premissas que você informar."
+            "só aparecem depois de uma análise do Comitê para este ticker. Abaixo, o modelo aplicável a "
+            "esta empresa calcula um preço justo com as premissas que você informar."
         )
     else:
         data_base = model_builder.get("data_base") or comite_ui.fmt_data((comite.get("analise") or {}).get("iniciado_em"))
-        status_dcf = str(model_builder.get("recomendacao") or "INSUFICIENTE").upper()
-        st.markdown(
-            f"<div class='v360-nota'>Modelo: DCF de 5 anos + Gordon Growth, líquido de dívida "
-            f"(motor único em data/coordenador_central/dcf.py) · data-base {html.escape(str(data_base))} · "
-            f"status do cálculo: {'MODELADO' if status_dcf == 'MODELADO' else 'NÃO MODELADO'}. "
-            "Modelos diferentes podem apontar preços justos diferentes para o mesmo papel — "
-            "isso é esperado (premissas e fontes distintas), não um erro.</div>",
-            unsafe_allow_html=True,
-        )
-
-    ds.secao("Cenários", "bear / base / bull do DCF do Comitê")
-    if not _render_cenarios_dcf(model_builder, prefs):
-        motivo = str(model_builder.get("tese") or "").strip()
-        faltantes = [str(c) for c in (model_builder.get("campos_faltantes") or [])]
-        if comite["estado"] != "ok":
-            ds.vazio("Cenários de DCF não existem para este ticker ainda: nenhuma análise do Comitê "
-                     "foi registrada nesta instalação.")
-        elif faltantes:
-            ds.vazio("Cenários de DCF não calculados nesta análise — premissas/dados ausentes: "
-                     + ", ".join(faltantes) + ".")
+        # O rótulo do modelo só descreve o DCF quando o DCF de fato
+        # rodou. Antes esta nota afirmava "Modelo: DCF de 5 anos +
+        # Gordon Growth, líquido de dívida" em TODA análise com
+        # consolidado - inclusive nas (muitas) em que nenhum DCF foi
+        # calculado, e inclusive pra seguradora/banco, onde esse modelo
+        # não é o aplicável. Mesmo princípio da correção de
+        # `metodo_preco_alvo_modelo` na consolidação: rótulo de método
+        # nunca existe sem o cálculo correspondente.
+        modelado = str(model_builder.get("recomendacao") or "INSUFICIENTE").upper() == "MODELADO"
+        if modelado:
+            st.markdown(
+                f"<div class='v360-nota'>Modelo utilizado: DCF de 5 anos + Gordon Growth, líquido de "
+                f"dívida (motor único em data/coordenador_central/dcf.py) · data-base "
+                f"{html.escape(str(data_base))}. Modelos diferentes podem apontar preços justos "
+                "diferentes para o mesmo papel — isso é esperado (premissas e fontes distintas), "
+                "não um erro.</div>",
+                unsafe_allow_html=True,
+            )
         else:
-            ds.vazio(motivo or "Cenários de DCF não calculados nesta análise (premissas explícitas "
-                               "são necessárias).")
+            st.markdown(
+                f"<div class='v360-nota'>Nenhum modelo de preço justo foi executado nesta análise "
+                f"(data-base {html.escape(str(data_base))}) — o motivo de cada caminho está acima. "
+                "A recomendação do Comitê acima vem do saldo de indicadores, não de uma comparação "
+                "entre preço e valor.</div>",
+                unsafe_allow_html=True,
+            )
+
+    # Cabeçalho "Cenários" só existe quando há cenário pra mostrar. Antes
+    # a seção aparecia sempre e, quando o DCF não tinha rodado, repetia
+    # pela 2a vez na mesma coluna a informação que `_render_valuation_
+    # ausente` já deu logo acima, com mais detalhe (eliminar repetição
+    # entre seções é regra explícita de UX do pedido).
+    if _tem_cenarios_dcf(model_builder):
+        ds.secao("Cenários", "bear / base / bull do DCF do Comitê")
+        _render_cenarios_dcf(model_builder, prefs)
+
+    # Qual método se aplica a ESTA empresa vem ANTES de oferecer o DCF:
+    # pra banco/seguradora o modelo setorial substitui o DCF genérico
+    # (que é estruturalmente inadequado ali, não só impreciso) e o
+    # controle de FCF/WACC nem aparece - ver _render_metodo_adequado.
+    if _render_metodo_adequado(ticker, linha, prefs):
+        return
 
     ds.secao("DCF interativo", "premissas informadas por você")
     if linha.get("fluxo_caixa_livre") is None:
@@ -1018,24 +1292,183 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
         ds.vazio("Não foi possível calcular o DCF interativo agora.")
 
 
-def _render_potencial_referencias(alvo_pl, alvo_consenso, preco_atual, fmt: str):
-    """Potencial indicativo das 2 referências que NÃO trazem upside
-    próprio no consolidado (P/L setorial e consenso das casas) - usa
-    ui/analises_tab.py:potencial_pct, o MESMO helper já usado em produção
-    pro preço-alvo das casas (nunca uma fórmula nova), e
-    design_system.variacao_html pro sinal/cor (nunca um "+" montado à
-    mão). Nada aparece quando falta um dos dois lados - jamais um 0%
-    fabricado."""
+def _render_potencial_referencias(sinal: dict, alvo_pl, alvo_consenso, preco_atual, fmt: str):
+    """Potencial das referências de preço justo, LIDO do consolidado.
+
+    Correção da missão de 2026-11-28 (pedido explícito: "mover qualquer
+    cálculo de upside/potencial que hoje é feito na camada de UI pra a
+    camada de consolidação, expondo como campo do resultado, não
+    recalculado na tela"). O que acontecia antes: esta função dividia
+    `alvo / preco_atual` com a cotação de AGORA (linha_valuation),
+    enquanto `sinal_comite` já trazia `upside_pl_setorial_pct` e
+    `upside_consenso_pct` calculados contra a cotação da DATA DA ANÁLISE -
+    dois potenciais diferentes pro mesmo preço-alvo na mesma tela, com
+    data-base diferente e nada dizendo isso ao usuário.
+
+    Agora o caminho normal é `sinal_comite["precos_referencia"]`, que traz
+    cada potencial junto do preço-base que o originou. O recálculo local
+    (ui/analises_tab.py:potencial_pct, o MESMO helper de produção)
+    sobrevive só pro caso em que NÃO existe análise do Comitê - e aí fica
+    rotulado como cálculo feito agora, nunca confundido com o número da
+    consolidação."""
+    referencias = [r for r in (sinal.get("precos_referencia") or []) if isinstance(r, dict)]
     partes = []
+    if referencias:
+        for referencia in referencias:
+            if referencia.get("chave") == "modelo":
+                continue  # já aparece como "POTENCIAL" na faixa de métricas acima
+            potencial = referencia.get("upside_pct")
+            if isinstance(potencial, (int, float)):
+                partes.append(
+                    f"{html.escape(str(referencia.get('rotulo') or referencia.get('chave')))} "
+                    f"{ds.variacao_html(potencial, fmt, casas=1)}"
+                )
+        if partes:
+            base = comite_ui.fmt_data(referencias[0].get("preco_base_em"))
+            st.markdown(
+                "<div class='v360-nota'>Potencial das referências (calculado na consolidação, "
+                f"contra a cotação de {html.escape(base)}): " + " · ".join(partes) + ".</div>",
+                unsafe_allow_html=True,
+            )
+        return
+
     for rotulo, alvo in (("P/L setorial", alvo_pl), ("consenso das casas", alvo_consenso)):
         potencial = potencial_pct(alvo, preco_atual)
         if potencial is not None:
             partes.append(f"{html.escape(rotulo)} {ds.variacao_html(potencial, fmt, casas=1)}")
     if partes:
         st.markdown(
-            "<div class='v360-nota'>Potencial indicativo das referências: " + " · ".join(partes) + ".</div>",
+            "<div class='v360-nota'>Potencial recalculado agora contra a cotação do momento "
+            "(sem análise do Comitê para este ticker): " + " · ".join(partes) + ".</div>",
             unsafe_allow_html=True,
         )
+
+
+def _render_valuation_ausente(sinal: dict):
+    """POR QUE não há preço justo - item 7 do pedido ("Sem dado
+    suficiente: 'Valuation indisponível — dados insuficientes para uma
+    estimativa confiável', explicando o que falta").
+
+    Antes a tela dizia só "não calculado" em 3 campos e seguia adiante;
+    o motivo existia espalhado no payload (campos_faltantes do Model
+    Builder, motivo do comparativo setorial, contagem de casas) e não era
+    exibido em lugar nenhum. Agora vem do campo estruturado
+    `motivo_preco_alvo_modelo`, montado na consolidação."""
+    motivo = sinal.get("motivo_preco_alvo_modelo") or {}
+    motivos = [m for m in (motivo.get("motivos") or []) if isinstance(m, dict)]
+    if not motivos:
+        return
+    ds.vazio("Valuation indisponível — dados insuficientes para uma estimativa confiável. "
+             f"Os {len(motivos)} caminhos de preço justo do terminal estão bloqueados por motivos diferentes:")
+    linhas = []
+    for item in motivos:
+        detalhe = str(item.get("motivo") or "motivo não informado")
+        faltantes = [str(c) for c in (item.get("campos_faltantes") or []) if c]
+        if faltantes:
+            detalhe += f" (falta: {', '.join(faltantes)})"
+        linhas.append(f"<b>{html.escape(str(item.get('caminho') or '—'))}</b>: {html.escape(detalhe)}")
+    ds.lista_compacta(linhas)
+
+
+def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict):
+    """Qual método de valuation se aplica a ESTA empresa, e o modelo
+    setorial quando o DCF genérico não serve - item 7 do pedido
+    ("métodos adequados ao setor e estrutura da empresa... não obrigar
+    DCF pra toda empresa, selecionar método aplicável e explicar a
+    escolha").
+
+    Achado estrutural da missão, reproduzido com BBSE3: o terminal tem um
+    único motor de valuation próprio (DCF de FCFF líquido de dívida) e o
+    oferecia para qualquer empresa - inclusive uma holding de seguros,
+    onde a dívida líquida é insumo da operação (e é NEGATIVA em BBSE3:
+    −R$ 4,57 bi, que o DCF somaria ao acionista como caixa livre) e o FCF
+    não tem significado de FCFF. Ver a docstring de
+    data/coordenador_central/valuation_setorial.py.
+
+    Para instituição financeira/seguradora, o controle abaixo calcula o
+    P/VP justificado de Gordon — (ROE − g) ÷ (Ke − g) × VPA — com o MESMO
+    contrato de premissas do DCF: o PREGÃO nunca assume Ke nem g."""
+    setor_interno = (linha or {}).get("setor") or config.IBOVESPA_SETORES.get(ticker)
+    info = config.info_ativo(ticker) or {}
+    escolha = valuation_setorial.metodo_adequado(setor_interno, info.get("setor"), info.get("industria"))
+
+    ds.secao("Método aplicável", "escolhido pela estrutura de capital da empresa")
+    st.markdown(
+        f"<div class='v360-texto'>{html.escape(str(escolha['descricao']))}</div>"
+        f"<div class='v360-nota'>{html.escape(str(escolha['justificativa']))}</div>",
+        unsafe_allow_html=True,
+    )
+    if escolha["dcf_fcff_aplicavel"]:
+        return False
+
+    fmt = prefs["formato_numerico"]
+    roe_pct = (linha or {}).get("roe")
+    vpa = valuation_setorial.vpa_implicito((linha or {}).get("preco"), (linha or {}).get("pvp"))
+    if not isinstance(roe_pct, (int, float)) or vpa is None:
+        ds.vazio("Múltiplo justo por rentabilidade indisponível para este ticker: exige ROE e "
+                 "valor patrimonial por ação (derivado de preço ÷ P/VP), e a fonte de fundamentos "
+                 "não reportou os dois nesta consulta.")
+        return True
+
+    st.markdown(
+        "<div class='v360-nota'>Informe as duas premissas e o múltiplo justo é calculado na hora. "
+        "Como no DCF, o PREGÃO não assume custo de capital próprio nem crescimento perpétuo: "
+        "sem as duas, nada é estimado.</div>",
+        unsafe_allow_html=True,
+    )
+    with st.container(key=f"v360_pvp_{ticker}"):
+        colunas = st.columns(2)
+        ke = colunas[0].number_input(
+            "Custo de capital próprio / Ke (% a.a., premissa sua)", value=None, step=0.5,
+            key=f"v360_pvp_ke_{ticker}",
+            help="Obrigatório - o PREGÃO nunca assume um valor padrão.",
+        )
+        g = colunas[1].number_input(
+            "Crescimento perpétuo / g (% a.a., premissa sua)", value=None, step=0.25,
+            key=f"v360_pvp_g_{ticker}",
+            help="Obrigatório - o PREGÃO nunca assume um valor padrão.",
+        )
+        if ke is None or g is None:
+            st.caption("Informe Ke e g para calcular o múltiplo justo e o preço justo por ação.")
+            return True
+
+        resultado = valuation_setorial.calcular_pvp_justo_gordon(
+            {
+                "roe": float(roe_pct) / 100, "ke": float(ke) / 100, "g": float(g) / 100, "vpa": vpa,
+                "moeda": (linha or {}).get("moeda") or "R$",
+                "fonte_premissas": (
+                    "ROE e P/VP: yfinance (data/radar.py:linha_valuation); VPA: preço ÷ P/VP; "
+                    "Ke e g: premissas suas."
+                ),
+                "data_base": str((linha or {}).get("consultado_em") or ""),
+            },
+            preco_atual=(linha or {}).get("preco"),
+        )
+        if not resultado.get("disponivel"):
+            ds.vazio(str(resultado.get("motivo") or "Múltiplo justo não calculado com estas premissas."))
+            return True
+
+        moeda = str(resultado.get("moeda") or "R$")
+        st.markdown(
+            ds.faixa_metricas_html([
+                ("P/VP JUSTO", ds.numero_financeiro_html(resultado["pvp_justo"], 2, fmt, sufixo="x"),
+                 "(ROE − g) ÷ (Ke − g)"),
+                ("P/VP ATUAL", ds.numero_financeiro_html((linha or {}).get("pvp"), 2, fmt, sufixo="x"), "hoje"),
+                ("PREÇO JUSTO", _reais(resultado["preco_alvo"], fmt, moeda=moeda), "múltiplo justo × VPA"),
+                ("POTENCIAL",
+                 ds.variacao_html(resultado["upside_pct"], fmt)
+                 if isinstance(resultado.get("upside_pct"), (int, float)) else "—", "sobre a cotação"),
+                ("PAYOUT IMPLÍCITO", ds.pct_html(resultado.get("payout_implicito")), "1 − g ÷ ROE"),
+            ], grande=True, minimo=142),
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            f"<div class='v360-nota'>VPA usado: {_reais(vpa, fmt, moeda=moeda)} por ação "
+            f"(preço ÷ P/VP, a fonte não publica VPA direto) · ROE: {ds.pct_html(roe_pct, escala=1.0)}. "
+            f"{html.escape(str(resultado.get('observacao') or ''))}</div>",
+            unsafe_allow_html=True,
+        )
+    return True
 
 
 # ============================================================
@@ -1436,7 +1869,7 @@ def render_visao_360(ticker: str, prefs: dict):
                 ds.vazio("Indicadores indisponíveis agora: a fonte de fundamentos não respondeu "
                          "nesta consulta.")
             else:
-                _render_fundamentos(ticker, linha, comite.get("consolidado"), prefs)
+                _render_fundamentos(ticker, linha, comite.get("consolidado"), prefs, perfil)
     with coluna_valuation:
         with st.container(border=True):
             ds.painel_titulo("VALUATION")
