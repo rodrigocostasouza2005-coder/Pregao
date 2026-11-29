@@ -970,7 +970,7 @@ def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str
 # BLOCO D - Indicadores fundamentalistas por categoria.
 # ============================================================
 
-def _motivos_indicador_ausente(linha: dict, consolidado: dict | None, perfil: dict | None) -> list:
+def _motivos_indicador_ausente(consolidado: dict | None, perfil: dict | None) -> list:
     """Por que indicadores específicos saem vazios NESTE ticker, usando só
     motivos que outras camadas JÁ apuraram.
 
@@ -1094,7 +1094,7 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
 
     # Por que um indicador específico está vazio NESTE ticker - motivo
     # real já apurado por outra camada, nunca um texto genérico.
-    motivos_ausencia = _motivos_indicador_ausente(linha, consolidado, perfil)
+    motivos_ausencia = _motivos_indicador_ausente(consolidado, perfil)
     if motivos_ausencia:
         ds.secao("Indicadores não calculados para este ativo", f"{len(motivos_ausencia)} com motivo conhecido")
         ds.lista_compacta(
