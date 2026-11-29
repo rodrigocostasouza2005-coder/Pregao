@@ -163,3 +163,67 @@ def test_payload_repassa_confianca_sem_recalcular():
     payload = si._montar_payload_sintese_comite(_CONSOLIDADO_DIVERGENTE)
     assert payload["confianca_ja_decidida"]["categoria"] == "MEDIA"
     assert payload["numeros_ja_calculados"]["preco_alvo_consenso"] == 34.0
+
+
+# ============================================================
+# REVISÃO INDEPENDENTE DA PR #372 (achado crítico 1)
+# ============================================================
+
+def test_parecer_insuficiente_nao_conta_como_posicao_e_nao_dispara_ia():
+    """"INSUFICIENTE" é string TRUTHY: com o filtro antigo
+    (`if a.get("recomendacao")`), um especialista que declarou NÃO ter
+    base pra opinar contava como parecer e podia empurrar o payload acima
+    do mínimo de 2 - gastando uma chamada real ao Groq pra "confrontar"
+    uma não-posição e produzindo síntese enganosa.
+
+    Caso real: BBSE3, onde o Earnings Reviewer é indisponível por plano
+    de contas COSIF e o Valuation é INSUFICIENTE por falta de múltiplos,
+    restando 1 só parecer com posição de verdade."""
+    consolidado = {
+        "ticker": "BBSE3",
+        "pareceres_analistas": {
+            "analistas": [
+                {"id": "market_researcher", "nome": "Market Researcher", "recomendacao": "COMPRA",
+                 "preco_alvo": None, "preco_atual": 37.34, "tese": "ROE e margem fortes.",
+                 "pros": ["ROE de 69.7%"], "contras": []},
+                {"id": "earnings_reviewer", "nome": "Analista de Resultados",
+                 "recomendacao": "INSUFICIENTE", "preco_alvo": None, "preco_atual": None,
+                 "tese": "Plano de contas COSIF.", "pros": [], "contras": []},
+                {"id": "valuation_comparables", "nome": "Valuation",
+                 "recomendacao": "INSUFICIENTE", "preco_alvo": None, "preco_atual": 37.34,
+                 "tese": "Múltiplos insuficientes.", "pros": [], "contras": []},
+            ],
+        },
+        "divergencias": {"entre_analistas_comite": None},
+        "confianca": {"categoria": "BAIXA", "justificativa": "1 de 6 trouxeram evidência real."},
+        "sinal_comite": {"preco_atual": 37.34},
+        "pontos_atencao": [],
+    }
+    assert si._montar_payload_sintese_comite(consolidado) is None, (
+        "1 posição real + 2 INSUFICIENTE não tem o que confrontar"
+    )
+
+    # e a consequência prática: nenhuma chamada de rede é feita
+    with patch.object(si, "_chamar_groq_coord") as groq:
+        resultado = si.sintetizar_leitura_comite(consolidado)
+    groq.assert_not_called()
+    assert resultado["disponivel"] is False
+
+
+def test_duas_posicoes_reais_mais_um_insuficiente_ainda_monta_payload():
+    """Contraprova: o filtro exclui só a não-posição, nunca pareceres
+    reais - 2 posições + 1 INSUFICIENTE continua valendo a chamada, e o
+    INSUFICIENTE não entra no payload enviado à IA."""
+    consolidado = dict(_CONSOLIDADO_DIVERGENTE)
+    consolidado["pareceres_analistas"] = {
+        "analistas": list(_CONSOLIDADO_DIVERGENTE["pareceres_analistas"]["analistas"]) + [
+            {"id": "earnings_reviewer", "nome": "Analista de Resultados",
+             "recomendacao": "INSUFICIENTE", "preco_alvo": None, "preco_atual": None,
+             "tese": "Sem nota.", "pros": [], "contras": []},
+        ],
+    }
+    payload = si._montar_payload_sintese_comite(consolidado)
+    assert payload is not None
+    ids = [p["id"] for p in payload["pareceres"]]
+    assert ids == ["market_researcher", "valuation_comparables"]
+    assert "earnings_reviewer" not in ids

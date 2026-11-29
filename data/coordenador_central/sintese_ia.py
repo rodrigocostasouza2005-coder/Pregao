@@ -127,12 +127,31 @@ def _extrair_json_coord(conteudo: str) -> dict | None:
         return None
 
 
+# "Sem base para opinar" NÃO é uma posição que possa ser confrontada com
+# outra. data/coordenador_central/pareceres.py usa este rótulo em 3
+# especialistas distintos (market_researcher/earnings_reviewer/
+# valuation_comparables) quando eles não têm dado suficiente.
+_RECOMENDACAO_SEM_POSICAO = "INSUFICIENTE"
+
+
 def _montar_payload_sintese_comite(consolidado: dict) -> dict | None:
     """Payload ENVIADO a IA - repasse direto do que consolidacao.py/
     pareceres.py já calcularam (nenhum cálculo novo aqui). None quando
-    não há pelo menos 2 pareceres com recomendação (payload de 0-1
+    não há pelo menos 2 pareceres com POSIÇÃO REAL (payload de 0-1
     especialista não tem o que confrontar - quem chama decide não gastar
-    a chamada de IA nesse caso)."""
+    a chamada de IA nesse caso).
+
+    "Com posição real" exclui explicitamente "INSUFICIENTE" (achado da
+    revisão independente da PR #372): o filtro antigo era
+    `if a.get("recomendacao")`, e "INSUFICIENTE" é uma string TRUTHY -
+    um especialista que declarou não ter base pra opinar contava como
+    parecer e podia empurrar o payload acima do mínimo de 2, gastando uma
+    chamada real ao Groq pra "confrontar" uma não-posição e produzindo
+    uma síntese enganosa. Vale pros 3 especialistas que usam esse rótulo,
+    não só pro Earnings Reviewer: o risco já existia antes da PR #372
+    (valuation_comparables devolve INSUFICIENTE sem múltiplos, caso real
+    de BBSE3), e a PR o ampliou ao afirmar o rótulo também no caminho
+    indisponível do Earnings Reviewer."""
     pareceres = (consolidado.get("pareceres_analistas") or {}).get("analistas") or []
     analistas_payload = [
         {
@@ -143,6 +162,7 @@ def _montar_payload_sintese_comite(consolidado: dict) -> dict | None:
         }
         for a in pareceres
         if a.get("recomendacao")
+        and str(a["recomendacao"]).strip().upper() != _RECOMENDACAO_SEM_POSICAO
     ]
     if len(analistas_payload) < 2:
         return None

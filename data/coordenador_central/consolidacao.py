@@ -20,6 +20,14 @@ from data.radar import TIPO_CALCULO, TIPO_FATO, TIPO_INSUFICIENTE
 from data.research.comparador import _normalizar_recomendacao
 from data.coordenador_central.pareceres import montar_pareceres, montar_sinal_comite
 
+# Origem possível de `sinal_comite["preco_alvo_modelo"]` - o campo aceita
+# dois métodos MUITO diferentes em força (um DCF real contra uma regra de
+# três sobre o P/L mediano do setor) e, sem este marcador, nenhum
+# consumidor consegue distingui-los. Ver o bloco que os atribui em
+# `consolidar`.
+ORIGEM_ALVO_DCF = "DCF"
+ORIGEM_ALVO_PL_SETORIAL = "PL_SETORIAL"
+
 CONFIANCA_ALTA = "ALTA"
 CONFIANCA_MEDIA = "MEDIA"
 CONFIANCA_BAIXA = "BAIXA"
@@ -316,6 +324,196 @@ def _confianca(resultados: dict, divergencia_comite: dict | None = None) -> dict
     return {"categoria": categoria, "justificativa": justificativa}
 
 
+# Dimensões que data/research/sinal.py:calcular_sinal_comite sabe pontuar.
+# Rótulo de exibição por chave interna - FONTE ÚNICA (a tela precisa poder
+# dizer quais dimensões NÃO entraram no score, e pra isso precisa da lista
+# completa, não só das que entraram). Nenhuma dimensão nova é inventada
+# aqui: são exatamente as 7 que `dimensoes.add(...)` usa lá.
+# A chave é o literal EXATO do campo "grupo" que _adicionar() grava em cada
+# critério lá (ex.: "Geração de caixa"); o valor é o rótulo de exibição com
+# o indicador que sustenta a dimensão. Casar pelo literal do grupo (e não
+# por semelhança de texto) é o que mantém a lista de "não avaliadas"
+# correta se um rótulo de exibição mudar.
+#
+# Este mapa DUPLICA, por natureza, os literais de `grupo` de
+# data/research/sinal.py:calcular_sinal_comite - uma dimensão nova lá que
+# não entre aqui sumiria silenciosamente de "dimensões não avaliadas",
+# dando ao usuário a impressão de cobertura total (achado da revisão
+# independente da PR #372). Importar de lá não resolve: `sinal.py` emite
+# os literais inline, sem constante exportável, e extraí-los mudaria um
+# módulo de decisão fora do escopo desta missão. O invariante (todo grupo
+# emitido por sinal.py existe aqui) é testado em
+# tests/test_coordenador_central_consolidacao.py.
+_DIMENSOES_SCORE = {
+    "Rentabilidade": "Rentabilidade (ROE)",
+    "Margem": "Margem líquida",
+    "Alavancagem": "Alavancagem (dívida líquida/EBITDA)",
+    "Geração de caixa": "Geração de caixa (fluxo de caixa livre)",
+    "Crescimento": "Crescimento de receita (série trimestral da CVM)",
+    "Valuation relativo": "Valuation relativo (P/L contra a mediana do setor)",
+    "Research independente": "Research independente (casas monitoradas)",
+}
+
+
+# Ordem de RIGOR das 4 categorias, da mais exigente pra menos. As duas
+# confianças do consolidado usam critérios diferentes mas a MESMA escala
+# de 4 rótulos, então são ordenáveis entre si. Explicitar a ordem é o que
+# permite a tela AFIRMAR qual das duas é a mais rigorosa em vez de supor
+# (achado da revisão independente da PR #372: a UI dizia "a exibida acima
+# é a mais exigente das duas" sem que nada no código tivesse comparado as
+# duas - afirmação que podia ser simplesmente falsa).
+_RIGOR_CONFIANCA = {CONFIANCA_INSUFICIENTE: 0, CONFIANCA_BAIXA: 1, CONFIANCA_MEDIA: 2, CONFIANCA_ALTA: 3}
+
+
+def _categoria_mais_exigente(*categorias):
+    """A categoria de menor rigor entre as informadas (a mais exigente
+    como leitura: é a que impõe mais cautela). Categoria desconhecida ou
+    ausente é ignorada - nunca vira a resposta por acidente. None quando
+    nenhuma das informadas é reconhecida."""
+    conhecidas = [
+        str(c).strip().upper() for c in categorias
+        if c is not None and str(c).strip().upper() in _RIGOR_CONFIANCA
+    ]
+    if not conhecidas:
+        return None
+    return min(conhecidas, key=lambda c: _RIGOR_CONFIANCA[c])
+
+
+def _qualificar_confianca(confianca: dict, sinal_comite: dict) -> dict:
+    """Enriquece a confiança da consolidação com o que a tela precisa pra
+    ser HONESTA sobre a convicção - sem tocar na categoria calculada.
+
+    Resolve 2 achados reais da auditoria de integridade de 2026-11-28
+    (evidência: análise persistida de BBSE3 de 2026-11-28T04:18):
+
+    1. DUAS CONFIANÇAS DIVERGENTES COM O MESMO NOME no mesmo payload.
+       `confianca["categoria"]` (esta seção: proporção de especialistas que
+       trouxeram evidência real) devolvia BAIXA, enquanto
+       `sinal_comite["confianca"]` (data/research/sinal.py: número de
+       dimensões quantitativas avaliadas) devolvia MEDIA - para a MESMA
+       análise. São perguntas diferentes e as duas respostas estão certas
+       no seu próprio critério, mas o nome idêntico fazia consumidores
+       diferentes lerem confianças diferentes sem saber: a Visão 360 lê
+       `confianca["categoria"]` (BAIXA) e data/carteira_recomendada.py:310
+       lê `sinal.get("confianca")` (MEDIA). Nenhuma das duas fórmulas muda
+       aqui (é critério de produto, não bug): as duas passam a aparecer
+       lado a lado, cada uma com o que mede, e a divergência fica marcada.
+
+    2. VALUATION AUSENTE NÃO LIMITAVA A CONVICÇÃO (item 8 do pedido:
+       "se valuation não estiver calculado, isso deve limitar
+       explicitamente a convicção"). A categoria continua sendo a que a
+       fórmula calculou - mas `limitacoes` passa a listar, de forma
+       estruturada, o que a análise NÃO conseguiu sustentar. É o que
+       permite à tela mostrar o limite de convicção sem que este módulo
+       decida um rebaixamento de categoria que é decisão de produto.
+    """
+    categoria = confianca.get("categoria")
+    categoria_score = str(sinal_comite.get("confianca") or "").upper() or None
+    limitacoes = []
+    # A limitação existe pra capturar "nenhum MODELO de valor rodou" - e o
+    # fallback mecânico por P/L setorial não é um modelo de valor: é uma
+    # regra de três sobre o múltiplo mediano dos pares, que herda o próprio
+    # preço de mercado como insumo. Checar só `preco_alvo_modelo is None`
+    # (comportamento até 2026-11-29) suprimia o aviso EXATAMENTE no caso
+    # que ele foi criado pra cobrir - achado da 2a revisão independente da
+    # PR #372, mesma raiz da ambiguidade de origem descrita em `consolidar`.
+    origem_alvo = sinal_comite.get("origem_preco_alvo_modelo")
+    if sinal_comite.get("preco_alvo_modelo") is None:
+        limitacoes.append(
+            "Nenhum preço justo próprio foi estimado nesta análise - a recomendação se apoia só em "
+            "indicadores e não em uma medida de valor contra preço."
+        )
+    elif origem_alvo == ORIGEM_ALVO_PL_SETORIAL:
+        limitacoes.append(
+            "Nenhum modelo de valor próprio (DCF) rodou nesta análise - o preço justo exibido é uma "
+            "estimativa por múltiplo relativo, que parte do preço de mercado atual e não o questiona."
+        )
+    if sinal_comite.get("preco_alvo_consenso") is None:
+        limitacoes.append("Sem preço-alvo de consenso das casas para comparar com a leitura do Comitê.")
+    grupos_avaliados = {
+        str(c.get("grupo") or "") for c in (sinal_comite.get("criterios") or [])
+    }
+    nao_avaliadas = [
+        rotulo for grupo, rotulo in _DIMENSOES_SCORE.items() if grupo not in grupos_avaliados
+    ]
+    return {
+        **confianca,
+        "categoria_score_quantitativo": categoria_score,
+        "o_que_cada_confianca_mede": {
+            "categoria": "proporção de especialistas acionados que trouxeram evidência real",
+            "categoria_score_quantitativo": "número de dimensões quantitativas independentes que o score conseguiu avaliar",
+        },
+        "divergem_entre_si": bool(categoria and categoria_score and categoria != categoria_score),
+        # Qual das duas de fato impõe mais cautela, comparada na escala
+        # real (ver _RIGOR_CONFIANCA) - a tela usa este campo em vez de
+        # afirmar por conta própria qual é a mais exigente.
+        "categoria_mais_exigente": _categoria_mais_exigente(categoria, categoria_score),
+        "limitacoes": limitacoes,
+        "dimensoes_nao_avaliadas": nao_avaliadas,
+    }
+
+
+# ============================================================
+# 8. Por que NÃO existe preço justo nesta análise
+#
+# Campo pedido na revisão estrutural de 2026-11-28: a tela mostrava
+# "PREÇO JUSTO · DCF: não calculado" sem nunca dizer O QUE FALTA, embora
+# os 3 caminhos de preço justo já reportem o motivo real, cada um no seu
+# canto do payload. Esta função só COLETA esses motivos já existentes (um
+# por caminho) - não classifica, não interpreta, não inventa motivo
+# nenhum. Caminho que não deixou motivo rastreável não ganha frase: a
+# lista vem menor, nunca preenchida com texto genérico.
+# ============================================================
+
+def _motivo_sem_preco_justo(analista_modelo: dict, analista_valuation: dict, resultados: dict) -> dict:
+    """Motivos estruturados (1 por caminho de preço justo) de por que
+    nenhum valor justo foi estimado nesta análise.
+
+    Os 3 caminhos e de onde cada motivo JÁ vinha:
+    - DCF do Model Builder: `campos_faltantes`/`tese` do parecer
+      (data/coordenador_central/dcf.py recusa inventar WACC/crescimento).
+    - Múltiplo relativo (P/L setorial): `comparativo_setorial.motivo`
+      (data/radar.py:comparaveis_setor - ex.: "menos de 3 pares do setor
+      com dado válido", que é o caso estrutural de BBSE3: o setor
+      "Seguros" tem 3 papéis no universo, logo 2 pares, abaixo do mínimo).
+    - Consenso das casas: contagem real de casas com preço-alvo publicado.
+    """
+    motivos = []
+    faltantes = [str(c) for c in (analista_modelo.get("campos_faltantes") or []) if c]
+    if faltantes:
+        motivos.append({
+            "caminho": "DCF (Model Builder)", "campos_faltantes": faltantes,
+            "motivo": str(analista_modelo.get("tese") or "DCF indisponível."),
+        })
+    elif not _numero(analista_modelo.get("preco_alvo")):
+        motivos.append({
+            "caminho": "DCF (Model Builder)", "campos_faltantes": [],
+            "motivo": str(analista_modelo.get("tese") or "DCF indisponível."),
+        })
+
+    setorial = ((resultados.get("analise_ticker") or {}).get("dados") or {}).get("comparativo_setorial") or {}
+    if analista_valuation.get("preco_alvo_pl_setorial") is None and setorial.get("motivo"):
+        motivos.append({
+            "caminho": "Múltiplo relativo (P/L do setor)", "campos_faltantes": [],
+            "motivo": str(setorial["motivo"]),
+            "setor": setorial.get("setor"), "pares_considerados": setorial.get("pares_considerados"),
+        })
+
+    n_casas = (analista_valuation.get("n_casas_com_preco_alvo")
+               if analista_valuation.get("n_casas_com_preco_alvo") is not None else 0)
+    if analista_valuation.get("preco_alvo_consenso_research") is None:
+        motivos.append({
+            "caminho": "Consenso das casas de research", "campos_faltantes": [],
+            "motivo": (
+                "nenhuma casa monitorada publicou preço-alvo para este ativo"
+                if not n_casas else
+                f"apenas {n_casas} casa(s) com preço-alvo publicado - a mediana exige pelo menos 2"
+            ),
+            "n_casas_com_preco_alvo": n_casas,
+        })
+    return {"motivos": motivos, "n_caminhos_bloqueados": len(motivos)}
+
+
 # ============================================================
 # API pública
 # ============================================================
@@ -345,20 +543,78 @@ def consolidar(resultados: dict, ticker: str = None) -> dict:
     # O DCF do Model Builder tem prioridade. Sem DCF, preserva-se no
     # campo legado a estimativa mecânica por P/L setorial do parecer de
     # valuation, sempre acompanhada do rótulo que impede tratá-la como DCF.
+    #
+    # `preco_alvo_modelo` é AMBÍGUO por natureza: o mesmo campo carrega um
+    # preço justo de DCF real OU a estimativa mecânica por P/L setorial, e
+    # até 2026-11-29 nada no payload dizia qual dos dois. Essa ambiguidade
+    # foi a raiz de 3 defeitos distintos encontrados na 2a revisão
+    # independente da PR #372:
+    #   - o Resumo da Visão 360 mostrava o MESMO número duas vezes, uma
+    #     atribuída a "Model Builder"/"DCF vs. cotação" e outra, correta,
+    #     como "P/L setorial" - 1 proxy fraco parecendo 2 métodos
+    #     independentes convergindo;
+    #   - `_qualificar_confianca` suprimia a limitação "nenhum preço justo
+    #     próprio foi estimado" justamente quando o DCF NÃO rodou;
+    #   - a seção de Cenários (e os campos faltantes do DCF) sumia quando
+    #     o fallback preenchia o campo, escondendo do analista QUAIS
+    #     premissas destravariam o DCF real.
+    # A correção é expor a ORIGEM junto do valor, uma vez, aqui - em vez de
+    # cada consumidor tentar reconstruí-la (e errar de um jeito diferente).
     alvo_modelo = cenario_base_modelo.get("preco_alvo")
     upside_modelo = cenario_base_modelo.get("upside_pct")
     metodo_modelo = analista_modelo.get("preco_alvo_rotulo")
+    origem_modelo = ORIGEM_ALVO_DCF if alvo_modelo is not None else None
     if alvo_modelo is None:
         alvo_modelo = analista_valuation.get("preco_alvo")
         upside_modelo = analista_valuation.get("upside_pct")
         metodo_modelo = analista_valuation.get("preco_alvo_rotulo")
+        if alvo_modelo is not None:
+            # `_parecer_valuation` também calcula um DCF próprio quando
+            # recebe premissas explícitas; só é fallback mecânico quando
+            # esse DCF NÃO ficou disponível (ver pareceres.py).
+            origem_modelo = (
+                ORIGEM_ALVO_DCF if (analista_valuation.get("dcf") or {}).get("disponivel")
+                else ORIGEM_ALVO_PL_SETORIAL
+            )
     sinal_comite["preco_alvo_modelo"] = (
         alvo_modelo if alvo_modelo is not None else analista_modelo.get("preco_alvo")
+    )
+    sinal_comite["origem_preco_alvo_modelo"] = (
+        origem_modelo if sinal_comite["preco_alvo_modelo"] is not None else None
     )
     fundamentos_sinal = ((resultados.get("analise_ticker") or {}).get("dados") or {}).get("fundamentos") or {}
     sinal_comite["moeda_preco_alvo_modelo"] = fundamentos_sinal.get("moeda") or "R$"
     sinal_comite["upside_modelo_pct"] = _numero(upside_modelo if upside_modelo is not None else analista_modelo.get("upside_pct"))
-    sinal_comite["metodo_preco_alvo_modelo"] = metodo_modelo
+    # BUG CORRIGIDO (auditoria de integridade analítica 2026-11-28, achado
+    # com dado REAL de produção de BBSE3): `metodo_preco_alvo_modelo` vinha
+    # SEMPRE preenchido, inclusive quando NENHUM preço justo foi calculado -
+    # os dois `preco_alvo_rotulo` de data/coordenador_central/pareceres.py
+    # são strings LITERAIS fixas no dict do analista ("Preço-alvo do
+    # cenário-base calculado pelo Model Builder." e "Estimativa mecânica por
+    # P/L setorial; DCF indisponível..."), não dependem de o preço existir.
+    # Resultado medido em BBSE3 (análise de 2026-11-28T04:18): preco_alvo_
+    # modelo=None, preco_alvo_pl_setorial=None e, ainda assim, metodo_preco_
+    # alvo_modelo="Estimativa mecânica por P/L setorial..." - um rótulo de
+    # método descrevendo um preço que não existe. Um rótulo de metodologia
+    # sem o número correspondente é pior que a ausência: sugere que o cálculo
+    # foi feito. Agora o rótulo só existe junto do preço, e a AUSÊNCIA ganha
+    # um campo próprio e estruturado (`motivo_preco_alvo_modelo`) com o
+    # motivo REAL que os especialistas já reportaram - é o que a tela precisa
+    # pra dizer "o que falta pro valuation" em vez de só "não calculado".
+    tem_alvo_modelo = sinal_comite["preco_alvo_modelo"] is not None
+    sinal_comite["metodo_preco_alvo_modelo"] = metodo_modelo if tem_alvo_modelo else None
+    # O motivo passa a ser calculado SEMPRE que o DCF real não rodou -
+    # não só quando nenhum preço existe. "O fallback por P/L preencheu o
+    # campo" e "quais premissas destravariam o DCF" são informações
+    # COMPLEMENTARES, não mutuamente exclusivas: suprimir a segunda porque
+    # a primeira aconteceu tirava do analista justamente a lista de inputs
+    # que faltam (WACC, crescimento...) - achado da 2a revisão
+    # independente da PR #372. Só quando o DCF de fato rodou é que não há
+    # bloqueio nenhum a reportar.
+    sinal_comite["motivo_preco_alvo_modelo"] = (
+        None if origem_modelo == ORIGEM_ALVO_DCF
+        else _motivo_sem_preco_justo(analista_modelo, analista_valuation, resultados)
+    )
     sinal_comite["preco_alvo_pl_setorial"] = analista_valuation.get("preco_alvo_pl_setorial")
     sinal_comite["upside_pl_setorial_pct"] = analista_valuation.get("upside_pl_setorial_pct")
     sinal_comite["preco_alvo_consenso"] = alvo_consenso.get("mediana")
@@ -387,6 +643,62 @@ def consolidar(resultados: dict, ticker: str = None) -> dict:
         "5 anos de fluxo de caixa explícito + valor terminal (Gordon Growth)"
         if cenario_base_modelo else None
     )
+    # Os 3 preços de referência num ÚNICO campo estruturado, cada um já com
+    # o seu potencial - pedido explícito desta missão ("mover qualquer
+    # cálculo de upside/potencial que hoje é feito na camada de UI pra a
+    # camada de consolidação, expondo como campo do resultado, não
+    # recalculado na tela").
+    #
+    # O que isto corrige (achado real): ui/visao_360_tab.py:
+    # _render_potencial_referencias recalculava o potencial do P/L setorial
+    # e do consenso com `linha_valuation["preco"]` - a cotação de AGORA -
+    # enquanto `upside_pl_setorial_pct`/`upside_consenso_pct` já existiam
+    # calculados contra `preco_atual`, a cotação da DATA DA ANÁLISE. Dois
+    # potenciais diferentes para o mesmo preço-alvo na mesma tela, com
+    # data-base diferente e sem nada dizendo isso ao usuário. Agora existe
+    # UMA fonte: o potencial sempre acompanha o preço de referência contra
+    # o qual foi medido (`preco_base`/`preco_base_em`), e nenhuma camada de
+    # UI precisa dividir dois números para descobrir isso.
+    # `duplica` marca a referência cujo número é o MESMO de outra linha
+    # desta lista (ver a ambiguidade de origem no topo de `consolidar`):
+    # sem DCF, "modelo" recebe exatamente o valor de "pl_setorial". Quem
+    # exibe precisa saber disso pra não mostrar 1 proxy fraco duas vezes,
+    # como se fossem 2 métodos independentes chegando ao mesmo preço.
+    duplica_pl = origem_modelo == ORIGEM_ALVO_PL_SETORIAL
+    sinal_comite["precos_referencia"] = [
+        {
+            "chave": "modelo",
+            "rotulo": ("Preço justo (mesma estimativa por P/L setorial abaixo)" if duplica_pl
+                       else "Preço justo (modelo próprio)"),
+            "preco_alvo": sinal_comite["preco_alvo_modelo"],
+            "upside_pct": sinal_comite["upside_modelo_pct"],
+            "metodo": sinal_comite["metodo_preco_alvo_modelo"],
+            "origem": ("mesma estimativa mecânica por P/L setorial, repetida aqui" if duplica_pl
+                       else "modelo interno do PREGÃO"),
+            "duplica": "pl_setorial" if duplica_pl else None,
+        },
+        {
+            "chave": "pl_setorial", "rotulo": "Referência por múltiplo relativo (P/L do setor)",
+            "preco_alvo": sinal_comite["preco_alvo_pl_setorial"],
+            "upside_pct": _numero(sinal_comite["upside_pl_setorial_pct"]),
+            "metodo": ("Cotação × P/L mediano do setor ÷ P/L atual (lucro por ação implícito constante)"
+                       if sinal_comite["preco_alvo_pl_setorial"] is not None else None),
+            "origem": "cálculo interno sobre múltiplo de pares",
+            "duplica": None,
+        },
+        {
+            "chave": "consenso", "rotulo": "Consenso das casas de research",
+            "preco_alvo": sinal_comite["preco_alvo_consenso"],
+            "upside_pct": _numero(sinal_comite["upside_consenso_pct"]),
+            "metodo": ("Mediana dos preços-alvo publicados pelas casas monitoradas"
+                       if sinal_comite["preco_alvo_consenso"] is not None else None),
+            "origem": "estimativa de terceiro",
+            "duplica": None,
+        },
+    ]
+    for referencia in sinal_comite["precos_referencia"]:
+        referencia["preco_base"] = sinal_comite["preco_atual"]
+        referencia["preco_base_em"] = sinal_comite["preco_atual_consultado_em"]
     return {
         "ticker": ticker,
         "resumo_executivo": _resumo_executivo(resultados, ticker),
@@ -398,7 +710,7 @@ def consolidar(resultados: dict, ticker: str = None) -> dict:
         },
         "pontos_atencao": _pontos_atencao(resultados, divergencia_comite),
         "conclusao": _conclusao(resultados, divergencia_cross, confianca, divergencia_comite),
-        "confianca": confianca,
+        "confianca": _qualificar_confianca(confianca, sinal_comite),
         "pareceres_analistas": pareceres,
         "sinal_comite": sinal_comite,
     }

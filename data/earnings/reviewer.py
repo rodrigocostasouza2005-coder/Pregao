@@ -47,6 +47,20 @@ _TABELA = "earnings_reviews"
 # de verdade (achado durante a validacao com ITUB4 na evolucao da
 # Conclusao de Investimento). Usa a classificacao setorial que o projeto
 # ja mantem (config.IBOVESPA_SETORES) - nenhuma fonte nova.
+# RELAÇÃO COM data/coordenador_central/valuation_setorial.py (revisão da
+# PR #372): aquele módulo também classifica "é instituição financeira?",
+# mas responde outra pergunta (qual MODELO DE VALUATION se aplica) e usa
+# casamento por substring sobre vários rótulos de fonte (universo interno
+# + setor/indústria do yfinance), porque precisa cobrir ticker fora deste
+# dict curado. Aqui o casamento é EXATO de propósito: a pergunta é se o
+# plano de contas da CVM é incompatível, e errar pra mais bloquearia nota
+# de empresa que a integração consegue ler corretamente.
+# As duas listas são deliberadamente diferentes, mas não podem
+# DIVERGIR num sentido: tudo que é bloqueado aqui tem de ser reconhecido
+# como financeiro lá. Esse invariante é testado em
+# tests/test_valuation_setorial.py (ver o teste de sincronia) - sem ele,
+# acrescentar um setor só aqui faria a empresa perder a nota da CVM e
+# ainda receber o DCF de FCFF inadequado.
 SETORES_PLANO_CONTAS_INCOMPATIVEL = {"Bancos", "Bancos e Serviços Financeiros", "Seguros"}
 
 LIMITACOES_PADRAO = (
@@ -438,11 +452,19 @@ def montar_nota_br(ticker: str, ano: int, trimestre: int) -> dict:
     if setor in SETORES_PLANO_CONTAS_INCOMPATIVEL:
         return {
             "ticker": ticker.upper(), "pais": "BR", "disponivel": False,
+            # Texto de TELA (chega ao usuário pelo perfil da empresa e pela
+            # Visão 360). O nome da constante interna CONTAS_DRE saiu daqui
+            # na auditoria de integridade de 2026-11-28 - identificador de
+            # código não é informação de investimento. O FATO (plano COSIF
+            # incompatível, dado não calculado de propósito pra não rotular
+            # número errado) continua inteiro; o detalhe de implementação
+            # foi pra `motivo_tecnico`, que nenhuma camada de UI lê.
             "motivo": f"instituição financeira/seguradora ({setor}) usa plano de contas "
-                      "regulatório próprio (COSIF) - os códigos do plano industrial/comercial "
-                      "usados nesta integração (CONTAS_DRE) têm outro significado nesse setor "
-                      "(ex: '3.01' não é receita líquida de vendas) - dado não calculado para "
-                      "evitar rótulo incorreto.",
+                      "regulatório próprio (COSIF), em que as mesmas linhas do balanço têm "
+                      "outro significado - dado não calculado para evitar rótulo incorreto.",
+            "motivo_tecnico": "os códigos do plano industrial/comercial usados nesta integração "
+                              "(CONTAS_DRE) têm outro significado nesse setor (ex: '3.01' não é "
+                              "receita líquida de vendas).",
         }
     # Causa ESPECÍFICA da falha, propagada sem reescrita (bug real
     # corrigido 2026-11-02 - caso BEEF3/Minerva usado na investigação

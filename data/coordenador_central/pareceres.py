@@ -181,16 +181,40 @@ def _parecer_market(dados):
     }
 
 
+# Identidade do Earnings Reviewer - FONTE ÚNICA pros 2 caminhos (com e sem
+# nota de resultados). Antes cada caminho repetia nome/especialidade como
+# string literal e os dois DIVERGIAM: "Earnings Reviewer — Analista de
+# Resultados" quando indisponível contra "Analista de Resultados" quando
+# disponível (achado real, auditoria de integridade 2026-11-28). O MESMO
+# especialista aparecia com 2 nomes diferentes na lista lateral da Visão 360
+# e no histórico do Comitê, dependendo apenas de a CVM ter respondido -
+# parecia um sexto especialista.
+_NOME_EARNINGS = "Analista de Resultados"
+_ESPECIALIDADE_EARNINGS = "DRE, balanço, fluxo de caixa e evolução trimestral"
+
+
 def _parecer_earnings(nota):
     if not nota.get("disponivel"):
+        # Mesmas CHAVES do caminho disponível (abaixo), nunca um subconjunto.
+        # Achado real da mesma auditoria: aqui faltavam "recomendacao",
+        # "metodo", "fontes" e "limitacoes". A ausência de "recomendacao"
+        # (não um "INSUFICIENTE" explícito) chegava como None na UI, que
+        # então mostrava o selo padrão sem nenhum rótulo - e, pior,
+        # `_cobertura_comite` só acertava a contagem por acidente, via o
+        # `or "INSUFICIENTE"` do lado dela. Agora o estado "sem base pra
+        # opinar" é afirmado por este módulo, não inferido por quem lê.
         return {
-            "id": "earnings_reviewer", "nome": "Earnings Reviewer — Analista de Resultados",
-            "especialidade": "DRE, balanço, fluxo de caixa e evolução trimestral",
+            "id": "earnings_reviewer", "nome": _NOME_EARNINGS,
+            "recomendacao": "INSUFICIENTE",
+            "especialidade": _ESPECIALIDADE_EARNINGS,
+            "metodo": "Compara variações YoY de receita, EBIT, lucro, margem bruta e ROIC quando disponíveis.",
             "vies": "SEM BASE SUFICIENTE",
             "tese": nota.get("motivo") or "Nota de resultados indisponível.",
             "pros": [], "contras": [], "preco_alvo": None,
             "preco_alvo_rotulo": "Não faz parte do escopo do Earnings Reviewer.",
             "periodo": nota.get("periodo_label"),
+            "fontes": nota.get("fontes") or [],
+            "limitacoes": nota.get("limitacoes") or [],
         }
     metricas = nota.get("metricas") or {}
     positivos, negativos, fatos = [], [], []
@@ -231,9 +255,9 @@ def _parecer_earnings(nota):
         vies = "MISTO"
     recomendacao = {"POSITIVO": "COMPRA", "NEGATIVO": "VENDA", "MISTO": "NEUTRO"}.get(vies, "INSUFICIENTE")
     return {
-        "id": "earnings_reviewer", "nome": "Analista de Resultados",
+        "id": "earnings_reviewer", "nome": _NOME_EARNINGS,
         "recomendacao": recomendacao,
-        "especialidade": "DRE, balanço, fluxo de caixa e evolução trimestral",
+        "especialidade": _ESPECIALIDADE_EARNINGS,
         "metodo": "Compara variações YoY de receita, EBIT, lucro, margem bruta e ROIC quando disponíveis.",
         "vies": vies,
         "tese": f"Resultado {nota.get('periodo_label') or 'mais recente'} — " + _montar_tese(vies, positivos, negativos, fatos),
@@ -348,10 +372,22 @@ def _parecer_valuation(dados, comparador, research=None):
         "vies": vies, "tese": tese,
         "pros": pros, "contras": contras,
         "preco_alvo": alvo_principal,
+        # O rótulo descreve o método que produziu `preco_alvo` - e só
+        # existe quando existe preço. A versão anterior escolhia entre
+        # dois textos olhando APENAS `alvo_dcf`, então, quando nem o DCF
+        # nem a estimativa por P/L setorial existiam (alvo_principal=None,
+        # caso real de BBSE3: sem premissas de DCF e com o setor "Seguros"
+        # abaixo do mínimo de pares), ainda assim afirmava "Estimativa
+        # mecânica por P/L setorial..." - um método para um preço
+        # inexistente. A PR #372 corrigira só a CÓPIA derivada disso em
+        # consolidacao.py (`sinal_comite["metodo_preco_alvo_modelo"]`),
+        # deixando a FONTE errada para qualquer consumidor que leia
+        # `pareceres_analistas` direto (achado da revisão independente).
         "preco_alvo_rotulo": (
             "DCF: valor presente de 5 anos de FCF + valor terminal por Gordon Growth; ver cenários e premissas."
             if alvo_dcf is not None else
             "Estimativa mecânica por P/L setorial; DCF indisponível até receber premissas completas. Não é alvo de research."
+            if alvo_proprio is not None else None
         ),
         "preco_alvo_pl_setorial": alvo_proprio,
         "upside_pl_setorial_pct": upside_proprio,
@@ -452,7 +488,12 @@ def montar_pareceres(resultados, ticker=None):
         "recomendacao": "MODELADO" if modelo.get("disponivel") else "INSUFICIENTE",
         "vies": "MODELO DISPONÍVEL" if modelo.get("disponivel") else "SEM PREMISSAS SUFICIENTES",
         "tese": modelo.get("motivo") or modelo.get("metodo") or "DCF indisponível.",
-        "preco_alvo": alvo_base, "preco_alvo_rotulo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+        # Mesma regra do parecer de valuation acima: rótulo de método só
+        # existe junto do preço que ele descreve (revisão da PR #372).
+        "preco_alvo": alvo_base,
+        "preco_alvo_rotulo": (
+            "Preço-alvo do cenário-base calculado pelo Model Builder." if alvo_base is not None else None
+        ),
         "cenarios": cenarios, "premissas": modelo.get("premissas") or {},
         "sensibilidade": modelo.get("sensibilidade"),
         "moeda": modelo.get("moeda"), "data_base": modelo.get("data_base"),
@@ -494,7 +535,10 @@ def montar_pareceres(resultados, ticker=None):
         "pros": ["Nenhuma inconsistência encontrada na revisão independente."] if revisao_disponivel and not achados else [],
         "contras": [f"{a.get('tipo')}: {a.get('descricao')}" for a in achados if isinstance(a, dict)],
         "preco_alvo": alvo_base,
-        "preco_alvo_rotulo": "Mesmo preço-alvo do cenário-base do Model Builder, sob revisão independente - não é um novo cálculo.",
+        "preco_alvo_rotulo": (
+            "Mesmo preço-alvo do cenário-base do Model Builder, sob revisão independente - não é um novo cálculo."
+            if alvo_base is not None else None
+        ),
         "preco_atual": preco, "upside_pct": upside_base_modelo,
         "moeda": modelo.get("moeda"),
         "achados": achados, "limitacoes": limitacoes,

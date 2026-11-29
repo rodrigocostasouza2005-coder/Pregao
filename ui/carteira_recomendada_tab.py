@@ -198,13 +198,37 @@ def _leitura_carteira(carteira: dict, fmt: str):
         notas.append(("FATO",
             f"Concentração setorial acima de {_LIMIAR_CONCENTRACAO_SETOR_PCT:g}% da carteira: {partes}."))
 
-    atencao = [item for item in itens if (item.get("confianca_comite") or "").upper() == "BAIXA"]
+    # AS DUAS confianças do Comitê disparam o alerta - mesmo critério "a
+    # mais restritiva vence" já aplicado na elegibilidade
+    # (data/carteira_recomendada.py). Esta seção só olhava
+    # `confianca_comite` (cobertura de dimensões do score), então um
+    # ticker com cobertura ALTA mas EVIDÊNCIA fraca ficava na carteira
+    # sem nenhum alerta visual - e a exclusão automática só acontece em
+    # INSUFICIENTE, nunca em BAIXA, então ninguém mais o sinalizava
+    # (achado da 2a revisão independente da PR #372). O alerta nomeia
+    # QUAL das duas está fraca: são medidas diferentes e a ação do
+    # analista muda conforme a que falhou.
+    _ROTULO_CONFIANCA_FRACA = {
+        "confianca_comite": "cobertura do score",
+        "confianca_evidencia_comite": "evidência dos especialistas",
+    }
+    atencao = []
+    for item in itens:
+        fracas = [
+            rotulo for campo, rotulo in _ROTULO_CONFIANCA_FRACA.items()
+            if (item.get(campo) or "").upper() == "BAIXA"
+        ]
+        if fracas:
+            atencao.append((item, fracas))
     if atencao:
         partes = []
-        for item in atencao:
+        for item, fracas in atencao:
             n_riscos = len(item.get("riscos") or [])
             riscos_txt = f", {n_riscos} risco(s) listado(s) pelo Comitê" if n_riscos else ""
-            partes.append(f"{html.escape(item.get('ticker') or '—')} (confiança BAIXA{riscos_txt})")
+            partes.append(
+                f"{html.escape(item.get('ticker') or '—')} "
+                f"(confiança BAIXA em {html.escape(' e '.join(fracas))}{riscos_txt})"
+            )
         notas.append(("FATO", "Posições que merecem atenção: " + "; ".join(partes) + "."))
 
     if not notas:

@@ -130,12 +130,24 @@ def test_sem_historico_estruturado_nunca_menciona_py_para_o_usuario():
 
 
 def test_riscos_indisponivel_mostra_motivo_honesto_nunca_inventa():
+    """Risco indisponível mostra o FATO na tela - e nenhum detalhe de
+    infraestrutura junto (auditoria de integridade analítica 2026-11-28).
+
+    O motivo exibido terminava em "...ou que a coluna 'riscos' ainda nao
+    exista no banco (migration sql/research_premissas_riscos.sql pendente)"
+    e chegava literalmente à tela de qualquer ticker sem cobertura de
+    research (reproduzido com dado real de BBSE3). Nome de coluna, arquivo
+    .sql e estado de migration são diagnóstico, não informação de
+    investimento - continuam disponíveis em `motivo_tecnico`."""
     publicacoes = [_pub("Genial Analisa", "https://x/1", data_publicacao="2026-10-20", recomendacao="COMPRA")]
     relatorio = _gerar_relatorio_real(publicacoes)
     assert relatorio["riscos"]["disponivel"] is False
 
     html_render = _capturar_render(relatorio)
-    assert "nunca inventado" in html_render
+    assert "risco explícito extraído" in html_render
+    assert "research_premissas_riscos.sql" not in html_render
+    assert "migration" not in html_render.lower()
+    assert "coluna 'riscos'" not in html_render
 
 
 def test_roic_indisponivel_mostra_motivo_quando_cvm_nao_tem_dado():

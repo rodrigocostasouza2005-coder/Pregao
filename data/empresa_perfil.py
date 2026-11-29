@@ -126,10 +126,23 @@ def _pergunta_qualitativa(estado_atual_por_casa: dict, palavras_chave: tuple, mo
     }
 
 
-_MOTIVO_SEM_RESEARCH = ("nenhuma casa de research monitorada tem publicacao com trecho explicito sobre este "
-                        "assunto na biblioteca permanente - pode ser que nenhum relatorio aborde isso, ou que "
-                        "ainda nao haja relatorio coletado para este ticker")
-_MOTIVO_SEM_RESUMO_NEGOCIO = "yfinance nao retornou descricao institucional (tk.info vazio/bloqueado ou campo ausente para este ticker)"
+# Texto de TELA (chega ao usuario via ui/coordenador_tab.py:
+# _render_pergunta_perfil). Reescrito na auditoria de integridade analitica
+# de 2026-11-28: a versao anterior era um paragrafo sem acentuacao, com
+# jargao interno ("biblioteca permanente") e duas hipoteses tecnicas
+# encadeadas, e aparecia REPETIDO em ate' 7 das 18 perguntas do mesmo
+# ticker quando nao ha cobertura de research (reproduzido com BBSE3:
+# concorrentes, posicao_competitiva, vantagens_competitivas,
+# drivers_de_receita, estrutura_de_custo, riscos e perspectivas, todas com
+# o mesmo texto longo). O pedido do dono do projeto e' explicito: "se nao
+# ha info, tratar de forma compacta e inteligente, nao como frase vazia
+# repetida". Agora e' uma frase curta por pergunta - e a camada de UI
+# agrega a CAUSA COMUM uma vez so' (ver ui/visao_360_tab.py:
+# _render_cobertura_research), em vez de repetir a explicacao por campo.
+_MOTIVO_SEM_RESEARCH = "nenhum relatório monitorado deste ativo trata deste ponto"
+# Mesma correção: "tk.info vazio/bloqueado" é o nome de um atributo da
+# biblioteca yfinance, não uma informação útil pro investidor na tela.
+_MOTIVO_SEM_RESUMO_NEGOCIO = "a fonte de dados institucionais não trouxe a descrição do negócio para este ativo"
 
 
 def _perguntas(estado_atual_por_casa: dict, indicadores: dict, perfil_inst: dict, riscos_por_casa: dict,

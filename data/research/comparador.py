@@ -558,10 +558,23 @@ def _riscos_por_casa(agrupado: dict) -> dict:
         "n_casas_total": n_total,
         "n_casas_com_riscos_extraidos": n_com_riscos,
         "por_casa": por_casa,
+        # `motivo` é texto de TELA (chega ao usuário via data/empresa_perfil.py
+        # -> ui/coordenador_tab.py:_render_pergunta_perfil -> st.caption) e o
+        # detalhe de infraestrutura saiu dele na auditoria de integridade de
+        # 2026-11-28: a versão anterior terminava em "...ou que a coluna
+        # 'riscos' ainda nao exista no banco (migration sql/
+        # research_premissas_riscos.sql pendente)" - nome de coluna, nome de
+        # arquivo SQL e estado de migration exibidos na Visão 360 de qualquer
+        # ticker sem cobertura de research (reproduzido com BBSE3). A regra do
+        # projeto é explícita: mensagem técnica (exceção, SQL, nome de coluna)
+        # nunca vai pra tela. O detalhe não foi PERDIDO - virou `motivo_tecnico`,
+        # que nenhuma camada de UI lê e que continua disponível pra diagnóstico.
         "motivo": None if n_com_riscos > 0 else (
-            "nenhuma publicacao mais recente monitorada cita risco explicito extraido - pode ser que "
-            "o relatorio original nao detalhe riscos, ou que a coluna 'riscos' ainda nao exista no "
-            "banco (migration sql/research_premissas_riscos.sql pendente) - nunca inventado."
+            "nenhuma das publicações monitoradas deste ativo traz risco explícito extraído"
+        ),
+        "motivo_tecnico": None if n_com_riscos > 0 else (
+            "risco pode não estar detalhado no relatorio original, ou a coluna 'riscos' pode ainda "
+            "nao existir no banco (migration sql/research_premissas_riscos.sql pendente) - nunca inventado."
         ),
     }
 
@@ -594,7 +607,11 @@ def comparar_ticker(ticker: str) -> dict:
     if not publicacoes:
         return {
             "disponivel": True, "ticker": ticker, "casas": [],
-            "motivo": "sem publicacoes estruturadas para este ticker na biblioteca permanente de research",
+            # Texto de TELA: "biblioteca permanente de research" e' jargao
+            # interno do projeto (nome do subsistema), nao um termo que diga
+            # algo ao investidor - trocado na auditoria de integridade de
+            # 2026-11-28, junto com a acentuacao que faltava.
+            "motivo": "nenhuma casa de análise monitorada publicou relatório estruturado sobre este ativo",
             # indicadores_fundamentalistas e' da EMPRESA (yfinance), nao
             # depende de nenhuma casa cobrir o ticker - sempre tentado.
             # riscos (por casa) fica honestamente vazio sem publicacao.
@@ -824,8 +841,13 @@ def montar_relatorio_comparativo(ticker: str) -> dict:
         motivo = comparacao.get("motivo") or "sem publicacoes estruturadas"
         return {
             "disponivel": True, "ticker": comparacao["ticker"],
-            "resumo_executivo": f"Nenhuma casa de research monitorada tem publicacao estruturada sobre "
-                                 f"{comparacao['ticker']} na biblioteca permanente de research. {motivo}.",
+            # `motivo` (vindo de comparar_ticker) JÁ é a frase completa e
+            # voltada ao usuário desde a limpeza de 2026-11-28. Concatená-la
+            # com uma frase fixa quase idêntica dizia a mesma coisa 2x - e a
+            # metade fixa ainda reintroduzia o jargão "biblioteca permanente
+            # de research" que tinha acabado de sair da outra. Agora o
+            # resumo é o motivo, com o ticker nomeado.
+            "resumo_executivo": f"{comparacao['ticker']}: {motivo}.",
             "consenso": {
                 "n_casas_total": 0, "n_casas_com_recomendacao_classificada": 0,
                 "amostra_insuficiente": True, "categoria_mais_comum": None,
