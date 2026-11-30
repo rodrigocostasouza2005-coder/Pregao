@@ -180,6 +180,16 @@ def _divergencias(resultados: dict) -> dict:
 # valuation_reviewer="APROVADO"/"COM RESSALVAS") respondem perguntas
 # diferentes (modelou? a revisão passou?) e nunca entram nesta checagem -
 # comparar maçãs com laranjas produziria falso positivo de divergência.
+#
+# bear_case (Fase D, docs/auditoria-valuation-autonomo-cenarios-
+# 20261130.md, pareceres.py:_parecer_bear_case) também fica DE FORA
+# por desenho, não por acidente: "CASO CONTRÁRIO MONTADO"/"INSUFICIENTE"
+# nunca batem com este conjunto. Ele é desenhado pra divergir SEMPRE
+# (seu papel declarado é atacar a tese vencedora) - contá-lo aqui
+# rebaixaria confiança por desenho, não por achado real, toda vez que
+# ele tiver dado pra opinar. Teste de regressão:
+# tests/test_coordenador_central_consolidacao.py:
+# test_bear_case_nunca_entra_na_divergencia_entre_analistas.
 _RECOMENDACOES_COMPARAVEIS = {"COMPRA", "VENDA", "NEUTRO"}
 
 
