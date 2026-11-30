@@ -1336,6 +1336,58 @@ def _texto_sensibilidade_dcf(sensibilidade: dict | None, fmt: str) -> str | None
     return "Sensibilidade do preço-alvo (cenário-base do DCF): " + "; ".join(partes) + "."
 
 
+def _texto_valor_esperado(valor_esperado: dict | None, moeda: str, fmt: str) -> str | None:
+    """Frase de 1 linha com o valor esperado ponderado pelos 3 cenários do
+    Model Builder (Fase B, docs/auditoria-valuation-autonomo-cenarios-
+    20261130.md, seções 2.3/4) - `Σ probabilidade_i × preço_alvo_i`, JÁ
+    CALCULADO por `data/coordenador_central/modelagem.py:
+    _valor_esperado_ponderado` (zero cálculo aqui).
+
+    As probabilidades são a HEURÍSTICA FIXA de `config.
+    PROBABILIDADES_CENARIOS_DCF` (25/50/25, decisão de produto já tomada
+    pelo Rodrigo) - rotulada aqui explicitamente como heurística, nunca
+    como probabilidade calibrada estatisticamente, pra não dar falsa
+    sensação de rigor (aviso explícito da seção 5 do documento de
+    auditoria). `valor_esperado is None` cobre tanto `cenarios={}` (DCF/
+    P-VP Gordon bloqueado, ex.: BPAC11 sem payout) quanto qualquer um dos
+    3 cenários individualmente sem preço-alvo - nada é renderizado nesses
+    casos, igual ao tratamento que `_texto_sensibilidade_dcf` já dá pra
+    ausência estrutural."""
+    if not isinstance(valor_esperado, dict):
+        return None
+    valor = valor_esperado.get("valor")
+    if not isinstance(valor, (int, float)) or isinstance(valor, bool):
+        return None
+    probs = valor_esperado.get("probabilidades") or {}
+    pess, base, otim = probs.get("pessimista"), probs.get("base"), probs.get("otimista")
+    rotulo_prob = (
+        f"{pess:.0%}/{base:.0%}/{otim:.0%}"
+        if all(isinstance(p, (int, float)) and not isinstance(p, bool) for p in (pess, base, otim))
+        else "heurística fixa"
+    )
+    return (
+        f"Valor esperado ponderado ({rotulo_prob}, pessimista/base/otimista): "
+        f"{_reais(valor, fmt, moeda=moeda)} — heurística de produto, NÃO é probabilidade calibrada "
+        "estatisticamente."
+    )
+
+
+def _render_valor_esperado_resumo(model_builder: dict, moeda: str, prefs: dict) -> bool:
+    """Resumo de 1 linha do valor esperado ponderado pelos 3 cenários
+    (Fase B de docs/auditoria-valuation-autonomo-cenarios-20261130.md,
+    seção 4): decisão de produto já tomada pelo Rodrigo (heurística fixa
+    25/50/25) - só exibe a frase com o rótulo explícito de heurística
+    (ver `_texto_valor_esperado`), nunca um número sem o aviso ao lado.
+    Retorna False sem renderizar nada quando o valor esperado não existe
+    (DCF/P-VP Gordon bloqueado ou cenário individual ausente)."""
+    fmt = prefs["formato_numerico"]
+    texto = _texto_valor_esperado((model_builder or {}).get("valor_esperado"), moeda, fmt)
+    if texto is None:
+        return False
+    st.markdown(f"<div class='v360-nota' title='Heurística fixa de produto (25/50/25), não calibrada estatisticamente.'>{texto}</div>", unsafe_allow_html=True)
+    return True
+
+
 def _render_sensibilidade_resumo(model_builder: dict, prefs: dict) -> bool:
     """Resumo de 1 linha da matriz de sensibilidade do DCF (WACC ×
     crescimento), decisão de UX da Fase A de
@@ -1498,6 +1550,7 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
         ds.secao("Cenários", "bear / base / bull do DCF do Comitê")
         _render_cenarios_dcf(model_builder, prefs)
         _render_sensibilidade_resumo(model_builder, prefs)
+        _render_valor_esperado_resumo(model_builder, moeda, prefs)
 
     # Qual método se aplica a ESTA empresa vem ANTES de oferecer o DCF:
     # pra banco/seguradora o modelo setorial substitui o DCF genérico

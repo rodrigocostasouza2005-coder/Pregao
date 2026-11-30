@@ -51,6 +51,47 @@ def _cenarios_pvp_gordon(premissas_dcf: dict, calculo_base: dict, preco_atual) -
     return cenarios
 
 
+def _valor_esperado_ponderado(cenarios: dict) -> dict | None:
+    """Valor esperado ponderado dos 3 cenários do Model Builder (Fase B,
+    docs/auditoria-valuation-autonomo-cenarios-20261130.md, seções 2.3 e
+    4) - `Σ probabilidade_i × preço_alvo_i`, aritmética trivial sobre os
+    cenários JÁ calculados por `calcular_dcf`/`calcular_pvp_justo_gordon`
+    (zero motor novo, zero premissa nova).
+
+    As probabilidades vêm de `config.PROBABILIDADES_CENARIOS_DCF` - uma
+    HEURÍSTICA FIXA (25/50/25, decisão de produto já tomada pelo
+    Rodrigo), nunca uma calibração estatística. Esta função devolve o
+    dict de probabilidades usado junto do valor, pra que nenhum
+    consumidor (parecer, UI) precise reimportar `config` só pra rotular
+    corretamente o número como heurística.
+
+    Devolve None (nunca um número fabricado) quando QUALQUER um dos 3
+    cenários não tiver preço-alvo numérico - cobre tanto `cenarios={}`
+    (DCF/P-VP Gordon bloqueado, ex.: BPAC11 sem payout) quanto o caso
+    estrutural do P/VP Gordon sem WACC (`sensibilidade=None` em
+    `modelar_empresa`, que não impede os cenários de existirem - são
+    coisas independentes - mas que ainda assim pode faltar algum
+    cenário individual bloqueado por outro motivo)."""
+    probabilidades = config.PROBABILIDADES_CENARIOS_DCF
+    precos = {}
+    for chave in probabilidades:
+        preco = (cenarios.get(chave) or {}).get("preco_alvo")
+        if not isinstance(preco, (int, float)) or isinstance(preco, bool):
+            return None
+        precos[chave] = float(preco)
+    valor = sum(probabilidades[chave] * precos[chave] for chave in probabilidades)
+    return {
+        "valor": valor,
+        "probabilidades": dict(probabilidades),
+        "heuristica": True,
+        "metodo": (
+            "Média ponderada heurística 25/50/25 (pessimista/base/otimista) sobre os preços-alvo "
+            "dos 3 cenários já calculados - heurística fixa de produto, NÃO é probabilidade "
+            "calibrada estatisticamente."
+        ),
+    }
+
+
 def modelar_empresa(ticker: str = None, premissas_dcf: dict | None = None, preco_atual=None, **_kwargs) -> dict:
     ticker = (ticker or "").strip().upper()
     if not isinstance(premissas_dcf, dict):
@@ -88,6 +129,13 @@ def modelar_empresa(ticker: str = None, premissas_dcf: dict | None = None, preco
             "sensibilidade": None,
             "motivo": calculo.get("motivo"),
             "campos_faltantes": calculo.get("campos_faltantes") or [],
+            # Valor esperado ponderado (Fase B) - None quando algum dos 3
+            # cenários não tem preço-alvo (ver `_valor_esperado_ponderado`).
+            # Independente de `sensibilidade` ser estruturalmente None
+            # aqui (P/VP Gordon não tem WACC): os cenários do P/VP Gordon
+            # existem (variam só `g`), então o valor esperado pode existir
+            # mesmo sem sensibilidade.
+            "valor_esperado": _valor_esperado_ponderado(cenarios),
         }
 
     calculo = calcular_dcf(premissas_dcf, preco_atual=preco_atual)
@@ -106,6 +154,11 @@ def modelar_empresa(ticker: str = None, premissas_dcf: dict | None = None, preco
         "sensibilidade": sensibilidade,
         "motivo": calculo.get("motivo"),
         "campos_faltantes": calculo.get("campos_faltantes") or [],
+        # Valor esperado ponderado (Fase B) - None quando `cenarios` vier
+        # vazio (DCF bloqueado, ex.: BPAC11 sem payout) ou qualquer um dos
+        # 3 cenários não tiver preço-alvo numérico (ver
+        # `_valor_esperado_ponderado`).
+        "valor_esperado": _valor_esperado_ponderado(calculo.get("cenarios") or {}),
     }
 
 

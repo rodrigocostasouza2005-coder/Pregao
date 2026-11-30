@@ -387,6 +387,24 @@ BANDA_CENARIOS_G_PP = 0.01
 # MGLU3 (2026-11-30): payout 22,95% < 30% → elegível.
 PAYOUT_MAXIMO_GROWTH = 0.30
 
+# --- Probabilidade atribuída a cada cenário do DCF/P-VP Gordon (Fase B,
+# docs/auditoria-valuation-autonomo-cenarios-20261130.md, seção 4 e
+# seção 5 "risco de falsa sensação de rigor estatístico") - usada só pra
+# calcular o VALOR ESPERADO ponderado dos 3 cenários já calculados
+# (Σ probabilidade_i × preço_alvo_i), nunca pra mudar o cálculo de
+# nenhum cenário individual.
+#
+# DECISÃO DE PRODUTO JÁ TOMADA PELO RODRIGO (não é um dado calculado,
+# não é uma calibração estatística, e NUNCA deve ser apresentada como
+# tal): heurística FIXA 25/50/25 (pessimista/base/otimista) - mesmo
+# espírito de transparência da banda simétrica ±1 p.p. que já existe
+# pro crescimento perpétuo dos cenários (BANDA_CENARIOS_G_PP, acima).
+# "Probabilidade" aqui é só o peso usado na média ponderada, não uma
+# frequência observada nem uma distribuição calibrada contra dado real -
+# qualquer exibição deste número na UI precisa rotular isso
+# explicitamente (ver ui/visao_360_tab.py).
+PROBABILIDADES_CENARIOS_DCF = {"pessimista": 0.25, "base": 0.50, "otimista": 0.25}
+
 # --- Velocidade do letreiro animado da ticker tape (pixels por segundo) --
 VELOCIDADES_TICKER_TAPE = {"LENTA": 25, "NORMAL": 50, "RAPIDA": 80}
 
