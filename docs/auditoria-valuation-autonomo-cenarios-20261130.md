@@ -328,3 +328,147 @@ diferentes. `sintese_ia=False` (padrão) — nenhuma chamada a Groq nesta audito
 
 ---
 
+## 4. Plano de implementação faseado
+
+Nenhuma fase abaixo foi implementada nesta missão (auditoria pura). Ordem pensada por
+dependência técnica real (uma fase usa o que a anterior expôs) e por risco crescente — fases
+iniciais são baixo risco/alto valor (expor o que já existe), fases finais tocam cálculo/produto e
+exigem decisão explícita do Rodrigo antes de iniciar.
+
+### Fase A — Expor sensibilidade e cenários já calculados, sem código de cálculo novo
+**Escopo:** só `ui/visao_360_tab.py` (e talvez `ui/coordenador_tab.py` para reaproveitar o helper
+de tabela já existente). Hoje a sensibilidade só aparece no aprofundamento do parecer do Comitê —
+decidir com o Rodrigo se ela deveria também aparecer (resumida, ex. 1 linha "variação de ±2 p.p.
+WACC muda o preço-alvo em X%") na Visão 360, sem duplicar a tabela completa.
+**Risco:** baixo (UI pura, zero mudança de cálculo).
+**Dependências:** nenhuma — tudo que essa fase precisa já existe em `calcular_sensibilidade_dcf`.
+**PR:** 1 PR único, 1 agente.
+
+### Fase B — Probabilidade justificada por cenário + valor esperado ponderado
+**Escopo:** novo campo (não um motor novo) em algum lugar de `modelagem.py` ou um módulo irmão
+pequeno — decidir se a probabilidade é: (i) fixa por heurística documentada (ex.: 25/50/25,
+mesma banda simétrica que já existe para `g`, mas pelo menos nomeada como tal), ou (ii) derivada
+de algo real (ex.: dispersão do consenso de research quando existir, volatilidade histórica do
+papel). **Decisão de produto do Rodrigo antes de codar**: "justificada" pode significar coisas
+muito diferentes em custo de implementação. Valor esperado ponderado é aritmética trivial
+(`Σ probabilidade_i × preço_alvo_i`) uma vez que a probabilidade exista.
+**Risco:** médio — toca o contrato de saída do Model Builder (`modelagem.py:modelar_empresa`),
+que `pareceres.py`/`consolidacao.py`/ambas as UIs consomem. Precisa de teste de regressão nos 3
+arquivos (`tests/test_coordenador_central_consolidacao.py` e equivalentes de `modelagem`/`dcf`).
+**Dependências:** nenhuma técnica; depende de decisão de produto (como calcular a probabilidade).
+**PR:** cabe em 1 PR, mas precisa de revisão independente (regra 4 do CLAUDE.md — "novo dado
+exposto ao usuário").
+
+### Fase C — Metodologia dedicada para commodity e growth
+**Escopo:** dois motores novos e pequenos, seguindo o padrão exato de `valuation_setorial.py`
+(classificação por setor + motor próprio + "o que isto não faz"): um para ciclo de commodity
+(ex.: EV/EBITDA através do ciclo, ou múltiplo normalizado por preço médio histórico da
+matéria-prima — decisão técnica a definir com o Rodrigo) e um para growth/unit economics (ex.:
+EV/Receita ou um DCF com horizonte mais longo e crescimento decrescente, nunca o
+`g_roe = ROE × (1−payout)` que estrutural­mente falha para lucro pequeno/negativo — confirmado na
+seção 3.4/3.5). Isso resolve o bloqueio REAL visto com VALE3/MGLU3.
+**Risco:** médio-alto — são dois motores de cálculo novos, tocam `premissas_automaticas.py`
+(despacho por setor) e `valuation_setorial.py` (ou um módulo irmão). Precisa de validação com
+dado real (múltiplos tickers de cada setor) antes de qualquer merge, e revisão independente.
+**Dependências:** nenhuma fase anterior é pré-requisito técnico; pode rodar em paralelo com B.
+**PR:** recomendo 2 PRs separados (1 por metodologia) — motivos diferentes de bloqueio,
+validação diferente, risco de reverter isolado se uma delas não ficar boa.
+
+### Fase D — Especialista Bear Case (papel adversarial registrado)
+**Escopo:** um especialista novo no registro (`registro.py`) cujo trabalho declarado é montar o
+caso contrário mais forte contra a recomendação vencedora do Comitê — nunca recalcular preço
+(usa os mesmos números já calculados pelos outros especialistas), só argumentar com os dados que
+pesam contra. Pode ser determinístico (ex.: sempre lista os 3 indicadores mais desfavoráveis +
+o cenário pessimista do Model Builder como "o que precisa ser verdade para o bear case vencer")
+ou IA real opt-in (seguindo o padrão de `sintese_ia.py`, mas com um prompt que EXPLICITAMENTE
+pede para argumentar contra, ao contrário do prompt atual que proíbe tomar posição).
+**Risco:** médio — especialista novo precisa de parecer novo em `pareceres.py`, entrada no
+`REGISTRO`, e decisão sobre se ele conta ou não para `_divergencia_entre_analistas_comite`
+(provavelmente NÃO deveria contar — ele é desenhado pra divergir sempre, contaminaria o cálculo
+de confiança por desenho, não por achado real).
+**Dependências:** nenhuma técnica; concorre bem com B/C em paralelo.
+**PR:** 1 PR, revisão independente obrigatória (especialista novo = "nova lógica" pela regra 4
+do CLAUDE.md).
+
+### Fase E — Debate estruturado e consultável (não só divergência crua)
+**Escopo:** formalizar o que `_divergencia_entre_analistas_comite` já calcula + o especialista
+Bear Case (Fase D) num formato que também fique consultável historicamente — ex.: uma visão sobre
+`coordenador_analises` que lista, por ticker, quantas vezes o Bear derrubou/não derrubou a tese
+nas últimas N análises. Dado já existe na tabela (jsonb do resultado); isso é consulta/agregação
+nova, não coluna nova.
+**Risco:** baixo (leitura, sem mudar schema nem cálculo) — mas depende da Fase D já existir
+(sem Bear Case, não há o que agregar além da divergência já crua).
+**Dependências:** Fase D.
+**PR:** 1 PR, baixo risco.
+
+### Fase F — Macro Analyst como parecer próprio (opcional, menor prioridade)
+**Escopo:** dar ao Rf/IPCA já consumidos um parecer formal com tese ("a curva de juros hoje
+precifica X") em vez de só números dentro de `premissas_automaticas.py`. Valor marginal sobre o
+que já existe é mais de transparência/apresentação do que de cálculo novo.
+**Risco:** baixo.
+**Dependências:** nenhuma.
+**PR:** 1 PR, pode ser adiada sem custo (menor prioridade explícita deste plano).
+
+### Ordem recomendada
+A → (B e C em paralelo, agentes separados) → D → E → F. A é pré-requisito de nada mas é o menor
+risco/maior retorno imediato (zero cálculo novo), por isso primeiro. B e C não dependem uma da
+outra. D pode começar a qualquer momento depois de A (não depende de B/C). E depende
+estritamente de D. F é independente e de baixa prioridade.
+
+---
+
+## 5. Avisos explícitos de risco/escopo
+
+- **Não criar uma segunda infraestrutura paralela de valuation.** O risco concreto deste pedido,
+  lido com a ambição que o Rodrigo descreveu ("equipe de agentes"), é reconstruir do zero algo
+  que `registro.py`/`executor.py`/`pareceres.py`/`consolidacao.py` já fazem. Todas as fases do
+  plano (seção 4) são extensões do padrão existente (novo especialista no mesmo `REGISTRO`, novo
+  motor seguindo o mesmo contrato de `fonte_premissas`/`motivo_bloqueio`), nunca um pipeline novo
+  ao lado.
+- **Não refazer o que já funciona.** Confiança qualificada (1.6), sensibilidade do DCF (1.2),
+  modelo setorial de banco/seguradora (1.3) e premissas automáticas (1.1) já estão prontos e
+  testados (PRs #372/#373). Qualquer fase que re-implemente esses pontos em vez de estendê-los é
+  retrabalho, não avanço.
+- **Saúde dos Dados é frente isolada (regra 8 do CLAUDE.md).** Nenhuma fase deste plano deve
+  tocar `data/coletores_status.py` nem a aba Saúde dos Dados, mesmo que a Fase C (commodity/growth)
+  precise consumir sinais de qualidade de dado — ela deve LER o que já existe lá, nunca alterar.
+- **Nenhuma API paga ou conector comercial novo sem autorização explícita.** O pedido do Rodrigo
+  menciona "transcrições de resultados" e "apresentações institucionais" (seção 2.5) — hoje não
+  há fonte estruturada nenhuma para isso no projeto, e as alternativas reais (provedor terceiro
+  pago, ou raspagem individual de RI de cada empresa sem padronização e com manutenção cara) são
+  decisão de produto e de custo, não decisão técnica. **Pergunta explícita para o Rodrigo, não
+  escolha deste documento:** vale contratar uma fonte paga para isso, ou o motor de cenários deve
+  ficar limitado às fontes já existentes (CVM estruturada + research scraping, ambos já com
+  limitações documentadas em 2.6) por ora?
+- **Probabilidade "justificada" (Fase B) é decisão de produto, não só de engenharia.** Uma
+  probabilidade heurística fixa (ex.: 25/50/25) é fácil e rápida, mas tecnicamente arbitrária —
+  o risco é dar uma falsa sensação de rigor estatístico ("probabilidade" sugere calibração) sobre
+  um número que, na prática, é tão arbitrário quanto a banda ±1 p.p. que já existe hoje. Vale
+  alinhar com o Rodrigo o nível de rigor esperado antes de iniciar a Fase B.
+- **Revisão independente obrigatória para D (especialista novo) e qualquer mudança em C (motor de
+  cálculo novo)** — regra 4 do CLAUDE.md ("nova lógica, nova integração, novo painel/dado exposto
+  ao usuário"). Nenhuma das fases B-F deve ser mergeada sem essa segunda revisão.
+- **Merge só com autorização explícita por PR (regra 2 do CLAUDE.md).** Este documento não
+  autoriza merge de nada — nem de si mesmo. Cada fase futura abre sua própria PR e aguarda
+  aprovação específica do Rodrigo, mesmo que as fases anteriores já tenham sido aprovadas.
+- **Validação de produção.** Todo o teste real desta auditoria (seção 3) usou rede real (yfinance,
+  CVM, Supabase, curva ANBIMA, Focus/BC) a partir deste worktree isolado, nunca o checkout
+  principal do Rodrigo. Nenhuma chamada a Groq foi feita (`sintese_ia=False`, padrão). Nenhum dado
+  foi escrito em produção por esta auditoria — `analisar_ticker` grava em `coordenador_analises`
+  como qualquer execução real do Comitê (mesma tabela, mesmo padrão de persistência da seção 1.8);
+  isso é o comportamento normal do fluxo, não uma escrita deliberada desta missão, e é consistente
+  com como qualquer execução real do Comitê (manual ou do job noturno) já opera hoje.
+
+---
+
+## Referências
+
+- `docs/auditoria-comite-20261113.md` — auditoria anterior da arquitetura híbrida determinístico+IA
+  do Comitê (roster de especialistas, timeout do executor, camada de síntese opt-in). Este
+  documento não repete aquele; cobre um ângulo diferente (motor de valuation multi-cenário).
+- `docs/lacunas-visao-360-20261126.md` — lacunas estruturais já documentadas (bloqueio da Genial,
+  tabela de histórico ausente, ausência de modelo setorial — este último item já tratado pela
+  PR #372, confirmado nesta auditoria).
+- PRs #372 (integridade do consolidado) e #373 (premissas automáticas) — base técnica de quase
+  tudo que a seção 1 descreve como "já existe".
+
