@@ -52,16 +52,33 @@ def _premissas_automaticas_mockadas():
     modelo com dado presente (ver test_premissas_automaticas.py pros 2
     casos tratados separadamente). fluxos.analisar_ticker usa esse campo
     pra marcar model_builder/valuation_reviewer como "pulado" (não conta
-    pro gate de status) - ver os testes abaixo que esperam CONCLUIDA."""
+    pro gate de status) - ver os testes abaixo que esperam CONCLUIDA.
+
+    Macro Analyst (Fase F) - consolidacao.consolidar() (chamado por
+    analisar_ticker, linhas 337/385/408) roda montar_pareceres(), que
+    SEMPRE chama premissas_automaticas.contexto_macro() (ver
+    pareceres.py:_parecer_macro) independentemente de premissas_dcf ter
+    sido passada manualmente ou não - mocka-se aqui também, nenhum teste
+    deste arquivo bate em rede real por causa do Macro Analyst."""
     bloqueado = {
         "motivo_bloqueio": "premissas automáticas mockadas neste teste (ver _premissas_automaticas_mockadas)",
         "tipo_bloqueio": fluxos.premissas_automaticas.TIPO_BLOQUEIO_DADO_AUSENTE,
         "fonte_premissas": None, "data_base": "",
     }
+    contexto_macro_mock = {
+        "rf": {"valor": None, "vertice_dias_uteis": None, "data_referencia": None,
+               "motivo": "contexto macro mockado neste teste (ver _premissas_automaticas_mockadas)"},
+        "ipca": {"valor": None, "ano_referencia": None,
+                 "motivo": "contexto macro mockado neste teste (ver _premissas_automaticas_mockadas)"},
+        "erp": None, "erp_fonte": None, "crescimento_real_teto": None,
+        "teto_crescimento_perpetuo": None, "beta_ticker": None, "ke_ticker": None,
+    }
     with patch.object(
         fluxos.premissas_automaticas, "montar_premissas_automaticas",
         return_value={"metodo": "DCF_FCFF", "descricao": "mock", "premissas": bloqueado},
-    ) as mock_auto:
+    ) as mock_auto, patch.object(
+        fluxos.premissas_automaticas, "contexto_macro", return_value=contexto_macro_mock,
+    ):
         yield mock_auto
 
 

@@ -51,6 +51,9 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+import pandas as pd
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from data.coordenador_central import executor, fluxos, modelagem, persistencia
@@ -58,6 +61,33 @@ from data.coordenador_central import premissas_automaticas
 from data.coordenador_central import registro as registro_mod
 
 TICKER = "WEGE3"
+
+# Macro Analyst (Fase F) - pareceres.py:_parecer_macro SEMPRE chama
+# premissas_automaticas.contexto_macro() dentro de consolidacao.consolidar()
+# (ver fluxos.analisar_ticker), mesmo quando premissas_dcf é fornecida
+# manualmente (esse caminho só pula a MONTAGEM automática de premissas via
+# montar_premissas_automaticas, nunca o Macro Analyst - são 2 funções
+# diferentes). Pra manter a fronteira de mock já declarada no docstring
+# deste arquivo ("O QUE É MOCKADO" = rede/IA real; ANBIMA/Focus são rede
+# real, igual yfinance/CVM/Supabase), esse fixture autouse mocka
+# data.macro.obter_curva_pre/obter_focus_ipca (mesmos valores fake usados
+# em tests/test_premissas_automaticas.py) em todo teste deste arquivo.
+_CURVA_PRE_FAKE = pd.DataFrame({
+    "dias_uteis": [21, 252, 1260, 2520],
+    "taxa_aa_pct": [13.75, 13.59, 14.21, 14.37],
+    "data_referencia": ["2026-11-27"] * 4,
+})
+_FOCUS_IPCA_FAKE = pd.DataFrame({
+    "ano_referencia": [2026, 2027, 2028],
+    "mediana_pct": [5.15, 5.12, 4.00],
+})
+
+
+@pytest.fixture(autouse=True)
+def _macro_mockado():
+    with patch.object(premissas_automaticas.macro, "obter_curva_pre", return_value=_CURVA_PRE_FAKE), \
+         patch.object(premissas_automaticas.macro, "obter_focus_ipca", return_value=_FOCUS_IPCA_FAKE):
+        yield
 
 
 # ============================================================
