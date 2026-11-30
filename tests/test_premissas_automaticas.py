@@ -135,6 +135,7 @@ def test_g_sustentavel_motivo_quando_campo_faltando():
 def test_montar_premissas_dcf_sucesso_com_dado_real_petr4():
     premissas = pa.montar_premissas_dcf("PETR4", _FUNDAMENTOS_PETR4)
     assert premissas["motivo_bloqueio"] is None
+    assert premissas["tipo_bloqueio"] is None
     assert premissas["fcf_base"] == _FUNDAMENTOS_PETR4["fluxo_caixa_livre"]
     assert premissas["divida_liquida"] == 0.0
     assert premissas["metodo_wacc"] == "KE_PURO_FCFE_APROXIMADO"
@@ -156,6 +157,11 @@ def test_montar_premissas_dcf_bloqueia_quando_campo_real_falta(campo):
     fundamentos[campo] = None
     premissas = pa.montar_premissas_dcf("PETR4", fundamentos)
     assert premissas["motivo_bloqueio"] is not None
+    # Caso 2 (dado ausente): fluxos.analisar_ticker trata isso como "não
+    # acionado" pro gate de status (CONCLUIDA/PARCIAL) - ver
+    # test_coordenador_central_fluxos.py:
+    # test_analisar_ticker_pula_model_builder_e_reviewer_quando_premissas_bloqueadas_por_dado_ausente.
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_DADO_AUSENTE
 
 
 def test_montar_premissas_dcf_bloqueia_quando_moeda_incompativel():
@@ -164,6 +170,7 @@ def test_montar_premissas_dcf_bloqueia_quando_moeda_incompativel():
     premissas = pa.montar_premissas_dcf("PETR4", fundamentos)
     assert premissas["motivo_bloqueio"] is not None
     assert "moeda" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_DADO_AUSENTE
 
 
 def test_montar_premissas_dcf_bloqueia_quando_curva_pre_indisponivel():
@@ -171,6 +178,43 @@ def test_montar_premissas_dcf_bloqueia_quando_curva_pre_indisponivel():
         premissas = pa.montar_premissas_dcf("PETR4", _FUNDAMENTOS_PETR4)
     assert premissas["motivo_bloqueio"] is not None
     assert "ANBIMA" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_DADO_AUSENTE
+
+
+# ============================================================
+# tipo_bloqueio: DADO_AUSENTE (insumo real faltando/fonte externa
+# falhou) x REJEICAO_MODELO (insumos presentes, checagem de viabilidade
+# do próprio modelo falha) - ver docstring das 2 constantes em
+# premissas_automaticas.py. A distinção é o que fluxos.analisar_ticker
+# usa pra decidir se o bloqueio conta ou não contra CONCLUIDA/PARCIAL
+# (achado real: a PR #373 colapsou os 2 casos num só e fez a taxa de
+# CONCLUIDA do Comitê Noturno cair de verdade em produção).
+# ============================================================
+
+def test_montar_premissas_dcf_rejeicao_modelo_quando_ke_automatico_nao_supera_g():
+    # beta MUITO negativo -> Ke (CAPM automático) sai negativo mesmo com
+    # Rf positivo; ROE/payout reais (iguais a PETR4) produzem g_base > 0
+    # (travado pelo teto macro) -> Ke <= g_base, apesar de TODO insumo
+    # real (beta/ROE/payout/Rf/IPCA) estar presente e ter sido usado.
+    fundamentos = dict(_FUNDAMENTOS_PETR4)
+    fundamentos["beta"] = -2.0
+    premissas = pa.montar_premissas_dcf("PETR4", fundamentos)
+    assert premissas["motivo_bloqueio"] is not None
+    assert "Custo de capital próprio" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+
+
+def test_montar_premissas_dcf_rejeicao_modelo_quando_payout_consome_mais_que_roe():
+    # ROE e payout reais e presentes, mas payout > 1 -> crescimento
+    # sustentável (ROE x (1 - payout)) sai negativo - falha do modelo
+    # sobre dado presente, não ausência de dado.
+    fundamentos = dict(_FUNDAMENTOS_PETR4)
+    fundamentos["roe"] = 5.0
+    fundamentos["payout_ratio"] = 1.5
+    premissas = pa.montar_premissas_dcf("PETR4", fundamentos)
+    assert premissas["motivo_bloqueio"] is not None
+    assert "negativo" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
 
 
 # ============================================================
@@ -180,6 +224,7 @@ def test_montar_premissas_dcf_bloqueia_quando_curva_pre_indisponivel():
 def test_montar_premissas_pvp_gordon_sucesso_com_dado_real_bbse3():
     premissas = pa.montar_premissas_pvp_gordon("BBSE3", _FUNDAMENTOS_BBSE3)
     assert premissas["motivo_bloqueio"] is None
+    assert premissas["tipo_bloqueio"] is None
     assert premissas["roe"] == pytest.approx(0.69745004)
     assert premissas["vpa"] == pytest.approx(37.34 / 5.378079)
     ke_esperado = 0.1421 + 0.3685 * config.ERP_BRASIL
@@ -195,6 +240,17 @@ def test_montar_premissas_pvp_gordon_bloqueia_sem_vpa():
     premissas = pa.montar_premissas_pvp_gordon("BBSE3", fundamentos)
     assert premissas["motivo_bloqueio"] is not None
     assert "patrimonial" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_DADO_AUSENTE
+
+
+def test_montar_premissas_pvp_gordon_rejeicao_modelo_quando_payout_consome_mais_que_roe():
+    fundamentos = dict(_FUNDAMENTOS_BBSE3)
+    fundamentos["roe"] = 5.0
+    fundamentos["payout_ratio"] = 1.5
+    premissas = pa.montar_premissas_pvp_gordon("BBSE3", fundamentos)
+    assert premissas["motivo_bloqueio"] is not None
+    assert "negativo" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
 
 
 # ============================================================

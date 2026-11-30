@@ -93,6 +93,33 @@ _ALIASES_MOEDA = {
     "USD": "USD", "US$": "USD", "DOLAR": "USD", "DÓLAR": "USD",
 }
 
+# `tipo_bloqueio` (2026-11-30, correção do efeito colateral da missão
+# "premissas automáticas sempre presentes" sobre a taxa de CONCLUIDA do
+# Comitê Noturno - ver data/coordenador_central/fluxos.py:analisar_ticker)
+# distingue os 2 motivos MUITO diferentes por trás de `motivo_bloqueio`:
+#
+# DADO_AUSENTE: o motor nunca teve o que precisava pra calcular - um
+# insumo real está None (beta/ROE/payout/FCF/preço/valor de mercado/
+# moeda compatível) ou uma fonte externa falhou (curva ANBIMA, Focus
+# IPCA) - inclusive falhas transitórias (ex.: "Invalid Crumb" do
+# yfinance). Equivalente, pra quem consome este módulo, ao caminho
+# "nenhuma premissa foi pedida" de antes desta missão (2026-11-29): não
+# é uma falha do MODELO, é a ausência do insumo - fluxos.py trata esse
+# caso como não acionado pro gate de status (CONCLUIDA/PARCIAL), mesmo
+# padrão de qualquer especialista "pulado" por decisão do fluxo.
+#
+# REJEICAO_MODELO: TODOS os insumos reais necessários estavam presentes
+# e foram usados, mas o resultado DERIVADO deles não passa a checagem de
+# viabilidade do próprio modelo (Ke automático ≤ g automático, ou ROE
+# sustentável líquido do payout saindo negativo). Isso é raro com dado
+# real coerente, mas quando acontece é um achado real sobre a empresa
+# (ex.: payout consumindo mais lucro do que o ROE sustenta) - não deve
+# ser tratado como "não acionado": fluxos.py deixa contar normalmente
+# contra o status, mesmo padrão de qualquer outra indisponibilidade real
+# (ex.: WACC manual ≤ g manual em dcf.py:calcular_dcf).
+TIPO_BLOQUEIO_DADO_AUSENTE = "DADO_AUSENTE"
+TIPO_BLOQUEIO_REJEICAO_MODELO = "REJEICAO_MODELO"
+
 
 def _num(valor):
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
@@ -110,9 +137,10 @@ def _moeda_compativel(moeda_cotacao, moeda_fonte):
     return bool(a and b and a == b)
 
 
-def _bloqueado(motivo: str, moeda=None, data_base=None) -> dict:
+def _bloqueado(motivo: str, moeda=None, data_base=None, tipo: str = TIPO_BLOQUEIO_DADO_AUSENTE) -> dict:
     return {
         "motivo_bloqueio": motivo,
+        "tipo_bloqueio": tipo,
         "fonte_premissas": None,
         "data_base": str(data_base or ""),
         "moeda": moeda,
@@ -266,15 +294,20 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
         )
 
     ke = _ke_capm(beta, rf_info["valor"])
+    # g_roe negativo e ke<=g_base abaixo são REJEICAO_MODELO (não
+    # DADO_AUSENTE): beta/ROE/payout JÁ estão presentes e foram usados -
+    # o que falha é a checagem de viabilidade do modelo sobre o valor
+    # DERIVADO deles, não a ausência de um insumo real (ver docstring de
+    # TIPO_BLOQUEIO_REJEICAO_MODELO acima).
     g_info = _g_sustentavel(roe_pct, payout, ipca_info["valor"])
     if g_info["motivo"]:
-        return _bloqueado(g_info["motivo"], moeda, consultado_em)
+        return _bloqueado(g_info["motivo"], moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO)
     g_base = g_info["g_base"]
     if ke is None or ke <= g_base:
         return _bloqueado(
             "Custo de capital próprio automático (CAPM) não é maior que o crescimento perpétuo "
             "sustentável automático; DCF não é calculado com essa combinação (ver dcf.py).",
-            moeda, consultado_em,
+            moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO,
         )
 
     acoes = valor_mercado / preco if preco and preco > 0 else None
@@ -300,6 +333,7 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
         ),
         "data_base": str(consultado_em or ""),
         "motivo_bloqueio": None,
+        "tipo_bloqueio": None,
         "metodo_wacc": "KE_PURO_FCFE_APROXIMADO",
         "_diagnostico": {
             "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
@@ -350,9 +384,12 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
         )
 
     ke = _ke_capm(beta, rf_info["valor"])
+    # g_roe negativo é REJEICAO_MODELO, mesmo racional da nota em
+    # montar_premissas_dcf acima: beta/ROE/payout já estão presentes, é a
+    # checagem de viabilidade sobre o valor DERIVADO deles que falha.
     g_info = _g_sustentavel(roe_pct, payout, ipca_info["valor"])
     if g_info["motivo"]:
-        return _bloqueado(g_info["motivo"], moeda, consultado_em)
+        return _bloqueado(g_info["motivo"], moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO)
     g_base = g_info["g_base"]
 
     return {
@@ -363,6 +400,7 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
         "moeda": moeda,
         "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, "VPA = cotação ÷ P/VP (yfinance)."),
         "data_base": str(consultado_em or ""),
+        "tipo_bloqueio": None,
         "motivo_bloqueio": None,
         "_metodo": METODO_PVP_GORDON,
         "_diagnostico": {

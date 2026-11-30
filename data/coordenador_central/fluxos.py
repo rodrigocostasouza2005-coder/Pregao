@@ -146,7 +146,9 @@ def _anexar_premissas_dcf(resultados: dict, premissas_usuario: dict | None, tick
     sustentável, ver data/coordenador_central/premissas_automaticas.py),
     escolhendo DCF de FCFF ou P/VP Gordon pelo setor (mesma classificação
     de valuation_setorial.metodo_adequado) - nunca um número ad-hoc por
-    ticker, e `motivo_bloqueio` real quando o dado necessário faltar."""
+    ticker, e `motivo_bloqueio` real quando o dado necessário faltar (com
+    `tipo_bloqueio` distinguindo dado ausente de rejeição do modelo - ver
+    analisar_ticker, que usa esse campo pro gate de status)."""
     analise = resultados.get("analise_ticker") or {}
     dados = analise.get("dados") or {}
     fundamentos = dados.get("fundamentos") or {}
@@ -287,21 +289,48 @@ def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: 
         dados_analise = (resultados.get('analise_ticker') or {}).get('dados') or {}
         fundamentos = dados_analise.get('fundamentos') or {}
         premissas_modelo = dados_analise.get('premissas_dcf')
-        # 2026-11-29 (premissas automáticas sempre presentes): model_builder/
-        # valuation_reviewer deixaram de ser marcados "pulado" quando
-        # `premissas_dcf` (ESTA chamada) é None - esse caminho agora SEMPRE
-        # tem premissas (automáticas, via _anexar_premissas_dcf acima), não
-        # mais ausência por design. disponivel=False a partir de agora
-        # significa dado real faltando (beta/ROE/payout/curva de juros/
-        # Focus IPCA indisponíveis, ou moeda incompatível) - uma falha real
-        # que deve contar pro status do fluxo (CONCLUIDA/PARCIAL), mesmo
-        # padrão de qualquer outro especialista deste pipeline. Efeito
-        # colateral esperado e documentado na PR: a taxa de PARCIAL do
-        # Comitê Noturno passa a refletir também a cobertura real dessas
-        # fontes macro/fundamentais, não só a disponibilidade dos demais
-        # especialistas.
+        # 2026-11-29 (premissas automáticas sempre presentes) quebrou o
+        # gate de status: model_builder/valuation_reviewer passaram a
+        # SEMPRE contar contra CONCLUIDA/PARCIAL, mesmo quando o motor
+        # automático nunca teve dado real pra calcular (beta/ROE/payout/
+        # curva ANBIMA/Focus IPCA indisponíveis - inclusive falhas
+        # transitórias de fonte, ex.: "Invalid Crumb" do yfinance).
+        # CORRIGIDO 2026-11-30 (achado real comparando execuções de
+        # produção 27-28/11 contra 30/11, ver PR): o denominador de
+        # "especialistas acionados" subiu de 6 pra 8 e a taxa de CONCLUIDA
+        # despencou porque ESTE bloqueio por dado ausente passou a contar
+        # como qualquer outra indisponibilidade real.
+        #
+        # A distinção certa não é "premissas_dcf is None" (comportamento
+        # pré-#373, cego a qualquer premissa automática) nem "sempre conta"
+        # (comportamento pós-#373, cego à diferença entre dado ausente e
+        # modelo rejeitado) - é o `tipo_bloqueio` que data/coordenador_
+        # central/premissas_automaticas.py já calcula:
+        #   - TIPO_BLOQUEIO_DADO_AUSENTE: motor nunca teve o insumo real -
+        #     tratado como "não acionado" pro gate de status (mesmo padrão
+        #     de "ninguém pediu DCF" de antes da PR #373) - mas o
+        #     resultado REAL (disponivel/motivo_indisponivel/dados) não é
+        #     trocado por um resultado de skip: só a flag "pulado" é
+        #     adicionada, então a tela continua mostrando o motivo
+        #     verdadeiro (ver consolidacao.py:_visao_especialistas).
+        #   - TIPO_BLOQUEIO_REJEICAO_MODELO ou sucesso (None): os insumos
+        #     reais estavam presentes - conta normalmente, igual a
+        #     qualquer outro especialista (ex.: WACC manual ≤ g manual em
+        #     dcf.py, que nunca foi "pulado").
+        # Só vale pro caminho automático (premissas_dcf=None NESTA chamada)
+        # - quando o chamador passa premissas manuais, mesmo incompletas/
+        # bloqueadas, model_builder/valuation_reviewer sempre contam (ver
+        # test_analisar_ticker_nao_pula_model_builder_quando_premissas_fornecidas).
+        bloqueado_por_dado_ausente = (
+            premissas_dcf is None
+            and isinstance(premissas_modelo, dict)
+            and premissas_modelo.get("tipo_bloqueio") == premissas_automaticas.TIPO_BLOQUEIO_DADO_AUSENTE
+        )
         resultado_model_builder = executor.executar_especialista('model_builder', ticker=ticker, premissas_dcf=premissas_modelo, preco_atual=fundamentos.get('preco'))
         resultado_valor = executor.executar_especialista('valuation_reviewer', ticker=ticker, model_builder=resultado_model_builder.get('dados') or {})
+        if bloqueado_por_dado_ausente:
+            resultado_model_builder['pulado'] = True
+            resultado_valor['pulado'] = True
         resultados['model_builder'] = resultado_model_builder
         resultados['valuation_reviewer'] = resultado_valor
         telemetria_ok = _registrar_execucoes(analise_id, resultados)

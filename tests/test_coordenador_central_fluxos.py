@@ -43,9 +43,19 @@ def _premissas_automaticas_mockadas():
     mocka aqui pra nenhum teste deste arquivo depender de rede.
     Autouse: sem efeito nos testes que passam premissas_dcf explicitamente
     (esse caminho nunca chama premissas_automaticas, ver
-    fluxos._anexar_premissas_dcf)."""
+    fluxos._anexar_premissas_dcf).
+
+    `tipo_bloqueio=DADO_AUSENTE` (2026-11-30, correção do efeito colateral
+    da PR #373 sobre a taxa de CONCLUIDA): este mock representa o motor
+    automático bloqueado por dado real ausente (o caso comum - beta/ROE/
+    payout/curva ANBIMA/Focus IPCA indisponíveis), não uma rejeição do
+    modelo com dado presente (ver test_premissas_automaticas.py pros 2
+    casos tratados separadamente). fluxos.analisar_ticker usa esse campo
+    pra marcar model_builder/valuation_reviewer como "pulado" (não conta
+    pro gate de status) - ver os testes abaixo que esperam CONCLUIDA."""
     bloqueado = {
         "motivo_bloqueio": "premissas automáticas mockadas neste teste (ver _premissas_automaticas_mockadas)",
+        "tipo_bloqueio": fluxos.premissas_automaticas.TIPO_BLOQUEIO_DADO_AUSENTE,
         "fonte_premissas": None, "data_base": "",
     }
     with patch.object(
@@ -71,11 +81,13 @@ def test_analisar_ticker_registra_inicio_antes_de_rodar_especialistas(persistenc
     assert persistencia_mockada["concluir"].call_args[0][0] == "analise-fake-1"
     # 2026-11-29 (premissas automáticas sempre presentes): sem premissas_dcf
     # manuais, model_builder/valuation_reviewer SEMPRE tentam premissas
-    # automáticas (ver fixture _premissas_automaticas_mockadas, que as
-    # bloqueia neste arquivo pra não depender de rede real) - não são mais
-    # "pulados", então disponivel=False por motivo real agora conta pro
-    # status do fluxo. Essa fixture mockada força bloqueio -> PARCIAL.
-    assert persistencia_mockada["concluir"].call_args[0][1] == "PARCIAL"
+    # automáticas (ver fixture _premissas_automaticas_mockadas). 2026-11-30
+    # (correção do efeito colateral sobre o gate de status): a fixture
+    # bloqueia por DADO_AUSENTE (dado real faltando, não rejeição do
+    # modelo) - esse caso volta a não contar contra CONCLUIDA, mesmo
+    # padrão de "ninguém pediu DCF" de antes da PR #373. Todos os outros
+    # 5 especialistas estão disponíveis -> CONCLUIDA.
+    assert persistencia_mockada["concluir"].call_args[0][1] == "CONCLUIDA"
     mock_varios.assert_called_once()
     assert mock_varios.call_args[0][0] == ["analise_ticker", "comparador", "memoria_research", "noticias", "catalisadores", "resultados_corporativos"]
     assert mock_varios.call_args[1]["ticker"] == "PETR4"
@@ -110,17 +122,23 @@ def test_analisar_ticker_usa_timeout_maior_pro_grupo_principal(persistencia_mock
     assert fluxos._TIMEOUT_GRUPO_PRINCIPAL_SEG >= 200  # margem real sobre os ~176s medidos (isolado) + contenção observada
 
 
-def test_analisar_ticker_tenta_model_builder_e_reviewer_sem_premissas_dcf_manuais(persistencia_mockada):
+def test_analisar_ticker_pula_model_builder_e_reviewer_quando_premissas_bloqueadas_por_dado_ausente(persistencia_mockada):
     """Caminho real de jobs/comite_noturno.py (nunca passa premissas_dcf
     manuais) e da UI quando o analista não sobrescreve nada em
-    ui/coordenador_tab.py:render_analisar - 2026-11-29 (premissas
-    automáticas sempre presentes): model_builder/valuation_reviewer
-    deixaram de ser "pulados" nesse caminho - agora SEMPRE tentam
-    premissas automáticas (ver data/coordenador_central/
-    premissas_automaticas.py; fixture _premissas_automaticas_mockadas
-    bloqueia o resultado aqui pra este arquivo não depender de rede
-    real). disponivel=False por um motivo_bloqueio real agora conta pro
-    status do fluxo como qualquer outro especialista - não mais "pulado"."""
+    ui/coordenador_tab.py:render_analisar.
+
+    2026-11-29 (premissas automáticas sempre presentes) quebrou o gate de
+    status: model_builder/valuation_reviewer passaram a SEMPRE contar
+    contra CONCLUIDA/PARCIAL, mesmo quando o motor automático nunca teve
+    dado real pra calcular. 2026-11-30 (correção, achado real comparando
+    execuções de produção): quando o bloqueio é por DADO_AUSENTE (ver
+    fixture _premissas_automaticas_mockadas), model_builder/
+    valuation_reviewer voltam a ser marcados "pulado" - mesmo padrão de
+    "ninguém pediu DCF" de antes da PR #373 - e não contam contra a
+    conclusão. O resultado REAL (disponivel=False, motivo_indisponivel)
+    continua intacto no payload - só a flag "pulado" é adicionada, pra
+    não contar pro gate de status, sem esconder nada da tela (ver
+    data/coordenador_central/consolidacao.py:_visao_especialistas)."""
     with patch.object(fluxos.executor, "executar_varios", return_value={
         "analise_ticker": _resultado("analise_ticker"),
         "comparador": _resultado("comparador"),
@@ -132,20 +150,23 @@ def test_analisar_ticker_tenta_model_builder_e_reviewer_sem_premissas_dcf_manuai
         consolidado = fluxos.analisar_ticker("PETR4")
 
     visao = consolidado["visao_especialistas"]
-    assert "pulado" not in visao["model_builder"]
+    assert visao["model_builder"]["pulado"] is True
     assert visao["model_builder"]["disponivel"] is False
-    assert "pulado" not in visao["valuation_reviewer"]
+    assert visao["model_builder"]["motivo_indisponivel"]  # motivo real, não escondido
+    assert visao["valuation_reviewer"]["pulado"] is True
     assert visao["valuation_reviewer"]["disponivel"] is False
-    assert consolidado["status_execucao"] == "PARCIAL"
+    assert consolidado["status_execucao"] == "CONCLUIDA"
 
 
 def test_analisar_ticker_nao_pula_model_builder_quando_premissas_fornecidas(persistencia_mockada):
     """Quando o chamador passa premissas_dcf explicitamente (mesmo que
     incompletas/bloqueadas), o resultado real de model_builder/
-    valuation_reviewer continua contando pro status do fluxo - mesmo
-    comportamento de quando nenhuma premissa manual é passada (2026-11-29:
-    esse caminho nunca mais é tratado como skip, ver teste
-    test_analisar_ticker_tenta_model_builder_e_reviewer_sem_premissas_dcf_manuais)."""
+    valuation_reviewer SEMPRE conta pro status do fluxo - a flag "pulado"
+    (ver 2026-11-30, correção do gate de status) só se aplica ao caminho
+    AUTOMÁTICO (premissas_dcf=None nesta chamada) bloqueado por dado
+    ausente; premissas manuais, mesmo bloqueadas, nunca viram "pulado"
+    (ver teste test_analisar_ticker_pula_model_builder_e_reviewer_quando_
+    premissas_bloqueadas_por_dado_ausente, caminho automático)."""
     with patch.object(fluxos.executor, "executar_varios", return_value={
         "analise_ticker": _resultado("analise_ticker"),
         "comparador": _resultado("comparador"),
@@ -162,6 +183,47 @@ def test_analisar_ticker_nao_pula_model_builder_quando_premissas_fornecidas(pers
     # fundamentos vazios (analise_ticker mockado sem dados) -> fcf_base/
     # acoes ficam None -> DCF segue indisponível, mas por falta de dado
     # real, não por skip - PARCIAL continua correto aqui.
+    assert consolidado["status_execucao"] == "PARCIAL"
+
+
+def test_analisar_ticker_nao_pula_model_builder_quando_rejeicao_de_modelo_automatica(
+    persistencia_mockada, _premissas_automaticas_mockadas,
+):
+    """Caso 3 do fix de 2026-11-30: o motor automático RODOU com todo
+    insumo real presente, mas a checagem de viabilidade do próprio
+    modelo rejeitou (ex.: Ke automático ≤ g automático - ver
+    test_premissas_automaticas.py:
+    test_montar_premissas_dcf_rejeicao_modelo_quando_ke_automatico_nao_supera_g).
+    Isso é diferente de "dado ausente" e PRECISA continuar contando
+    contra a conclusão do fluxo - "quase nunca deveria acontecer com
+    dado real coerente" (ver PR), mas quando acontece é um achado real,
+    não um motivo pra reduzir silenciosamente o denominador de
+    especialistas acionados."""
+    _premissas_automaticas_mockadas.return_value = {
+        "metodo": "DCF_FCFF", "descricao": "mock",
+        "premissas": {
+            "motivo_bloqueio": "Custo de capital próprio automático (CAPM) não é maior que o crescimento perpétuo sustentável automático.",
+            "tipo_bloqueio": fluxos.premissas_automaticas.TIPO_BLOQUEIO_REJEICAO_MODELO,
+            "fonte_premissas": None, "data_base": "",
+        },
+    }
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"),
+        "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"),
+        "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"),
+        "resultados_corporativos": _resultado("resultados_corporativos"),
+    }):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    visao = consolidado["visao_especialistas"]
+    assert "pulado" not in visao["model_builder"]
+    assert visao["model_builder"]["disponivel"] is False
+    assert "pulado" not in visao["valuation_reviewer"]
+    # Os outros 5 especialistas estão disponíveis, mas model_builder/
+    # valuation_reviewer agora contam de verdade (não "pulados") e
+    # falharam de verdade -> PARCIAL, nunca CONCLUIDA.
     assert consolidado["status_execucao"] == "PARCIAL"
 
 
