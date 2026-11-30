@@ -1806,7 +1806,7 @@ def _render_pareceres(ticker: str, comite: dict):
             str(analista.get("nome") or analista.get("id") or "Especialista"),
             str(analista.get("especialidade") or "") or None,
         )
-        comite_ui.render_parecer_especialista(analista)
+        comite_ui.render_parecer_especialista(analista, ticker)
 
 
 def _render_research(ticker: str, perfil: dict | None, comite: dict, prefs: dict):
@@ -1973,7 +1973,7 @@ def _render_evidencias(comite: dict):
     itens_cross = cross.get("divergencias") or []
     ds.secao("Divergências", "informação de decisão, não aviso técnico")
     if entre_especialistas:
-        comite_ui.render_divergencia_comite(entre_especialistas)
+        comite_ui.render_divergencia_comite(entre_especialistas, consolidado.get("ticker"))
     if itens_cross:
         st.markdown(
             f"<div style='margin:0.3rem 0;'>{ds.badge_html('COMPARADOR × MEMÓRIA DE RESEARCH', ds.NIVEL_ALERTA)}"
