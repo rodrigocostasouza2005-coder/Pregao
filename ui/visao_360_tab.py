@@ -1240,9 +1240,16 @@ def _render_cenarios_dcf(model_builder: dict, prefs: dict):
 
     Zero cálculo: lê `model_builder["cenarios"]`, produzido pelo motor
     único (data/coordenador_central/dcf.py). O detalhamento completo
-    (premissas, valor da firma, sensibilidade WACC × crescimento) NÃO é
-    repetido aqui - fica só no parecer do Model Builder, no
-    aprofundamento, pra mesma informação não aparecer 2x na tela."""
+    (premissas, valor da firma, matriz 5×5 de sensibilidade WACC ×
+    crescimento) NÃO é repetido aqui - continua só no parecer do Model
+    Builder, no aprofundamento. Um resumo de 1 linha da sensibilidade
+    (ver `_render_sensibilidade_resumo`, chamado logo depois deste bloco
+    em `_render_valuation`) passou a aparecer na Visão 360 a partir da
+    Fase A de `docs/auditoria-valuation-autonomo-cenarios-20261130.md`,
+    mas a tabela completa continua só no Comitê - decisão de UX tomada
+    nesta missão (o documento deixava em aberto "decidir com o Rodrigo
+    se ela deveria também aparecer"), pra não duplicar a matriz inteira
+    na mesma tela."""
     disponiveis = _cenarios_dcf_disponiveis(model_builder)
     if not disponiveis:
         return False
@@ -1262,6 +1269,90 @@ def _render_cenarios_dcf(model_builder: dict, prefs: dict):
               f"WACC {ds.pct_html(cenario.get('wacc'))}</div></div>"
         )
     st.markdown("<div class='v360-cenarios'>" + "".join(blocos) + "</div>", unsafe_allow_html=True)
+    return True
+
+
+def _texto_sensibilidade_dcf(sensibilidade: dict | None, fmt: str) -> str | None:
+    """Frase de 1 linha com a sensibilidade do preço-alvo-base a um passo
+    de WACC e a um passo de crescimento do FCF, lida da matriz 5×5 JÁ
+    CALCULADA por `calcular_sensibilidade_dcf` (data/coordenador_central/
+    dcf.py:137-191) - nenhum DCF novo é executado aqui, só 2 células já
+    computadas da matriz são lidas e comparadas ao preço-alvo-base pra
+    virar 1 variação percentual cada (mesma aritmética trivial de
+    `upside_pct`, não um cálculo de valuation novo). A tabela 5×5
+    completa continua só no aprofundamento do parecer do Comitê
+    (`ui/coordenador_tab.py`) - aqui é resumo, não duplicação.
+
+    `sensibilidade is None` é o caso ESTRUTURAL do P/VP Gordon (não há
+    WACC nesse método - `modelagem.py:88`) e `disponivel=False` é o caso
+    em que o DCF de FCFF não rodou - os dois retornam None (nenhuma nota,
+    nenhuma tabela vazia), igual ao tratamento que `revisar_valuation`
+    (modelagem.py:137) já dá: ausência estrutural não é erro."""
+    if not isinstance(sensibilidade, dict) or not sensibilidade.get("disponivel"):
+        return None
+    linhas = sensibilidade.get("linhas") or []
+    passos_wacc = sensibilidade.get("passos_wacc") or []
+    passos_crescimento = sensibilidade.get("passos_crescimento") or []
+
+    def _preco_alvo(delta_wacc_alvo: float, delta_crescimento_alvo: float):
+        for linha_sens in linhas:
+            if linha_sens.get("delta_wacc") == delta_wacc_alvo:
+                for celula in linha_sens.get("celulas") or []:
+                    if celula.get("delta_crescimento") == delta_crescimento_alvo and celula.get("disponivel"):
+                        preco = celula.get("preco_alvo")
+                        return preco if isinstance(preco, (int, float)) else None
+        return None
+
+    def _menor_passo_positivo(passos):
+        positivos = sorted(p for p in passos if isinstance(p, (int, float)) and p > 0)
+        return positivos[0] if positivos else None
+
+    preco_base = _preco_alvo(0.0, 0.0)
+    if not isinstance(preco_base, (int, float)) or preco_base == 0:
+        return None
+
+    partes = []
+    passo_wacc = _menor_passo_positivo(passos_wacc)
+    if passo_wacc is not None:
+        preco_wacc = _preco_alvo(passo_wacc, 0.0)
+        if preco_wacc is not None:
+            var_wacc = (preco_wacc / preco_base - 1) * 100
+            partes.append(
+                f"±{passo_wacc * 100:.0f} p.p. de WACC muda o preço-alvo em {ds.variacao_html(var_wacc, fmt)}"
+            )
+
+    passo_cresc = _menor_passo_positivo(passos_crescimento)
+    if passo_cresc is not None:
+        preco_cresc = _preco_alvo(0.0, passo_cresc)
+        if preco_cresc is not None:
+            var_cresc = (preco_cresc / preco_base - 1) * 100
+            partes.append(
+                f"±{passo_cresc * 100:.0f} p.p. de crescimento do FCF muda o preço-alvo em "
+                f"{ds.variacao_html(var_cresc, fmt)}"
+            )
+
+    if not partes:
+        return None
+    return "Sensibilidade do preço-alvo (cenário-base do DCF): " + "; ".join(partes) + "."
+
+
+def _render_sensibilidade_resumo(model_builder: dict, prefs: dict) -> bool:
+    """Resumo de 1 linha da matriz de sensibilidade do DCF (WACC ×
+    crescimento), decisão de UX da Fase A de
+    `docs/auditoria-valuation-autonomo-cenarios-20261130.md` (seção 4):
+    o documento identificou que a matriz 5×5 só aparecia no aprofundamento
+    do parecer do Comitê, nunca na Visão 360, e deixou em aberto "decidir
+    com o Rodrigo se ela deveria também aparecer (resumida)... sem
+    duplicar a tabela completa". Decisão tomada nesta missão (sessão
+    autônoma, risco classificado como baixo pelo próprio documento): expor
+    só a frase de 1 linha, nunca a tabela 5×5 inteira (essa continua só no
+    Comitê). Retorna False sem renderizar nada quando a sensibilidade é
+    estruturalmente ausente (P/VP Gordon) ou indisponível."""
+    fmt = prefs["formato_numerico"]
+    texto = _texto_sensibilidade_dcf((model_builder or {}).get("sensibilidade"), fmt)
+    if texto is None:
+        return False
+    st.markdown(f"<div class='v360-nota'>{texto}</div>", unsafe_allow_html=True)
     return True
 
 
@@ -1406,6 +1497,7 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
     if _tem_cenarios_dcf(model_builder):
         ds.secao("Cenários", "bear / base / bull do DCF do Comitê")
         _render_cenarios_dcf(model_builder, prefs)
+        _render_sensibilidade_resumo(model_builder, prefs)
 
     # Qual método se aplica a ESTA empresa vem ANTES de oferecer o DCF:
     # pra banco/seguradora o modelo setorial substitui o DCF genérico

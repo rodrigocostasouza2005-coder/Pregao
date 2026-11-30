@@ -1216,3 +1216,163 @@ def test_limite_de_conviccao_do_fallback_chega_na_tela():
     textos = _textos(at)
     assert "Limite de convicção" in textos
     assert "Nenhum modelo de valor próprio (DCF) rodou" in textos
+
+
+# ============================================================
+# 5. Fase A de docs/auditoria-valuation-autonomo-cenarios-20261130.md:
+#    resumo de 1 linha da sensibilidade do DCF (WACC × crescimento) na
+#    Visão 360, sem repetir a matriz 5×5 completa (essa continua só no
+#    aprofundamento do parecer do Comitê, ui/coordenador_tab.py).
+# ============================================================
+
+def _premissas_dcf_sensibilidade_teste() -> dict:
+    """Mesmas premissas de tests/test_coordenador_tab_sensibilidade_dcf.py
+    (_PREMISSAS_DCF) - reaproveitadas aqui de propósito pra não inventar
+    um 2o conjunto de números mágicos: qualquer um gerando uma matriz
+    5x5 real serve, o que importa é exercitar calcular_sensibilidade_dcf
+    de verdade (rede real zero, é só aritmética)."""
+    return {
+        "fcf_base": 1_000_000.0,
+        "wacc": 0.12,
+        "g_terminal": 0.03,
+        "divida_liquida": 500_000.0,
+        "acoes": 100_000.0,
+        "crescimento_fcf_otimista": 0.08,
+        "crescimento_fcf_base": 0.05,
+        "crescimento_fcf_pessimista": 0.02,
+        "fonte_premissas": "Relatório anual 2025, página 42",
+        "data_base": "2025-12-31",
+        "moeda": "R$",
+    }
+
+
+def _model_builder_dcf_com_sensibilidade_real() -> dict:
+    """Parecer "model_builder" no MESMO shape que
+    data/coordenador_central/pareceres.py:_montar_pareceres produz de
+    verdade (id/cenarios/sensibilidade/moeda/data_base) - mas com
+    `cenarios`/`sensibilidade` calculados pelos motores REAIS
+    (calcular_dcf/calcular_sensibilidade_dcf, data/coordenador_central/
+    dcf.py), nunca um mock de matriz - é exatamente o teste de regressão
+    real que a missão pede (não só mock)."""
+    from data.coordenador_central.dcf import calcular_dcf, calcular_sensibilidade_dcf
+
+    premissas = _premissas_dcf_sensibilidade_teste()
+    preco_atual = 18.50
+    dcf = calcular_dcf(premissas, preco_atual=preco_atual)
+    assert dcf["disponivel"], "premissas de teste precisam produzir um DCF válido"
+    sensibilidade = calcular_sensibilidade_dcf(premissas, preco_atual=preco_atual)
+    assert sensibilidade["disponivel"], "premissas de teste precisam produzir uma matriz válida"
+    return {
+        "id": "model_builder", "nome": "Model Builder",
+        "especialidade": "Projeção financeira e valuation em três cenários",
+        "recomendacao": "MODELADO", "vies": "MODELO DISPONÍVEL",
+        "tese": dcf.get("metodo"),
+        "preco_alvo": dcf["cenarios"]["base"]["preco_alvo"],
+        "preco_alvo_rotulo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+        "metodo_valuation": "DCF_FCFF",
+        "cenarios": dcf["cenarios"], "premissas": dcf.get("premissas") or {},
+        "sensibilidade": sensibilidade,
+        "moeda": dcf.get("moeda"), "data_base": dcf.get("data_base"),
+        "campos_faltantes": [], "fontes": [premissas["fonte_premissas"]],
+    }
+
+
+def test_cenarios_mostra_resumo_de_1_linha_da_sensibilidade_do_dcf():
+    """Decisão de UX da Fase A (ver docstring de
+    `_render_sensibilidade_resumo` em ui/visao_360_tab.py): a Visão 360
+    passa a mostrar 1 linha com a sensibilidade do preço-alvo a WACC e a
+    crescimento do FCF, lida da matriz 5×5 já calculada - nunca a tabela
+    inteira (essa continua só no Comitê). Os percentuais abaixo vêm do
+    MESMO cálculo real (calcular_dcf/calcular_sensibilidade_dcf,
+    data/coordenador_central/dcf.py), nunca de um número inventado pelo
+    teste: base=119,25, WACC+1pp=106,68 (var -10,54%), cresc+1pp=124,42
+    (var +4,33%) - conferido fora da tela antes de escrever o assert."""
+    consolidado = _consolidado(analistas=[_model_builder_dcf_com_sensibilidade_real()])
+    at = _roda(_script(analise=consolidado))
+    textos = _textos(at)
+    assert "bear / base / bull" in textos  # seção Cenários apareceu, como antes
+    assert "Sensibilidade do preço-alvo (cenário-base do DCF)" in textos
+    assert "±1 p.p. de WACC muda o preço-alvo em" in textos
+    assert "-10,54%" in textos
+    assert "±1 p.p. de crescimento do FCF muda o preço-alvo em" in textos
+    assert "+4,33%" in textos
+    # a tabela 5×5 completa (cabeçalhos de delta por coluna, como no
+    # parecer do Comitê) não é duplicada aqui - só a frase-resumo.
+    assert "Sensibilidade do cenário-base" not in textos  # texto específico da tabela do Comitê
+
+
+def test_cenarios_pvp_gordon_omite_sensibilidade_sem_erro_nem_tabela_vazia():
+    """Caso estrutural (modelagem.py:88): P/VP Gordon não tem WACC, então
+    `sensibilidade` é `None` - a Visão 360 precisa continuar mostrando os
+    3 cenários bear/base/bull do Gordon normalmente e simplesmente NÃO
+    mostrar a frase de sensibilidade, nunca um erro ou uma nota confusa
+    tipo 'sensibilidade indisponível' (essa distinção já existe em
+    revisar_valuation - ausência estrutural não é achado de auditoria)."""
+    model_builder_gordon = {
+        "id": "model_builder", "nome": "Model Builder",
+        "especialidade": "Projeção financeira e valuation em três cenários",
+        "recomendacao": "MODELADO", "vies": "MODELO DISPONÍVEL",
+        "tese": "P/VP justificado por rentabilidade (Gordon).",
+        "preco_alvo": 31.88, "preco_alvo_rotulo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+        "metodo_valuation": "PVP_GORDON",
+        "cenarios": {
+            "pessimista": {"rotulo": "PESSIMISTA", "preco_alvo": 30.29, "upside_pct": -20.1,
+                           "pvp_justo": 4.33, "roe": 0.6975, "ke": 0.1691, "g": 0.0120, "vpa": 6.94},
+            "base": {"rotulo": "BASE", "preco_alvo": 31.88, "upside_pct": -15.9,
+                     "pvp_justo": 4.55, "roe": 0.6975, "ke": 0.1691, "g": 0.0220, "vpa": 6.94},
+            "otimista": {"rotulo": "OTIMISTA", "preco_alvo": 33.70, "upside_pct": -11.1,
+                         "pvp_justo": 4.78, "roe": 0.6975, "ke": 0.1691, "g": 0.0320, "vpa": 6.94},
+        },
+        "premissas": {"roe": 0.6975, "ke": 0.1691, "g": 0.0220, "vpa": 6.94},
+        # Ausência estrutural - ver modelagem.py:88 (não há WACC no P/VP
+        # Gordon, então não há matriz de sensibilidade pra esse método).
+        "sensibilidade": None,
+        "moeda": "R$", "data_base": "2026-11-28",
+        "campos_faltantes": [], "fontes": [],
+    }
+    consolidado = _consolidado(analistas=[model_builder_gordon])
+    at = _roda(_script(analise=consolidado))
+    textos = _textos(at)
+    assert "bear / base / bull" in textos  # os 3 cenários do Gordon continuam aparecendo
+    assert "BEAR · PESSIMISTA" in textos and "BULL · OTIMISTA" in textos
+    # nenhuma nota de sensibilidade NO RESUMO (seção Cenários), nenhum
+    # erro, nenhuma tabela vazia - a ausência estrutural (P/VP Gordon não
+    # tem WACC) é silenciosa aqui. A string "Sensibilidade" sem mais pode
+    # aparecer em OUTRA seção da tela (APROFUNDAMENTO > Pareceres reaproveita
+    # ui/coordenador_tab.py, que já tem sua própria nota "não se aplica a
+    # este método" pro mesmo motivo - código fora do escopo desta missão,
+    # não tocado aqui) - por isso o assert é na frase exata que esta
+    # missão introduziu, não na palavra isolada.
+    assert "Sensibilidade do preço-alvo (cenário-base do DCF)" not in textos
+
+
+def test_texto_sensibilidade_dcf_none_estrutural_retorna_none():
+    """Unidade pura (sem AppTest): P/VP Gordon passa `sensibilidade=None`
+    pra `_render_sensibilidade_resumo` - a função auxiliar precisa
+    devolver None (ausência estrutural), nunca um texto."""
+    assert v360._texto_sensibilidade_dcf(None, "BR") is None
+
+
+def test_texto_sensibilidade_dcf_indisponivel_retorna_none():
+    """Quando o DCF não rodou, `calcular_sensibilidade_dcf` devolve
+    `{"disponivel": False, "motivo": ..., "linhas": []}` - mesmo
+    tratamento: None, nunca uma tabela vazia ou um texto de erro."""
+    sensibilidade_indisponivel = {
+        "disponivel": False, "motivo": "WACC ou crescimento-base ausente.", "linhas": [],
+    }
+    assert v360._texto_sensibilidade_dcf(sensibilidade_indisponivel, "BR") is None
+
+
+def test_texto_sensibilidade_dcf_le_a_matriz_real_sem_recalcular_dcf():
+    """Unidade pura: a frase-resumo é extraída da matriz JÁ calculada por
+    `calcular_sensibilidade_dcf` (sem chamar calcular_dcf de novo aqui
+    dentro) - mesmos números conferidos no teste de AppTest acima."""
+    from data.coordenador_central.dcf import calcular_sensibilidade_dcf
+
+    premissas = _premissas_dcf_sensibilidade_teste()
+    sensibilidade = calcular_sensibilidade_dcf(premissas, preco_atual=18.50)
+    texto = v360._texto_sensibilidade_dcf(sensibilidade, "BR")
+    assert texto is not None
+    assert texto.startswith("Sensibilidade do preço-alvo (cenário-base do DCF): ")
+    assert "-10,54%" in texto
+    assert "+4,33%" in texto
