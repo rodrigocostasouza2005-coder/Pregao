@@ -78,6 +78,8 @@ from math import isfinite
 import config
 from data import macro
 from data.coordenador_central.valuation_setorial import (
+    CLASSIFICACAO_G_TETO_MACRO_COMMODITY,
+    CLASSIFICACAO_G_TETO_MACRO_GROWTH,
     METODO_DCF_FCFF,
     METODO_PVP_GORDON,
     metodo_adequado,
@@ -137,13 +139,21 @@ def _moeda_compativel(moeda_cotacao, moeda_fonte):
     return bool(a and b and a == b)
 
 
-def _bloqueado(motivo: str, moeda=None, data_base=None, tipo: str = TIPO_BLOQUEIO_DADO_AUSENTE) -> dict:
+def _bloqueado(motivo: str, moeda=None, data_base=None, tipo: str = TIPO_BLOQUEIO_DADO_AUSENTE,
+                classificacao_g=None) -> dict:
     return {
         "motivo_bloqueio": motivo,
         "tipo_bloqueio": tipo,
         "fonte_premissas": None,
         "data_base": str(data_base or ""),
         "moeda": moeda,
+        # classificacao_g (missão "metodologia dedicada pra commodity/
+        # growth", 2026-11-30): None quando o bloqueio aconteceu ANTES da
+        # classificação setorial rodar (ex.: dado ausente) - nunca um
+        # valor inventado; explícito (chave sempre presente) quando a
+        # classificação já era conhecida e mesmo assim bloqueou (ex.:
+        # setor sem elegibilidade ao teto macro, ver montar_premissas_dcf).
+        "classificacao_g": classificacao_g,
     }
 
 
@@ -234,6 +244,23 @@ def _g_sustentavel(roe_pct, payout, ipca_decimal) -> dict:
     return {"g_base": min(g_roe, teto), "teto": teto, "g_roe": g_roe, "motivo": None}
 
 
+def _g_teto_macro(ipca_decimal) -> dict:
+    """g_base = teto macro DIRETO (Focus IPCA + crescimento real
+    conservador), sem nenhuma dependência de ROE/payout - usado só
+    quando `_g_sustentavel` saiu negativo E a classificação setorial
+    (data/coordenador_central/valuation_setorial.py:metodo_adequado)
+    já decidiu que ROE × (1 − payout) não é um sinal confiável pra esta
+    empresa (commodity cíclica ou growth/reinvestimento com payout real
+    baixo - ver docstring de valuation_setorial.py). Retorna
+    {'g_base', 'teto', 'motivo' (None quando deu certo)} - mesmo
+    formato de `_g_sustentavel` pra quem chama tratar os dois iguais."""
+    if ipca_decimal is None:
+        return {"g_base": None, "teto": None,
+                "motivo": "Expectativa Focus de IPCA indisponível para estimar o teto macro de crescimento perpétuo."}
+    teto = (1 + ipca_decimal) * (1 + config.CRESCIMENTO_REAL_TETO_PADRAO) - 1
+    return {"g_base": teto, "teto": teto, "motivo": None}
+
+
 def _fonte_capm_e_g(rf_info, ipca_info, extra: str) -> str:
     return (
         f"Automático — Ke via CAPM (Rf: curva prefixada ANBIMA, vértice "
@@ -294,24 +321,62 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
         )
 
     ke = _ke_capm(beta, rf_info["valor"])
+    # Classificação setorial do CRESCIMENTO (missão "metodologia dedicada
+    # pra commodity/growth", 2026-11-30) - reconstrói os MESMOS setores
+    # que o despachante (montar_premissas_automaticas) já usou pra
+    # decidir DCF x P/VP Gordon (fundamentos["setor"] + o rótulo curado
+    # por ticker), agora só pra decidir qual crescimento usar DENTRO do
+    # DCF de FCFF quando ROE × (1 − payout) sair negativo - ver docstring
+    # de valuation_setorial.py pro racional completo. Nunca muda o motor
+    # (continua sendo o mesmo calcular_dcf de sempre).
+    classificacao = metodo_adequado(fundamentos.get("setor"), config.IBOVESPA_SETORES.get(ticker), payout=payout)
+    classificacao_g = classificacao.get("classificacao_g")
     # g_roe negativo e ke<=g_base abaixo são REJEICAO_MODELO (não
     # DADO_AUSENTE): beta/ROE/payout JÁ estão presentes e foram usados -
     # o que falha é a checagem de viabilidade do modelo sobre o valor
     # DERIVADO deles, não a ausência de um insumo real (ver docstring de
     # TIPO_BLOQUEIO_REJEICAO_MODELO acima).
     g_info = _g_sustentavel(roe_pct, payout, ipca_info["valor"])
+    g_roe_rejeitado_para_teto = False
+    if g_info["motivo"] and classificacao_g in (
+        CLASSIFICACAO_G_TETO_MACRO_COMMODITY, CLASSIFICACAO_G_TETO_MACRO_GROWTH,
+    ):
+        # Setor commodity cíclica ou growth-prone com payout real baixo:
+        # ROE × (1 − payout) não é um sinal confiável (ver docstring de
+        # valuation_setorial.py) - usa o teto macro DIRETO em vez de
+        # bloquear. g_roe negativo original fica guardado em
+        # _diagnostico (nunca escondido), e `fonte_premissas` nomeia a
+        # troca explicitamente.
+        teto_info = _g_teto_macro(ipca_info["valor"])
+        if teto_info["motivo"]:
+            return _bloqueado(teto_info["motivo"], moeda, consultado_em, classificacao_g=classificacao_g)
+        g_info = {"g_base": teto_info["g_base"], "teto": teto_info["teto"], "g_roe": g_info["g_roe"], "motivo": None}
+        g_roe_rejeitado_para_teto = True
     if g_info["motivo"]:
-        return _bloqueado(g_info["motivo"], moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO)
+        return _bloqueado(g_info["motivo"], moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO,
+                           classificacao_g=classificacao_g)
     g_base = g_info["g_base"]
     if ke is None or ke <= g_base:
         return _bloqueado(
             "Custo de capital próprio automático (CAPM) não é maior que o crescimento perpétuo "
             "sustentável automático; DCF não é calculado com essa combinação (ver dcf.py).",
-            moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO,
+            moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO, classificacao_g=classificacao_g,
         )
 
     acoes = valor_mercado / preco if preco and preco > 0 else None
     banda = config.BANDA_CENARIOS_G_PP
+    fonte_extra = (
+        "WACC = Ke puro (dívida líquida não subtraída; fluxo tratado como proxy de FCFE) porque "
+        "despesa financeira isolada (conta CVM 3.06, Resultado Financeiro) não está disponível na "
+        "integração atual de DRE (data/earnings/cvm_dre.py) para calcular um custo de dívida real "
+        "sem inventar spread de crédito — ver docstring de premissas_automaticas.py."
+    )
+    if g_roe_rejeitado_para_teto:
+        fonte_extra += (
+            f" Crescimento perpétuo: ROE × (1 − payout) saiu negativo ({g_info['g_roe']:.2%}) — "
+            + str(classificacao.get("justificativa_g") or "") +
+            " g_base usado = teto macro direto (ver valuation_setorial.py)."
+        )
     return {
         "fcf_base": fcf_base,
         "wacc": ke,
@@ -324,20 +389,21 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
         "moeda": moeda,
         "origem_divida_liquida": "Automático — zero por decisão metodológica (ver fonte_premissas)",
         "fonte_divida_liquida": None,
-        "fonte_premissas": _fonte_capm_e_g(
-            rf_info, ipca_info,
-            "WACC = Ke puro (dívida líquida não subtraída; fluxo tratado como proxy de FCFE) porque "
-            "despesa financeira isolada (conta CVM 3.06, Resultado Financeiro) não está disponível na "
-            "integração atual de DRE (data/earnings/cvm_dre.py) para calcular um custo de dívida real "
-            "sem inventar spread de crédito — ver docstring de premissas_automaticas.py.",
-        ),
+        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, fonte_extra),
         "data_base": str(consultado_em or ""),
         "motivo_bloqueio": None,
         "tipo_bloqueio": None,
         "metodo_wacc": "KE_PURO_FCFE_APROXIMADO",
+        "classificacao_g": classificacao_g,
+        "g_roe_rejeitado_para_teto_macro": g_roe_rejeitado_para_teto,
         "_diagnostico": {
             "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
             "roe": roe_pct / 100, "payout": payout, "g_roe": g_info["g_roe"], "g_teto": g_info["teto"],
+            "classificacao_g": classificacao_g, "g_roe_rejeitado_para_teto_macro": g_roe_rejeitado_para_teto,
+            # receita_yoy_pct: só diagnóstico (ver data/radar.py:
+            # linha_valuation) - NÃO entra na classificação commodity/
+            # growth, ver docstring de valuation_setorial.py.
+            "receita_yoy_pct": _num(fundamentos.get("receita_yoy_pct")),
             "ipca_ano_referencia": ipca_info["ano_referencia"],
             "rf_vertice_dias_uteis": rf_info["vertice_dias_uteis"],
         },

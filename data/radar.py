@@ -307,6 +307,15 @@ def linha_valuation(ticker: str) -> dict:
         # ebitda/fluxo_caixa_livre acima, zero chamada nova ao yfinance.
         "beta": ind.get("beta"),
         "payout_ratio": ind.get("payout_ratio"),
+        # receita_yoy_pct (2026-11-30, metodologia dedicada pra commodity/
+        # growth - ver data/coordenador_central/valuation_setorial.py):
+        # mesmo dedup de beta/payout_ratio acima, já buscado por
+        # obter_indicadores, zero chamada nova. Exposto aqui só como
+        # DIAGNÓSTICO (_diagnostico de premissas_automaticas.py) - não é
+        # usado pra decidir classificação commodity/growth (ver docstring
+        # de valuation_setorial.py pro motivo: testado contra dado real
+        # de MGLU3 e não se sustentou como critério de classificação).
+        "receita_yoy_pct": ind.get("receita_yoy_pct"),
         "margem_liquida": ind.get("margem_liquida"),
         "divida_liquida_ebitda": ind.get("divida_liquida_ebitda"),
         "valor_mercado": ind.get("valor_mercado"),
