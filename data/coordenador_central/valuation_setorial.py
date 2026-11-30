@@ -44,10 +44,76 @@ desconto nem crescimento perpétuo - nem aqui, nem no DCF.
 Também não é um segundo motor do DCF: para empresa não-financeira este
 módulo só RECOMENDA o método (ver `metodo_adequado`) e deixa o cálculo
 com o motor único de sempre.
+
+CLASSIFICAÇÃO DO CRESCIMENTO PERPÉTUO (g) PRA COMMODITY E GROWTH
+-----------------------------------------------------------------
+Missão "metodologia dedicada pra commodity/growth" (2026-11-30), achado
+real da auditoria (docs/auditoria-valuation-autonomo-cenarios-
+20261130.md): o crescimento sustentável automático
+(data/coordenador_central/premissas_automaticas.py:_g_sustentavel,
+g = ROE × (1 − payout), travado pelo teto macro) bloqueia o DCF com
+`g negativo` sempre que o payout do ano-base consome mais do que o ROE
+sustenta - achado real em 2 classes de empresa, não hipotético:
+
+- VALE3 (commodity, mineração/siderurgia): payout real de 508,2%
+  (2026-11-30) - efeito real de distribuição de caixa acumulado num ano
+  de ciclo favorável, não um erro de dado. O payout histórico de uma
+  cíclica não é um sinal de crescimento perpétuo (o ROE/payout de
+  commodity oscila com o preço da matéria-prima, não com a maturidade
+  do negócio); o ideal seria normalizar o crescimento pelo CICLO de
+  preço da commodity, mas o PREGÃO não tem (e esta missão não cria) uma
+  fonte de preço de ciclo normalizado - ver docs/auditoria-valuation-
+  autonomo-cenarios-20261130.md, seção 5, aviso sobre fonte paga nova.
+- MGLU3 (varejo, growth-like): payout real de 23% (2026-11-30) é BAIXO
+  (reinvestimento, não maturidade), mas o ROE do período também está
+  marginal/negativo (empresa em reestruturação) - o modelo correto
+  seria unit economics/trajetória até geração de caixa (CAC/LTV), dado
+  que o projeto não coleta hoje (fora de escopo, ver docstring de
+  premissas_automaticas.py).
+
+DECISÃO (documentada, não uma estimativa inventada): nos dois casos, a
+alternativa mais simples e honesta - sem fonte nova nem estimativa de
+ciclo/unit economics fabricada - é usar o MESMO teto macro que já trava
+o crescimento sustentável de qualquer empresa (Focus IPCA + crescimento
+real conservador, config.CRESCIMENTO_REAL_TETO_PADRAO) DIRETO como
+g_base, só quando o ROE × (1 − payout) sair negativo (nunca quando ele
+já é válido - "não refazer o que já funciona": o `min(g_roe, teto)`
+existente já trava o g em caso de ROE alto/acelerado, então uma
+commodity/growth com payout normal e ROE positivo continua usando o
+ROE real, sem mudança de comportamento).
+
+Classificação (ver `metodo_adequado`, que devolve `classificacao_g`):
+  CLASSIFICACAO_G_ROE_SUSTENTAVEL (padrão, qualquer setor): ROE × (1 −
+    payout), travado pelo teto - comportamento da PR #373, inalterado.
+  CLASSIFICACAO_G_TETO_MACRO_COMMODITY: setor de commodity cíclica
+    (mineração/siderurgia, petróleo e gás, agro e alimentos, papel e
+    celulose - ver `_TERMOS_COMMODITY`) - SEMPRE elegível ao teto macro
+    quando o ROE × (1 − payout) sair negativo, independente de payout.
+  CLASSIFICACAO_G_TETO_MACRO_GROWTH: setor growth-prone (varejo,
+    tecnologia, saúde - ver `_TERMOS_GROWTH_SETOR`) E payout real desta
+    consulta abaixo de `config.PAYOUT_MAXIMO_GROWTH` (30%, "baixo ou
+    negativo" nos dados reais já coletados) - elegível ao teto macro
+    quando o ROE × (1 − payout) sair negativo. Critério objetivo
+    testado contra dado real (2026-11-30): o exemplo original ("setor
+    growth combinado com crescimento de receita ALTO e payout baixo")
+    foi checado contra MGLU3 real e NÃO se sustentou - receita_yoy_pct
+    de MGLU3 nesta consulta é -0,9% (achatada, não "alta"), enquanto o
+    payout (22,95%) é claramente baixo. Exigir receita alta deixaria de
+    cobrir exatamente o caso real que esta missão precisa resolver;
+    por isso o critério usado é setor growth-prone + payout real baixo/
+    negativo (sinal direto de reinvestimento, sempre presente quando o
+    DCF chega a esta decisão - payout é campo obrigatório do DCF). O
+    requisito de payout BAIXO (não só "setor growth") evita aplicar o
+    teto macro a uma empresa madura do mesmo setor com payout normal e
+    ROE só pontualmente negativo - nesse caso o bloqueio real continua
+    de pé (sinal de que o ROE negativo é um achado a reportar, não uma
+    característica estrutural do negócio).
 """
 from __future__ import annotations
 
 from math import isfinite
+
+import config
 
 # Setores (rótulo de config.IBOVESPA_SETORES / yfinance) em que o DCF de
 # FCFF líquido de dívida é estruturalmente inadequado - ver docstring.
@@ -60,8 +126,47 @@ _TERMOS_FINANCEIRO = (
     "asset management", "resseguro",
 )
 
+# Setores (rótulo de config.IBOVESPA_SETORES / yfinance) de commodity
+# cíclica - preço/margem/ROE oscilam com o ciclo da matéria-prima, não
+# com a maturidade do negócio (ver docstring do módulo). Casado por
+# substring normalizada, mesmo padrão de `_TERMOS_FINANCEIRO`. Prioriza
+# os rótulos curados de config.IBOVESPA_SETORES (é o que o despacho
+# automático real - data/coordenador_central/fluxos.py - sempre passa);
+# os termos em inglês (yfinance sector/industry) cobrem só os casos
+# INEQUÍVOCOS (confirmado com dado real 2026-11-30: VALE3 -> "Other
+# Industrial Metals & Mining", GGBR4 -> "Steel", PETR4 -> "Oil & Gas
+# Integrated", SUZB3 -> "Paper & Paper Products") - de propósito SEM
+# categorias amplas/ambíguas (ex.: "Packaged Foods", que cobre marca
+# de consumo não-cíclica também), pra não classificar commodity por
+# acidente fora do universo curado.
+_TERMOS_COMMODITY = (
+    "mineracao e siderurgia", "mineracao", "siderurgia",
+    "metals & mining", "metals and mining", "steel", "iron ore",
+    "petroleo e gas", "petroleo", "oil & gas", "oil and gas",
+    "agro e alimentos",
+    "papel e celulose", "paper & paper products", "paper and paper products",
+)
+
+# Setores em que payout baixo/negativo é um sinal real de reinvestimento
+# (growth), não de dificuldade financeira - ver docstring do módulo.
+# Só os 3 rótulos curados pedidos pela missão (varejo/tecnologia/saúde) -
+# deliberadamente NÃO expandido pra rótulos yfinance aqui: o despacho
+# automático real só passa o rótulo curado de config.IBOVESPA_SETORES
+# (ver premissas_automaticas.py:montar_premissas_dcf), e qualquer
+# rótulo yfinance "growth-ish" (ex.: "Consumer Cyclical") é amplo
+# demais pra decidir isso sem revisão - risco de falso positivo maior
+# que o benefício.
+_TERMOS_GROWTH_SETOR = ("varejo", "tecnologia", "saude")
+
 METODO_DCF_FCFF = "DCF_FCFF"
 METODO_PVP_GORDON = "PVP_GORDON"
+
+# `classificacao_g` (devolvido por `metodo_adequado`) - qual crescimento
+# perpétuo usar dentro do DCF de FCFF quando ROE × (1 − payout) sair
+# negativo. Ver docstring do módulo pro racional completo.
+CLASSIFICACAO_G_ROE_SUSTENTAVEL = "ROE_SUSTENTAVEL"
+CLASSIFICACAO_G_TETO_MACRO_COMMODITY = "TETO_MACRO_COMMODITY"
+CLASSIFICACAO_G_TETO_MACRO_GROWTH = "TETO_MACRO_GROWTH"
 
 _DESCRICAO_METODO = {
     METODO_DCF_FCFF: (
@@ -99,13 +204,43 @@ def e_instituicao_financeira(*setores) -> bool:
     return False
 
 
-def metodo_adequado(*setores) -> dict:
+def e_commodity(*setores) -> bool:
+    """True quando QUALQUER rótulo de setor informado indica commodity
+    cíclica (mineração/siderurgia, petróleo e gás, agro e alimentos,
+    papel e celulose) - ver `_TERMOS_COMMODITY` e docstring do módulo."""
+    for setor in setores:
+        texto = _sem_acento(setor)
+        if texto and any(termo in texto for termo in _TERMOS_COMMODITY):
+            return True
+    return False
+
+
+def _setor_growth_elegivel(*setores) -> bool:
+    """True quando QUALQUER rótulo de setor informado é growth-prone
+    (varejo, tecnologia, saúde) - ver `_TERMOS_GROWTH_SETOR` e docstring
+    do módulo. Sozinho NÃO basta pra classificar growth (ver
+    `metodo_adequado`, que também exige payout real baixo/negativo)."""
+    for setor in setores:
+        texto = _sem_acento(setor)
+        if texto and any(termo in texto for termo in _TERMOS_GROWTH_SETOR):
+            return True
+    return False
+
+
+def metodo_adequado(*setores, payout=None) -> dict:
     """Qual método de valuation próprio se aplica a esta empresa, e por quê.
 
     Função de CLASSIFICAÇÃO, não de cálculo: devolve sempre um método (o
     DCF de FCFF é o padrão do projeto) e a justificativa da escolha -
     pedido explícito do item 7 ("selecionar método aplicável e explicar a
-    escolha", "não obrigar DCF pra toda empresa")."""
+    escolha", "não obrigar DCF pra toda empresa").
+
+    `payout` (opcional, fração decimal real já coletada - NUNCA uma
+    estimativa) só afeta `classificacao_g` (qual crescimento perpétuo
+    usar dentro do DCF de FCFF quando ROE × (1 − payout) sair negativo -
+    ver docstring do módulo); nunca muda `metodo`/`dcf_fcff_aplicavel`
+    (banco/seguradora continua decidido só pelo setor, como antes desta
+    missão)."""
     if e_instituicao_financeira(*setores):
         return {
             "metodo": METODO_PVP_GORDON,
@@ -120,8 +255,14 @@ def metodo_adequado(*setores) -> dict:
             "premissas_necessarias": ["ROE", "crescimento perpétuo (g)", "custo de capital próprio (Ke)",
                                       "valor patrimonial por ação (VPA)"],
             "dcf_fcff_aplicavel": False,
+            # g_sustentavel do P/VP Gordon é um motor próprio
+            # (valuation_setorial.calcular_pvp_justo_gordon), fora do
+            # escopo da classificação commodity/growth - nunca None por
+            # omissão, explícito que esta classificação não se aplica.
+            "classificacao_g": None,
+            "justificativa_g": None,
         }
-    return {
+    resultado = {
         "metodo": METODO_DCF_FCFF,
         "descricao": _DESCRICAO_METODO[METODO_DCF_FCFF],
         "justificativa": (
@@ -132,6 +273,32 @@ def metodo_adequado(*setores) -> dict:
                                   "dívida líquida", "número de ações"],
         "dcf_fcff_aplicavel": True,
     }
+    payout_num = payout if isinstance(payout, (int, float)) and not isinstance(payout, bool) else None
+    if e_commodity(*setores):
+        resultado["classificacao_g"] = CLASSIFICACAO_G_TETO_MACRO_COMMODITY
+        resultado["justificativa_g"] = (
+            "Setor de commodity cíclica (mineração/siderurgia, petróleo e gás, papel e celulose ou "
+            "agro e alimentos): payout histórico reflete política de distribuição de caixa de uma "
+            "empresa cíclica (ex.: VALE3 com payout de 508% num ano de distribuição acima do lucro), "
+            "não uma taxa de crescimento perpétuo. O PREGÃO não tem série de preço de ciclo da "
+            "commodity pra normalizar o crescimento (decisão documentada, sem fonte paga nova) - "
+            "quando ROE × (1 − payout) sai negativo, o teto macro (Focus IPCA + crescimento real "
+            "conservador) é usado direto no lugar, em vez de bloquear o DCF."
+        )
+    elif _setor_growth_elegivel(*setores) and payout_num is not None and payout_num < config.PAYOUT_MAXIMO_GROWTH:
+        resultado["classificacao_g"] = CLASSIFICACAO_G_TETO_MACRO_GROWTH
+        resultado["justificativa_g"] = (
+            f"Setor growth-prone (varejo, tecnologia ou saúde) com payout real desta consulta "
+            f"({payout_num:.1%}) abaixo de {config.PAYOUT_MAXIMO_GROWTH:.0%} - evidência real de "
+            "reinvestimento, não de dificuldade financeira. O PREGÃO não modela unit economics/"
+            "trajetória de hypergrowth (CAC/LTV, dado que o projeto não coleta hoje) - quando "
+            "ROE × (1 − payout) sai negativo (ROE do período não sustenta crescimento), o teto "
+            "macro é usado direto no lugar do ROE da fase atual, em vez de bloquear o DCF."
+        )
+    else:
+        resultado["classificacao_g"] = CLASSIFICACAO_G_ROE_SUSTENTAVEL
+        resultado["justificativa_g"] = None
+    return resultado
 
 
 def calcular_pvp_justo_gordon(premissas: dict | None, preco_atual=None) -> dict:

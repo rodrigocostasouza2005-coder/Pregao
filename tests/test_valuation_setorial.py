@@ -186,6 +186,78 @@ def test_classificacao_funciona_com_setor_e_industria_do_yfinance():
                               "Oil & Gas Integrated")["metodo"] == vs.METODO_DCF_FCFF
 
 
+
+# ============================================================
+# Classificação commodity/growth do crescimento perpétuo (missão
+# "metodologia dedicada pra commodity/growth", 2026-11-30) - ver
+# docstring do módulo pro racional completo. metodo_adequado continua
+# sempre devolvendo METODO_DCF_FCFF pra estes setores (o motor de
+# cálculo não muda, só `classificacao_g` - ver
+# data/coordenador_central/premissas_automaticas.py).
+# ============================================================
+
+def test_e_commodity_reconhece_setores_curados_e_rotulos_yfinance():
+    for setores in (
+        ("Mineração e Siderurgia",), ("Petróleo e Gás",), ("Agro e Alimentos",), ("Papel e Celulose",),
+        ("Other Industrial Metals & Mining",), ("Steel",), ("Oil & Gas Integrated",),
+        ("Paper & Paper Products",),
+    ):
+        assert vs.e_commodity(*setores), setores
+
+
+def test_e_commodity_nao_reconhece_setor_neutro_ou_ausente():
+    assert vs.e_commodity("Varejo") is False
+    assert vs.e_commodity("Energia Elétrica") is False
+    assert vs.e_commodity(None, "", "   ") is False
+
+
+def test_metodo_adequado_commodity_classifica_g_teto_macro_independente_de_payout():
+    # Commodity é sempre elegível ao escape de teto macro quando g_roe
+    # sai negativo - não depende de payout (diferente de growth).
+    for payout in (None, 0.0, 5.0819, -1.0):
+        escolha = vs.metodo_adequado("Mineração e Siderurgia", payout=payout)
+        assert escolha["metodo"] == vs.METODO_DCF_FCFF
+        assert escolha["dcf_fcff_aplicavel"] is True
+        assert escolha["classificacao_g"] == vs.CLASSIFICACAO_G_TETO_MACRO_COMMODITY
+        assert escolha["justificativa_g"]
+
+
+def test_metodo_adequado_growth_exige_setor_e_payout_baixo():
+    # Setor growth-prone + payout baixo (< config.PAYOUT_MAXIMO_GROWTH) -> growth
+    escolha = vs.metodo_adequado("Varejo", payout=0.2295)
+    assert escolha["classificacao_g"] == vs.CLASSIFICACAO_G_TETO_MACRO_GROWTH
+    assert "22.9%" in escolha["justificativa_g"]
+
+    # Setor growth-prone, mas payout ALTO -> continua ROE sustentável (padrão)
+    escolha_payout_alto = vs.metodo_adequado("Varejo", payout=0.80)
+    assert escolha_payout_alto["classificacao_g"] == vs.CLASSIFICACAO_G_ROE_SUSTENTAVEL
+
+    # Setor growth-prone, mas payout ausente (None) -> não dá pra avaliar "baixo", fica no padrão
+    escolha_sem_payout = vs.metodo_adequado("Tecnologia", payout=None)
+    assert escolha_sem_payout["classificacao_g"] == vs.CLASSIFICACAO_G_ROE_SUSTENTAVEL
+
+    # Setor neutro, payout baixo -> não é growth-prone, fica no padrão
+    escolha_setor_neutro = vs.metodo_adequado("Energia Elétrica", payout=0.10)
+    assert escolha_setor_neutro["classificacao_g"] == vs.CLASSIFICACAO_G_ROE_SUSTENTAVEL
+
+
+def test_metodo_adequado_instituicao_financeira_nao_tem_classificacao_g():
+    # P/VP Gordon é um motor próprio (g vem direto da premissa do
+    # analista/automática) - a classificação commodity/growth do DCF de
+    # FCFF não se aplica, nunca None por omissão.
+    escolha = vs.metodo_adequado("Seguros", payout=0.97)
+    assert escolha["metodo"] == vs.METODO_PVP_GORDON
+    assert escolha["classificacao_g"] is None
+    assert escolha["justificativa_g"] is None
+
+
+def test_metodo_adequado_nao_financeira_sem_commodity_growth_classifica_roe_sustentavel():
+    escolha = vs.metodo_adequado("Bens de Capital e Industrial", payout=0.40)
+    assert escolha["metodo"] == vs.METODO_DCF_FCFF
+    assert escolha["classificacao_g"] == vs.CLASSIFICACAO_G_ROE_SUSTENTAVEL
+    assert escolha["justificativa_g"] is None
+
+
 def test_setor_bloqueado_pela_cvm_e_sempre_reconhecido_como_financeiro():
     """Achado 9: `data/earnings/reviewer.py:SETORES_PLANO_CONTAS_
     INCOMPATIVEL` (casamento EXATO, decide se o plano de contas da CVM é

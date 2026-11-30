@@ -19,7 +19,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import config
 from data.coordenador_central import premissas_automaticas as pa
-from data.coordenador_central.valuation_setorial import METODO_DCF_FCFF, METODO_PVP_GORDON
+from data.coordenador_central.valuation_setorial import (
+    CLASSIFICACAO_G_ROE_SUSTENTAVEL,
+    CLASSIFICACAO_G_TETO_MACRO_COMMODITY,
+    CLASSIFICACAO_G_TETO_MACRO_GROWTH,
+    METODO_DCF_FCFF,
+    METODO_PVP_GORDON,
+)
 
 _CURVA_PRE_FAKE = pd.DataFrame({
     "dias_uteis": [21, 252, 1260, 2520],
@@ -46,6 +52,32 @@ _FUNDAMENTOS_BBSE3 = {
     "setor": "Seguros", "beta": 0.3685, "roe": 69.745004, "payout_ratio": 0.96839994,
     "preco": 37.34, "pvp": 5.378079, "moeda": "BRL", "moeda_fonte": "BRL",
     "consultado_em": "2026-11-29T22:00:00-03:00",
+}
+
+# Fundamentos reais de VALE3 (medidos em 2026-11-30, ver
+# data/radar.py:linha_valuation) - commodity (Mineração e Siderurgia),
+# caso real da missão "metodologia dedicada pra commodity/growth":
+# payout de 508,2% (distribuição de caixa acima do lucro do período,
+# ano atípico) faz ROE × (1 − payout) sair negativo.
+_FUNDAMENTOS_VALE3 = {
+    "setor": "Mineração e Siderurgia", "beta": 0.3886956648627535, "roe": 0.262, "payout_ratio": 5.0819,
+    "receita_yoy_pct": -3.9, "fluxo_caixa_livre": 8_636_250_112.0, "preco": 57.7400016784668,
+    "valor_mercado": 245_727_805_440.0, "moeda": "BRL", "moeda_fonte": "BRL",
+    "consultado_em": "2026-11-30T15:22:30-03:00",
+}
+
+# Fundamentos reais de MGLU3 (medidos em 2026-11-30) - growth-prone
+# (Varejo), caso real da missão: payout real baixo (22,95%) mas ROE do
+# período marginal/negativo (empresa em reestruturação) faz
+# ROE × (1 − payout) sair negativo. receita_yoy_pct real (-0,9%) é
+# achatada, NÃO "alta" - por isso a classificação growth usada aqui não
+# exige crescimento de receita alto (ver docstring de
+# valuation_setorial.py pro porquê desta escolha).
+_FUNDAMENTOS_MGLU3 = {
+    "setor": "Varejo", "beta": 2.96130968753019, "roe": -0.061, "payout_ratio": 0.22950001,
+    "receita_yoy_pct": -0.9, "fluxo_caixa_livre": 2_670_976_768.0, "preco": 11.710000038146973,
+    "valor_mercado": 9_091_145_728.0, "moeda": "BRL", "moeda_fonte": "BRL",
+    "consultado_em": "2026-11-30T15:22:34-03:00",
 }
 
 
@@ -207,14 +239,100 @@ def test_montar_premissas_dcf_rejeicao_modelo_quando_ke_automatico_nao_supera_g(
 def test_montar_premissas_dcf_rejeicao_modelo_quando_payout_consome_mais_que_roe():
     # ROE e payout reais e presentes, mas payout > 1 -> crescimento
     # sustentável (ROE x (1 - payout)) sai negativo - falha do modelo
-    # sobre dado presente, não ausência de dado.
+    # sobre dado presente, não ausência de dado. Setor/ticker NEUTROS
+    # (nem commodity, nem growth-prone - "Bens de Capital e Industrial",
+    # WEGE3) de propósito: este teste cobre o bloqueio REJEICAO_MODELO
+    # puro (sem o escape de teto macro); commodity/growth têm seus
+    # próprios testes abaixo (test_montar_premissas_dcf_commodity_* /
+    # test_montar_premissas_dcf_growth_*).
     fundamentos = dict(_FUNDAMENTOS_PETR4)
+    fundamentos["setor"] = "Bens de Capital e Industrial"
     fundamentos["roe"] = 5.0
     fundamentos["payout_ratio"] = 1.5
-    premissas = pa.montar_premissas_dcf("PETR4", fundamentos)
+    premissas = pa.montar_premissas_dcf("WEGE3", fundamentos)
     assert premissas["motivo_bloqueio"] is not None
     assert "negativo" in premissas["motivo_bloqueio"]
     assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+    assert premissas["classificacao_g"] == CLASSIFICACAO_G_ROE_SUSTENTAVEL
+
+
+# ============================================================
+# Classificação commodity/growth do crescimento perpétuo (missão
+# "metodologia dedicada pra commodity/growth", 2026-11-30) - ver
+# docstring de data/coordenador_central/valuation_setorial.py pro
+# racional completo. Casos reais: VALE3 (commodity) e MGLU3 (growth),
+# os 2 tickers que a auditoria (docs/auditoria-valuation-autonomo-
+# cenarios-20261130.md) expôs com g negativo bloqueado.
+# ============================================================
+
+def test_montar_premissas_dcf_commodity_usa_teto_macro_quando_g_roe_negativo_vale3():
+    premissas = pa.montar_premissas_dcf("VALE3", _FUNDAMENTOS_VALE3)
+    assert premissas["motivo_bloqueio"] is None
+    assert premissas["tipo_bloqueio"] is None
+    assert premissas["classificacao_g"] == CLASSIFICACAO_G_TETO_MACRO_COMMODITY
+    assert premissas["g_roe_rejeitado_para_teto_macro"] is True
+    # g_roe real negativo fica registrado no diagnóstico, nunca escondido
+    assert premissas["_diagnostico"]["g_roe"] < 0
+    # g_terminal usado é o teto macro (Focus IPCA + crescimento real
+    # conservador), nunca o g_roe negativo
+    teto_esperado = (1 + 0.0512) * (1 + config.CRESCIMENTO_REAL_TETO_PADRAO) - 1
+    assert premissas["g_terminal"] == pytest.approx(teto_esperado, abs=1e-6)
+    assert premissas["g_terminal"] > 0
+    assert "teto macro" in premissas["fonte_premissas"]
+
+
+def test_montar_premissas_dcf_growth_usa_teto_macro_quando_g_roe_negativo_mglu3():
+    premissas = pa.montar_premissas_dcf("MGLU3", _FUNDAMENTOS_MGLU3)
+    assert premissas["motivo_bloqueio"] is None
+    assert premissas["tipo_bloqueio"] is None
+    assert premissas["classificacao_g"] == CLASSIFICACAO_G_TETO_MACRO_GROWTH
+    assert premissas["g_roe_rejeitado_para_teto_macro"] is True
+    assert premissas["_diagnostico"]["g_roe"] < 0
+    teto_esperado = (1 + 0.0512) * (1 + config.CRESCIMENTO_REAL_TETO_PADRAO) - 1
+    assert premissas["g_terminal"] == pytest.approx(teto_esperado, abs=1e-6)
+    assert premissas["g_terminal"] > 0
+    assert "teto macro" in premissas["fonte_premissas"]
+
+
+def test_commodity_nao_usa_teto_macro_quando_g_roe_ja_e_valido():
+    # "Não refazer o que já funciona": payout real de PETR4 (33,4%) dá
+    # g_roe positivo (travado pelo teto via min(), comportamento da PR
+    # #373) - mesmo sendo setor de commodity (Petróleo e Gás), o escape
+    # de teto macro NÃO deve disparar porque não há motivo (g_roe já é
+    # válido). Confirma que o fallback só age quando g_roe sai negativo.
+    premissas = pa.montar_premissas_dcf("PETR4", _FUNDAMENTOS_PETR4)
+    assert premissas["motivo_bloqueio"] is None
+    assert premissas["classificacao_g"] == CLASSIFICACAO_G_TETO_MACRO_COMMODITY
+    assert premissas["g_roe_rejeitado_para_teto_macro"] is False
+
+
+def test_growth_com_payout_alto_nao_e_elegivel_e_continua_bloqueando():
+    # Setor growth-prone (Varejo), mas payout ALTO (acima de
+    # config.PAYOUT_MAXIMO_GROWTH) - não é reinvestimento agressivo, é
+    # uma empresa madura distribuindo normalmente; um ROE negativo aqui
+    # é um achado real a reportar, não uma característica estrutural do
+    # setor. O escape de teto macro não deve disparar.
+    fundamentos = dict(_FUNDAMENTOS_MGLU3)
+    fundamentos["payout_ratio"] = 0.80
+    premissas = pa.montar_premissas_dcf("MGLU3", fundamentos)
+    assert premissas["motivo_bloqueio"] is not None
+    assert "negativo" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+    assert premissas["classificacao_g"] == CLASSIFICACAO_G_ROE_SUSTENTAVEL
+
+
+def test_setor_neutro_com_g_roe_negativo_continua_bloqueando():
+    # Garantia de não-regressão geral: setor que não é commodity nem
+    # growth-prone continua bloqueando normalmente quando g_roe sai
+    # negativo - comportamento da PR #373, inalterado por esta missão.
+    fundamentos = dict(_FUNDAMENTOS_PETR4)
+    fundamentos["setor"] = "Energia Elétrica"
+    fundamentos["roe"] = 5.0
+    fundamentos["payout_ratio"] = 1.5
+    premissas = pa.montar_premissas_dcf("CMIG4", fundamentos)
+    assert premissas["motivo_bloqueio"] is not None
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+    assert premissas["classificacao_g"] == CLASSIFICACAO_G_ROE_SUSTENTAVEL
 
 
 # ============================================================

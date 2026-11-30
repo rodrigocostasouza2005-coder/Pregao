@@ -372,6 +372,21 @@ CRESCIMENTO_REAL_TETO_PADRAO = 0.015
 # dcf.py:calcular_sensibilidade_dcf.
 BANDA_CENARIOS_G_PP = 0.01
 
+# --- Payout MÁXIMO (fração) pra considerar uma empresa de setor
+# growth-prone (varejo/tecnologia/saúde, ver
+# data/coordenador_central/valuation_setorial.py:_TERMOS_GROWTH_SETOR)
+# elegível ao crescimento perpétuo travado pelo teto macro em vez do ROE
+# atual - missão "metodologia dedicada pra commodity/growth" (2026-11-30,
+# achado real de MGLU3, ver docs/auditoria-valuation-autonomo-
+# cenarios-20261130.md). ESCOLHA DOCUMENTADA, não um dado calculado:
+# 30% é um corte conservador - abaixo dele a empresa retém a maior parte
+# do lucro (ou não distribui nada/payout negativo), sinal real de
+# reinvestimento agressivo; acima dele, mesmo em setor growth-prone, a
+# empresa já se comporta como uma distribuidora madura e o ROE × (1 −
+# payout) continua sendo o sinal certo. Testado contra dado real de
+# MGLU3 (2026-11-30): payout 22,95% < 30% → elegível.
+PAYOUT_MAXIMO_GROWTH = 0.30
+
 # --- Velocidade do letreiro animado da ticker tape (pixels por segundo) --
 VELOCIDADES_TICKER_TAPE = {"LENTA": 25, "NORMAL": 50, "RAPIDA": 80}
 
