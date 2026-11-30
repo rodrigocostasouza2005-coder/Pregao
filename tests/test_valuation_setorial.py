@@ -106,6 +106,21 @@ def test_nenhuma_taxa_e_inventada_quando_premissa_falta():
     assert set(vazio["campos_faltantes"]) == {"roe", "ke", "g", "vpa"}
 
 
+def test_motivo_bloqueio_explicito_tem_prioridade_sobre_campos_faltantes():
+    """Mesmo padrão de dcf.py: quando quem monta as premissas (ex.:
+    data/coordenador_central/premissas_automaticas.py) já tem um motivo
+    REAL e específico (ex.: beta indisponível, antes mesmo de calcular
+    Ke), esse motivo chega intacto - não é substituído por um
+    'campos_faltantes' genérico."""
+    resultado = vs.calcular_pvp_justo_gordon({
+        "motivo_bloqueio": "beta indisponível (histórico insuficiente).",
+        "roe": None, "ke": None, "g": None, "vpa": None,
+    })
+    assert resultado["disponivel"] is False
+    assert resultado["campos_faltantes"] == []
+    assert resultado["motivo"] == "beta indisponível (histórico insuficiente)."
+
+
 def test_ke_menor_ou_igual_a_g_nao_produz_multiplo():
     """Ke <= g faz o denominador zerar/inverter - o múltiplo explodiria
     (ou sairia negativo) e a tela mostraria um preço justo absurdo."""

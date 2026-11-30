@@ -5,6 +5,21 @@ Combina watchlists dos usuários e carteiras públicas vigentes (Itaú, Genial,
 Safra), deduplica, respeita análises recentes e limita a quantidade por rodada.
 Cada ticker usa o fluxo oficial data.coordenador_central.fluxos.analisar_ticker,
 que registra a análise e a telemetria individual dos especialistas.
+
+Premissas automáticas de valuation (2026-11-29): este job NUNCA passa
+`premissas_dcf` pra analisar_ticker (nem antes, nem depois desta missão) -
+o que muda é que, antes, isso fazia model_builder/valuation_reviewer serem
+"pulados" (DCF sempre indisponível por design, sem contar pro status); a
+partir desta missão, o fluxo sempre tenta montar premissas automáticas
+(CAPM + crescimento sustentável - ver data/coordenador_central/
+premissas_automaticas.py) e, quando consegue, toda análise passa a ter um
+preço-alvo próprio persistido em `sinal_comite`. Efeito colateral
+INTENCIONAL e documentado: a taxa de "parciais"/"falhas" reportada por este
+job (ver _montar_relatorio/e-mail) agora também reflete a disponibilidade
+real de beta/ROE/payout/curva de juros ANBIMA/Focus IPCA pra cada ticker -
+um ticker sem esses dados reais passa a ficar PARCIAL (não mais CONCLUIDA
+"por design"). Nenhuma mudança de código foi necessária aqui - a mudança
+está inteira em data/coordenador_central/fluxos.py.
 """
 import time
 from datetime import datetime, timedelta, timezone

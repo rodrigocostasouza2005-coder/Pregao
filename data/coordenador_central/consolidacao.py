@@ -19,6 +19,7 @@ from math import isfinite
 from data.radar import TIPO_CALCULO, TIPO_FATO, TIPO_INSUFICIENTE
 from data.research.comparador import _normalizar_recomendacao
 from data.coordenador_central.pareceres import montar_pareceres, montar_sinal_comite
+from data.coordenador_central.valuation_setorial import METODO_PVP_GORDON
 
 # Origem possível de `sinal_comite["preco_alvo_modelo"]` - o campo aceita
 # dois métodos MUITO diferentes em força (um DCF real contra uma regra de
@@ -635,12 +636,31 @@ def consolidar(resultados: dict, ticker: str = None) -> dict:
     # dados em si, que varia por fonte e já aparece em cada evidência/
     # parecer individualmente - ex.: preco_atual_consultado_em acima).
     sinal_comite["data_analise"] = datetime.now(timezone.utc).isoformat()
+    # metodo_valuation_modelo (2026-11-29, premissas automáticas sempre
+    # presentes): DCF_FCFF/PVP_GORDON/None - ui/coordenador_tab.py usa
+    # este campo pra rotular corretamente o "Alvo — Model Builder (...)"
+    # no cabeçalho da análise (achado real, validação visual com BBSE3:
+    # o rótulo ficava fixo em "(DCF)" mesmo quando o preço vinha do P/VP
+    # justificado de Gordon).
+    sinal_comite["metodo_valuation_modelo"] = (
+        analista_modelo.get("metodo_valuation") if tem_alvo_modelo else None
+    )
     # horizonte_dcf só é preenchido quando o Model Builder de fato calculou
     # (cenario_base_modelo não vazio) - None nunca é confundido com "5
     # anos" quando o DCF foi pulado/indisponível (ver fluxos.py:
     # analisar_ticker, model_builder só roda com premissas_dcf explícitas).
+    # 2026-11-29 (premissas automáticas sempre presentes, modelo setorial):
+    # "5 anos de fluxo de caixa explícito" só descreve o DCF de FCFF - pra
+    # instituição financeira/seguradora (P/VP justificado de Gordon, ver
+    # data/coordenador_central/valuation_setorial.py), não há projeção
+    # explícita nenhuma (é um múltiplo de perpetuidade direto), então o
+    # texto precisa descrever o método real usado, não assumir DCF sempre.
     sinal_comite["horizonte_dcf"] = (
-        "5 anos de fluxo de caixa explícito + valor terminal (Gordon Growth)"
+        (
+            "P/VP justificado por rentabilidade (perpetuidade - Gordon), sem projeção explícita de anos"
+            if analista_modelo.get("metodo_valuation") == METODO_PVP_GORDON
+            else "5 anos de fluxo de caixa explícito + valor terminal (Gordon Growth)"
+        )
         if cenario_base_modelo else None
     )
     # Os 3 preços de referência num ÚNICO campo estruturado, cada um já com

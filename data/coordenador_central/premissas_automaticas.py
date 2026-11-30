@@ -1,0 +1,391 @@
+# -*- coding: utf-8 -*-
+"""Premissas automáticas de valuation (CAPM + crescimento sustentável) -
+pra QUE o DCF (data/coordenador_central/dcf.py) e o modelo setorial
+Gordon P/VP (data/coordenador_central/valuation_setorial.py) sempre
+tenham premissas, sem nenhum número digitado por um analista.
+
+POR QUE ESTE MÓDULO EXISTE
+--------------------------
+Os dois motores de valuation do PREGÃO recusam-se, de propósito, a
+inventar WACC/Ke/g - exigem premissas EXPLÍCITAS (ver docstring de
+dcf.py e de valuation_setorial.py). Até esta missão (2026-11-29), a
+única fonte dessas premissas era o analista digitando na tela
+(ui/coordenador_tab.py) - o job noturno (jobs/comite_noturno.py) NUNCA
+passava `premissas_dcf`, então toda análise persistida (`sinal_comite`)
+ficava sem preço-alvo próprio. Este módulo monta as mesmas premissas
+100% a partir de dado real já coletado + duas constantes do projeto
+(config.ERP_BRASIL, config.CRESCIMENTO_REAL_TETO_PADRAO), aprovadas 1x
+por Rodrigo - nunca um número ad-hoc por ticker.
+
+MÉTODO (decidido por Rodrigo, não escolhido por este agente)
+--------------------------------------------------------------
+1. Rf (taxa livre de risco): vértice de 5 anos (1260 dias úteis = 252×5,
+   mesmo horizonte da projeção explícita do DCF) da curva prefixada
+   ANBIMA (data/macro.py:obter_curva_pre) - interpola linearmente entre
+   os 2 vértices mais próximos quando 1260 não existir exatamente no dia.
+2. Beta: já calculado localmente por data/prices.py:_calcular_beta
+   (cov/var de retornos semanais vs. índice, 2 anos) - não recriado aqui,
+   só lido do dict de fundamentos (`fundamentos["beta"]`).
+3. ERP: config.ERP_BRASIL - CONSTANTE fixa (Damodaran, ver docstring de
+   config.py), nunca recalculada por ticker.
+4. Ke (custo de capital próprio) = Rf + beta × ERP_BRASIL (CAPM).
+5. WACC completo (Kd/peso E-D) - **investigado e descartado nesta
+   versão**: Kd real exigiria despesa financeira isolada (conta CVM
+   "3.06 - Resultado Financeiro"), e data/earnings/cvm_dre.py:CONTAS_DRE
+   NÃO mapeia essa conta (só mapeia 3.01/3.02/3.03/3.05/3.07/3.08/3.11) -
+   confirmado lendo o módulo antes de decidir, não suposto. Calcular Kd
+   inventando um spread de crédito violaria o princípio do projeto de
+   nunca estimar o que não foi medido. DECISÃO (documentada, testada,
+   não um número inventado silenciosamente): este módulo usa **Ke puro**
+   como taxa de desconto (`wacc` no contrato de dcf.py recebe o valor de
+   Ke) e trata `fcf_base` como proxy de FCFE (fluxo já líquido do serviço
+   da dívida) - por isso `divida_liquida` é fixada em 0.0 (nunca
+   subtraída de novo, pra não contar o efeito da dívida duas vezes). Essa
+   é a adaptação "FCFE em vez de FCFF" prevista como alternativa
+   explícita pra quando Kd real não está disponível. `metodo_wacc` no
+   retorno sinaliza exatamente essa escolha ("KE_PURO_FCFE_APROXIMADO"),
+   nunca escondida dentro de um "WACC" que pareceria completo.
+6. g_terminal / cenários de crescimento do FCF: crescimento sustentável
+   por fundamento - g_roe = ROE × (1 − payout), ambos reportados
+   (yfinance via data/prices.py:obter_indicadores -> payout_ratio/roe,
+   nunca derivados por aproximação). Travado por um teto macro real:
+   Focus IPCA (data/macro.py:obter_focus_ipca, ano seguinte ao corrente -
+   expectativa plenamente prospectiva, não um ano quase decorrido) mais
+   um crescimento real conservador (config.CRESCIMENTO_REAL_TETO_PADRAO,
+   escolha documentada, não calculada), compostos:
+   teto = (1+IPCA_esperado) × (1+crescimento_real) − 1.
+   g_base = min(g_roe, teto) - nunca o teto sozinho quando o ROE
+   sustentar menos que ele, nunca o ROE sozinho quando ele estourar o
+   teto. Cenários otimista/pessimista = g_base ± config.BANDA_CENARIOS_G_PP
+   (1 p.p., escolha documentada). g_roe negativo (payout consumindo mais
+   que o lucro sustenta) bloqueia com motivo explícito - nunca um
+   crescimento perpétuo negativo.
+
+Nenhuma das duas funções públicas abaixo (`montar_premissas_dcf`,
+`montar_premissas_pvp_gordon`) ou o despachante (`montar_premissas_
+automaticas`) chama rede diretamente num ticker - toda a parte
+ticker-específica vem do dict `fundamentos` já coletado (ver
+data/radar.py:linha_valuation, que é o que `fundamentos.py`/fluxos.py já
+passam adiante). Só as 2 séries macro (curva pré, Focus IPCA) são
+buscadas aqui, e são as MESMAS funções cacheadas de data/macro.py que o
+resto do terminal já usa (TTL próprio, nenhuma chamada de rede nova por
+ticker na mesma rodada)."""
+from __future__ import annotations
+
+from datetime import datetime
+from math import isfinite
+
+import config
+from data import macro
+from data.coordenador_central.valuation_setorial import (
+    METODO_DCF_FCFF,
+    METODO_PVP_GORDON,
+    metodo_adequado,
+    vpa_implicito,
+)
+
+# Horizonte da projeção explícita do DCF (5 anos) em dias úteis - mesma
+# convenção de 252 dias úteis/ano usada no resto do projeto.
+_HORIZONTE_DIAS_UTEIS_5A = 252 * 5
+
+_ALIASES_MOEDA = {
+    "BRL": "BRL", "REAL": "BRL", "REAIS": "BRL", "R$": "BRL",
+    "USD": "USD", "US$": "USD", "DOLAR": "USD", "DÓLAR": "USD",
+}
+
+
+def _num(valor):
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return None
+    valor = float(valor)
+    return valor if isfinite(valor) else None
+
+
+def _moeda_normalizada(valor):
+    return _ALIASES_MOEDA.get(str(valor or "").strip().upper())
+
+
+def _moeda_compativel(moeda_cotacao, moeda_fonte):
+    a, b = _moeda_normalizada(moeda_cotacao), _moeda_normalizada(moeda_fonte)
+    return bool(a and b and a == b)
+
+
+def _bloqueado(motivo: str, moeda=None, data_base=None) -> dict:
+    return {
+        "motivo_bloqueio": motivo,
+        "fonte_premissas": None,
+        "data_base": str(data_base or ""),
+        "moeda": moeda,
+    }
+
+
+def _rf_5anos() -> dict:
+    """Taxa livre de risco: vértice da curva prefixada ANBIMA mais próximo
+    de 5 anos (1260 dias úteis). Interpola linearmente entre os 2 vértices
+    mais próximos quando 1260 não existir exatamente; usa o vértice
+    extremo quando 1260 cair fora do range publicado (a curva da ANBIMA
+    tem poucos vértices padronizados - ver docstring de
+    data/macro.py:obter_curva_pre). Retorna sempre
+    {'valor' (decimal) ou None, 'vertice_dias_uteis', 'data_referencia',
+    'motivo' (None quando deu certo)}."""
+    df = macro.obter_curva_pre()
+    if df is None or df.empty:
+        return {"valor": None, "vertice_dias_uteis": None, "data_referencia": None,
+                "motivo": "Curva de juros prefixada (ANBIMA) indisponível nesta checagem."}
+    df = df.sort_values("dias_uteis").reset_index(drop=True)
+    alvo = _HORIZONTE_DIAS_UTEIS_5A
+    exato = df[df["dias_uteis"] == alvo]
+    if not exato.empty:
+        linha = exato.iloc[0]
+        return {
+            "valor": float(linha["taxa_aa_pct"]) / 100, "vertice_dias_uteis": alvo,
+            "data_referencia": str(linha["data_referencia"]), "motivo": None,
+        }
+    menores = df[df["dias_uteis"] < alvo]
+    maiores = df[df["dias_uteis"] > alvo]
+    if menores.empty or maiores.empty:
+        linha = df.iloc[0] if menores.empty else df.iloc[-1]
+        return {
+            "valor": float(linha["taxa_aa_pct"]) / 100, "vertice_dias_uteis": int(linha["dias_uteis"]),
+            "data_referencia": str(linha["data_referencia"]) + " (vértice mais próximo disponível, fora do range da curva)",
+            "motivo": None,
+        }
+    v0, v1 = menores.iloc[-1], maiores.iloc[0]
+    peso = (alvo - float(v0["dias_uteis"])) / (float(v1["dias_uteis"]) - float(v0["dias_uteis"]))
+    taxa_pct = float(v0["taxa_aa_pct"]) + peso * (float(v1["taxa_aa_pct"]) - float(v0["taxa_aa_pct"]))
+    return {
+        "valor": taxa_pct / 100, "vertice_dias_uteis": alvo,
+        "data_referencia": f"interpolado entre {int(v0['dias_uteis'])} e {int(v1['dias_uteis'])} dias úteis ({v0['data_referencia']})",
+        "motivo": None,
+    }
+
+
+def _ipca_prospectivo() -> dict:
+    """Expectativa de mercado (Focus/BC) de IPCA pro PRÓXIMO ano-calendário
+    completo (ano corrente + 1) - nunca o ano corrente, que já está quase
+    decorrido na maior parte do tempo e deixaria de ser uma expectativa
+    prospectiva. Cai pro menor ano_referencia disponível se o próximo ano
+    não vier na resposta. Retorna {'valor' (decimal) ou None,
+    'ano_referencia', 'motivo' (None quando deu certo)}."""
+    df = macro.obter_focus_ipca()
+    if df is None or df.empty:
+        return {"valor": None, "ano_referencia": None,
+                "motivo": "Expectativa Focus de IPCA (Banco Central) indisponível nesta checagem."}
+    ano_alvo = datetime.now().year + 1
+    linha_alvo = df[df["ano_referencia"] == ano_alvo]
+    linha = linha_alvo.iloc[0] if not linha_alvo.empty else df.sort_values("ano_referencia").iloc[0]
+    return {"valor": float(linha["mediana_pct"]) / 100, "ano_referencia": int(linha["ano_referencia"]), "motivo": None}
+
+
+def _ke_capm(beta, rf):
+    if beta is None or rf is None:
+        return None
+    return rf + beta * config.ERP_BRASIL
+
+
+def _g_sustentavel(roe_pct, payout, ipca_decimal) -> dict:
+    """g_base = min(ROE sustentável, teto macro). Ver docstring do módulo
+    pro racional completo. Retorna {'g_base', 'teto', 'g_roe', 'motivo'
+    (None quando deu certo)}."""
+    if roe_pct is None or payout is None or ipca_decimal is None:
+        return {"g_base": None, "teto": None, "g_roe": None,
+                "motivo": "ROE, payout (payoutRatio) ou expectativa Focus de IPCA indisponível para "
+                          "estimar crescimento sustentável."}
+    roe = roe_pct / 100
+    teto = (1 + ipca_decimal) * (1 + config.CRESCIMENTO_REAL_TETO_PADRAO) - 1
+    g_roe = roe * (1 - payout)
+    if g_roe < 0:
+        return {
+            "g_base": None, "teto": teto, "g_roe": g_roe,
+            "motivo": (
+                f"ROE sustentável (ROE × (1 − payout)) saiu negativo ({g_roe:.2%}): payout reportado "
+                f"({payout:.1%}) consome mais lucro do que o ROE atual sustenta sem reduzir patrimônio; "
+                "nenhum crescimento perpétuo negativo é estimado por este módulo."
+            ),
+        }
+    return {"g_base": min(g_roe, teto), "teto": teto, "g_roe": g_roe, "motivo": None}
+
+
+def _fonte_capm_e_g(rf_info, ipca_info, extra: str) -> str:
+    return (
+        f"Automático — Ke via CAPM (Rf: curva prefixada ANBIMA, vértice "
+        f"{rf_info['vertice_dias_uteis']} dias úteis, {rf_info['data_referencia']}; Beta: PREGÃO "
+        "(covariância/variância de retornos semanais vs. índice de referência, 2 anos — "
+        f"data/prices.py:_calcular_beta); ERP: {config.ERP_BRASIL_FONTE}, {config.ERP_BRASIL_DATA_BASE}); "
+        "g sustentável automático = mín(ROE × (1 − payout), Focus IPCA "
+        f"{ipca_info['ano_referencia']} + {config.CRESCIMENTO_REAL_TETO_PADRAO:.1%} real) — "
+        "ROE/payout/IPCA: yfinance e Focus/Banco Central. " + extra
+    )
+
+
+def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
+    """Monta o dict `premissas_dcf` (contrato de dcf.py:calcular_dcf) 100%
+    a partir de dado real + config.ERP_BRASIL/CRESCIMENTO_REAL_TETO_PADRAO.
+    WACC = Ke puro (ver item 5 da docstring do módulo); divida_liquida
+    fixada em 0.0 (mesma decisão). `motivo_bloqueio` real e específico
+    quando qualquer entrada necessária faltar - nunca aparenta ter
+    calculado o que não calculou."""
+    ticker = (ticker or "").strip().upper()
+    fundamentos = fundamentos or {}
+    moeda = fundamentos.get("moeda")
+    consultado_em = fundamentos.get("consultado_em")
+
+    beta = _num(fundamentos.get("beta"))
+    roe_pct = _num(fundamentos.get("roe"))
+    payout = _num(fundamentos.get("payout_ratio"))
+    fcf_base = _num(fundamentos.get("fluxo_caixa_livre"))
+    preco = _num(fundamentos.get("preco"))
+    valor_mercado = _num(fundamentos.get("valor_mercado"))
+    moeda_compativel = _moeda_compativel(moeda, fundamentos.get("moeda_fonte"))
+
+    faltantes = []
+    if beta is None:
+        faltantes.append("beta")
+    if roe_pct is None:
+        faltantes.append("ROE")
+    if payout is None:
+        faltantes.append("payout (payoutRatio)")
+    if fcf_base is None:
+        faltantes.append("FCF (fluxo de caixa livre)")
+    if preco is None or valor_mercado is None:
+        faltantes.append("ações implícitas (valor de mercado ÷ cotação)")
+    elif not moeda_compativel:
+        faltantes.append("moeda compatível entre cotação e fundamentos")
+
+    rf_info = _rf_5anos()
+    if rf_info["motivo"]:
+        return _bloqueado(rf_info["motivo"], moeda, consultado_em)
+    ipca_info = _ipca_prospectivo()
+    if ipca_info["motivo"]:
+        return _bloqueado(ipca_info["motivo"], moeda, consultado_em)
+    if faltantes:
+        return _bloqueado(
+            "Dado(s) real(is) indisponível(is) para montar premissas automáticas do DCF: "
+            + ", ".join(faltantes) + ".",
+            moeda, consultado_em,
+        )
+
+    ke = _ke_capm(beta, rf_info["valor"])
+    g_info = _g_sustentavel(roe_pct, payout, ipca_info["valor"])
+    if g_info["motivo"]:
+        return _bloqueado(g_info["motivo"], moeda, consultado_em)
+    g_base = g_info["g_base"]
+    if ke is None or ke <= g_base:
+        return _bloqueado(
+            "Custo de capital próprio automático (CAPM) não é maior que o crescimento perpétuo "
+            "sustentável automático; DCF não é calculado com essa combinação (ver dcf.py).",
+            moeda, consultado_em,
+        )
+
+    acoes = valor_mercado / preco if preco and preco > 0 else None
+    banda = config.BANDA_CENARIOS_G_PP
+    return {
+        "fcf_base": fcf_base,
+        "wacc": ke,
+        "g_terminal": g_base,
+        "divida_liquida": 0.0,
+        "acoes": acoes,
+        "crescimento_fcf_otimista": g_base + banda,
+        "crescimento_fcf_base": g_base,
+        "crescimento_fcf_pessimista": max(g_base - banda, -0.99),
+        "moeda": moeda,
+        "origem_divida_liquida": "Automático — zero por decisão metodológica (ver fonte_premissas)",
+        "fonte_divida_liquida": None,
+        "fonte_premissas": _fonte_capm_e_g(
+            rf_info, ipca_info,
+            "WACC = Ke puro (dívida líquida não subtraída; fluxo tratado como proxy de FCFE) porque "
+            "despesa financeira isolada (conta CVM 3.06, Resultado Financeiro) não está disponível na "
+            "integração atual de DRE (data/earnings/cvm_dre.py) para calcular um custo de dívida real "
+            "sem inventar spread de crédito — ver docstring de premissas_automaticas.py.",
+        ),
+        "data_base": str(consultado_em or ""),
+        "motivo_bloqueio": None,
+        "metodo_wacc": "KE_PURO_FCFE_APROXIMADO",
+        "_diagnostico": {
+            "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
+            "roe": roe_pct / 100, "payout": payout, "g_roe": g_info["g_roe"], "g_teto": g_info["teto"],
+            "ipca_ano_referencia": ipca_info["ano_referencia"],
+            "rf_vertice_dias_uteis": rf_info["vertice_dias_uteis"],
+        },
+    }
+
+
+def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
+    """Monta o dict de premissas do modelo setorial (contrato de
+    valuation_setorial.py:calcular_pvp_justo_gordon) 100% a partir de
+    dado real + config.ERP_BRASIL/CRESCIMENTO_REAL_TETO_PADRAO. Mesmo Ke
+    (CAPM) e mesmo g sustentável do DCF automático - só a fórmula de
+    preço muda (P/VP justificado, não FCFF/FCFE)."""
+    ticker = (ticker or "").strip().upper()
+    fundamentos = fundamentos or {}
+    moeda = fundamentos.get("moeda")
+    consultado_em = fundamentos.get("consultado_em")
+
+    beta = _num(fundamentos.get("beta"))
+    roe_pct = _num(fundamentos.get("roe"))
+    payout = _num(fundamentos.get("payout_ratio"))
+    vpa = vpa_implicito(fundamentos.get("preco"), fundamentos.get("pvp"))
+
+    faltantes = []
+    if beta is None:
+        faltantes.append("beta")
+    if roe_pct is None:
+        faltantes.append("ROE")
+    if payout is None:
+        faltantes.append("payout (payoutRatio)")
+    if vpa is None:
+        faltantes.append("valor patrimonial por ação (cotação ÷ P/VP)")
+
+    rf_info = _rf_5anos()
+    if rf_info["motivo"]:
+        return _bloqueado(rf_info["motivo"], moeda, consultado_em)
+    ipca_info = _ipca_prospectivo()
+    if ipca_info["motivo"]:
+        return _bloqueado(ipca_info["motivo"], moeda, consultado_em)
+    if faltantes:
+        return _bloqueado(
+            "Dado(s) real(is) indisponível(is) para montar premissas automáticas do P/VP justificado: "
+            + ", ".join(faltantes) + ".",
+            moeda, consultado_em,
+        )
+
+    ke = _ke_capm(beta, rf_info["valor"])
+    g_info = _g_sustentavel(roe_pct, payout, ipca_info["valor"])
+    if g_info["motivo"]:
+        return _bloqueado(g_info["motivo"], moeda, consultado_em)
+    g_base = g_info["g_base"]
+
+    return {
+        "roe": roe_pct / 100,
+        "ke": ke,
+        "g": g_base,
+        "vpa": vpa,
+        "moeda": moeda,
+        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, "VPA = cotação ÷ P/VP (yfinance)."),
+        "data_base": str(consultado_em or ""),
+        "motivo_bloqueio": None,
+        "_metodo": METODO_PVP_GORDON,
+        "_diagnostico": {
+            "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
+            "payout": payout, "g_roe": g_info["g_roe"], "g_teto": g_info["teto"],
+            "ipca_ano_referencia": ipca_info["ano_referencia"],
+            "rf_vertice_dias_uteis": rf_info["vertice_dias_uteis"],
+        },
+    }
+
+
+def montar_premissas_automaticas(ticker: str, fundamentos: dict | None, *setores) -> dict:
+    """Despachante: decide DCF vs. P/VP Gordon (mesma classificação de
+    valuation_setorial.metodo_adequado, por setor) e monta as premissas
+    100% automáticas pro método escolhido.
+
+    Retorna {'metodo', 'descricao', 'premissas'} - `premissas` já é o
+    dict pronto pra alimentar `data.coordenador_central.modelagem.
+    modelar_empresa` (via `premissas_dcf=...`): pra P/VP Gordon, a chave
+    reservada `_metodo` dentro de `premissas` sinaliza qual motor usar."""
+    escolha = metodo_adequado(*setores)
+    if escolha["metodo"] == METODO_PVP_GORDON:
+        premissas = montar_premissas_pvp_gordon(ticker, fundamentos)
+    else:
+        premissas = montar_premissas_dcf(ticker, fundamentos)
+    return {"metodo": escolha["metodo"], "descricao": escolha["descricao"], "premissas": premissas}
