@@ -31,6 +31,8 @@ listar_analises_por_ticker (já existente, já paginado/ordenado por
 Supabase diretamente, e nunca duplica a leitura paginada que
 persistencia.py já resolveu."""
 
+import streamlit as st
+
 from data.coordenador_central.persistencia import listar_analises_por_ticker
 
 # Mesma string literal gravada por pareceres.py:_parecer_bear_case
@@ -57,10 +59,26 @@ N_MINIMO_ANALISES_DIVERGENCIA = 3
 LIMITE_PADRAO_ANALISES = 20
 
 
+@st.cache_data(ttl=90, show_spinner=False)
 def historico_debate_ticker(ticker: str, limite: int = LIMITE_PADRAO_ANALISES) -> dict | None:
     """Agregação de leitura sobre as últimas `limite` análises de
     `ticker` em coordenador_analises - zero escrita, zero coluna/tabela
     nova.
+
+    Cacheada (`@st.cache_data(ttl=90, show_spinner=False)`, mesmo TTL
+    usado por ui/visao_360_tab.py:_carregar_comite/_contexto_cacheado) -
+    achado de revisão independente na PR #381 (Fase E): tanto
+    _render_historico_bear_case quanto _render_historico_divergencia
+    (ui/coordenador_tab.py) chamam esta função pro MESMO ticker dentro
+    da mesma execução de render_consolidado, e cada chamada já computa
+    internamente os dois sinais (bear_case e divergencia_comite) mesmo
+    que o call site só use um - sem cache, a mesma consulta ao Supabase
+    (listar_analises_por_ticker, até LIMITE_PADRAO_ANALISES linhas) era
+    disparada redundantemente 2-4x por render (2x no Comitê, 2x na
+    Visão 360, que reaproveita os mesmos renderizadores). O cache
+    resolve por identidade de argumentos (ticker, limite) - mesmo
+    ticker dentro do TTL de 90s devolve o dicionário já calculado, sem
+    round-trip novo ao Supabase.
 
     Contrato de retorno (mesmo princípio de None-distinto-de-vazio que
     todo o resto de persistencia.py já usa):

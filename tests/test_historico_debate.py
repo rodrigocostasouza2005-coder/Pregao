@@ -18,9 +18,29 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from data.coordenador_central import historico_debate as hd
+
+
+@pytest.fixture(autouse=True)
+def _limpa_cache_historico_debate():
+    """historico_debate_ticker ganhou `@st.cache_data(ttl=90,
+    show_spinner=False)` na revisão da PR #381 (Fase E) - achado real:
+    _render_historico_bear_case e _render_historico_divergencia
+    (ui/coordenador_tab.py) chamavam a função 2-4x por render pro MESMO
+    ticker, cada chamada disparando uma consulta redundante ao
+    Supabase. Sem limpar o cache entre testes (mesmo padrão de
+    tests/test_cvm.py:_limpar_cache_fca_ipe e
+    tests/test_earnings_editorial.py:_limpa_cache), os muitos testes
+    abaixo que chamam hd.historico_debate_ticker("PETR4") com mocks
+    DIFERENTES por teste colidiriam no mesmo cache key (ticker, limite)
+    e um teste veria o resultado cacheado do teste anterior."""
+    hd.historico_debate_ticker.clear()
+    yield
+    hd.historico_debate_ticker.clear()
 
 
 def _linha(resultado, iniciado_em="2026-11-01T00:00:00Z", status="CONCLUIDA"):
@@ -200,3 +220,41 @@ def test_ticker_normalizado_para_maiusculo_antes_de_consultar():
     with _patched([]) as mocked:
         hd.historico_debate_ticker("petr4  ")
     assert mocked.call_args.args[0] == "PETR4" or mocked.call_args.kwargs.get("ticker") == "PETR4"
+
+
+# ============================================================
+# Cache (achado da revisão independente da PR #381 - Fase E): sem
+# `@st.cache_data`, _render_historico_bear_case e
+# _render_historico_divergencia (ui/coordenador_tab.py) disparavam 2-4
+# consultas reais ao Supabase por render pro MESMO ticker, mesmo cada
+# uma já computando os dois sinais internamente. Teste de regressão:
+# 2 chamadas consecutivas com o mesmo ticker (mesmo dentro da mesma
+# janela do TTL de 90s) resultam em 1 única chamada real a
+# listar_analises_por_ticker.
+# ============================================================
+
+def test_chamadas_consecutivas_mesmo_ticker_batem_1_vez_no_supabase():
+    linhas = [_linha(_resultado(bear_case_recomendacao="CASO CONTRÁRIO MONTADO", divergente=True))]
+    with _patched(linhas) as mocked:
+        primeiro = hd.historico_debate_ticker("PETR4")
+        segundo = hd.historico_debate_ticker("PETR4")
+        terceiro = hd.historico_debate_ticker("PETR4")
+    assert mocked.call_count == 1  # só a 1a chamada bateu no Supabase - as outras vieram do cache
+    assert primeiro == segundo == terceiro
+
+
+def test_cache_e_por_ticker_tickers_diferentes_cada_um_bate_no_supabase():
+    linhas_petr4 = [_linha(_resultado(bear_case_recomendacao="CASO CONTRÁRIO MONTADO", divergente=True))]
+    with patch.object(hd, "listar_analises_por_ticker", side_effect=lambda ticker, limite=20: linhas_petr4 if ticker == "PETR4" else []) as mocked:
+        hd.historico_debate_ticker("PETR4")
+        hd.historico_debate_ticker("VALE3")
+        hd.historico_debate_ticker("PETR4")  # repetido - não deve bater no Supabase de novo
+    assert mocked.call_count == 2  # 1 por ticker distinto, nunca 1 por chamada
+
+
+def test_cache_tem_ttl_configurado_em_90s_mesmo_padrao_do_resto_do_arquivo():
+    """Não re-testa o mecanismo interno do Streamlit (já testado pelo
+    próprio framework) - só documenta/trava o TTL escolhido, pro mesmo
+    padrão de ui/visao_360_tab.py:_carregar_comite/_contexto_cacheado
+    não divergir silenciosamente numa mudança futura."""
+    assert hd.historico_debate_ticker._info.ttl == 90
