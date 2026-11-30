@@ -1,0 +1,19 @@
+{
+  "medidas": {
+    "innerWidth": 1920,
+    "bodyScrollWidth": 1920,
+    "htmlScrollWidth": 1920,
+    "alturaTotal": 1400,
+    "elementosEstourando": []
+  },
+  "checagens": {
+    "item2_categoria_crescimento_presente": true,
+    "item2_receita_yoy_fallback_rotulado_yfinance": true,
+    "item2_lucro_yoy_presente": true,
+    "item2_valor_receita_yoy_32_4": true,
+    "item2_valor_lucro_yoy_21_5": true,
+    "item3_potencial_pl_setorial_presente": true,
+    "item3_potencial_consenso_presente": true,
+    "item3_nota_calculado_na_consolidacao": true
+  }
+}

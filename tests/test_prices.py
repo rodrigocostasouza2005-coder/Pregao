@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -1224,3 +1225,70 @@ def test_divida_liquida_ebitda_com_ebitda_positivo_continua_calculando():
         resultado = obter_indicadores("TESTE_DL_EBITDA_POSITIVO")
     assert resultado["divida_liquida"] == 400.0, f"(resultado={resultado})"
     assert resultado["divida_liquida_ebitda"] == 2.0, f"(resultado={resultado})"
+
+
+# ============================================================
+# receita_yoy_pct / lucro_yoy_pct (2026-11-30, item 2 do backlog de
+# lacunas da Visão 360 - docs/lacunas-visao-360-20261126.md): expõe
+# revenueGrowth/earningsGrowth do MESMO tk.info já buscado, zero
+# requisição nova. Validado contra rede real (não mock) em
+# PETR4/VALE3/WEGE3/BBSE3/MELI34 (BDR)/CASH3/AAPL antes de confiar -
+# achado real: BBSE3 trouxe earningsGrowth=-0.0 (variação essencialmente
+# nula, não ausência de dado) e CASH3 trouxe earningsGrowth=7.077
+# (707,7%, efeito real de base de lucro muito pequena no período
+# anterior) - os testes abaixo fixam esses 2 comportamentos.
+# ============================================================
+
+def test_receita_lucro_yoy_pct_convertidos_de_fracao_para_pontos_percentuais():
+    obter_indicadores.clear()
+    info_fake = {"revenueGrowth": 0.324, "earningsGrowth": 0.215}
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("TESTE_CRESCIMENTO_OK")
+    assert resultado["receita_yoy_pct"] == pytest.approx(32.4), f"(resultado={resultado})"
+    assert resultado["lucro_yoy_pct"] == pytest.approx(21.5), f"(resultado={resultado})"
+
+
+def test_lucro_yoy_pct_preserva_variacao_essencialmente_nula_negativa():
+    """Achado real com rede real (BBSE3, 2026-11-30): earningsGrowth
+    pode vir -0.0 - um ponto de dado real ("lucro praticamente estável"),
+    não ausência. Diferente de roe/margem_liquida/margem_ebitda
+    (_pct_ou_none), receita_yoy_pct/lucro_yoy_pct NUNCA tratam 0.0 como
+    ausência - só None vira None."""
+    obter_indicadores.clear()
+    info_fake = {"revenueGrowth": -0.014, "earningsGrowth": -0.0}
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("TESTE_CRESCIMENTO_QUASE_ZERO")
+    assert resultado["receita_yoy_pct"] == pytest.approx(-1.4), f"(resultado={resultado})"
+    assert resultado["lucro_yoy_pct"] is not None, (
+        "earningsGrowth=-0.0 e' dado real (variacao essencialmente nula), nao pode "
+        f"virar None como se a fonte nao tivesse reportado nada (resultado={resultado})"
+    )
+    assert resultado["lucro_yoy_pct"] == pytest.approx(0.0)
+
+
+def test_receita_lucro_yoy_pct_ausentes_viram_none():
+    obter_indicadores.clear()
+    info_fake = {"trailingPE": 10.0}  # sem revenueGrowth/earningsGrowth
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("TESTE_CRESCIMENTO_AUSENTE")
+    assert resultado["receita_yoy_pct"] is None, f"(resultado={resultado})"
+    assert resultado["lucro_yoy_pct"] is None, f"(resultado={resultado})"
+
+
+def test_lucro_yoy_pct_preserva_variacao_extrema_de_base_pequena():
+    """Achado real com rede real (CASH3, 2026-11-30): earningsGrowth=
+    7.077 (707,7%) nao e' erro - e' o efeito de uma base de lucro muito
+    pequena no periodo anterior. Nao filtrado/capado sem criterio."""
+    obter_indicadores.clear()
+    info_fake = {"earningsGrowth": 7.077}
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("TESTE_CRESCIMENTO_EXTREMO")
+    assert resultado["lucro_yoy_pct"] == pytest.approx(707.7), f"(resultado={resultado})"
