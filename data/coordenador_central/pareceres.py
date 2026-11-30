@@ -21,9 +21,28 @@ from data.coordenador_central.dcf import calcular_dcf
 # achado da auditoria de continuação 2026-11-23 - diferente dos ids de
 # ESPECIALISTA de data/coordenador_central/registro.py, que são os
 # nomes das FONTES de dado, não dos analistas do parecer final).
+#
+# "bear_case" (Fase D, docs/auditoria-valuation-autonomo-cenarios-
+# 20261130.md) é adicionado aqui e só aqui - NÃO existe entrada
+# correspondente em registro.py:REGISTRO. Decisão deliberada, não
+# omissão: todo Especialista de registro.py é uma fonte de dado
+# independente, chamável isolada por executor.py com só os kwargs do
+# fluxo (ver executor.py/fluxos.py) - o Bear Case não busca dado
+# nenhum, só reaproveita os CONTRAS e o cenário pessimista que os
+# outros analistas do Comitê já produziram dentro desta mesma função
+# (_parecer_bear_case, abaixo), que só existem DEPOIS que
+# market_researcher/earnings_reviewer/valuation_comparables/model_
+# builder/valuation_reviewer já rodaram. Registrá-lo em registro.py
+# forçaria ou (a) duplicar a lógica de "o que é desfavorável" fora
+# deste módulo (recalculando o que os outros já calcularam - proibido
+# pelo desenho deste especialista), ou (b) uma 2a ordem de execução
+# fora do padrão "todos em paralelo com os mesmos kwargs" que
+# executor.executar_varios modela hoje - infraestrutura paralela nova,
+# o que a Fase D explicitamente proíbe (seção 5 do documento). Ver
+# revisão independente desta PR antes de mudar esta decisão.
 IDS_ANALISTAS_COMITE = (
     "market_researcher", "earnings_reviewer", "valuation_comparables",
-    "model_builder", "valuation_reviewer",
+    "model_builder", "valuation_reviewer", "bear_case",
 )
 
 
@@ -400,6 +419,136 @@ def _parecer_valuation(dados, comparador, research=None):
     }
 
 
+# ============================================================
+# Bear Case Analyst (Fase D, docs/auditoria-valuation-autonomo-
+# cenarios-20261130.md) - especialista adversarial: papel declarado é
+# montar o caso contrário MAIS FORTE contra a recomendação vencedora do
+# Comitê. NUNCA recalcula preço nem inventa indicador - só reaproveita
+# o que os demais analistas desta mesma rodada já calcularam (contras
+# publicados + cenário pessimista do Model Builder). 100% determinístico,
+# zero chamada de IA nesta versão (ponto de partida explícito da Fase D;
+# uma versão com IA real opt-in, seguindo o padrão de sintese_ia.py mas
+# com um prompt que EXPLICITAMENTE pede pra argumentar contra, é escopo
+# futuro, não desta PR).
+# ============================================================
+
+def _coletar_pontos_contrarios(analistas: list) -> list:
+    """Reaproveita os pontos CONTRÁRIOS que cada analista já publicou em
+    `contras` (nunca recalcula indicador nenhum) - 1 entrada por
+    analista+ponto, com atribuição nominal explícita, pra o Bear Case
+    poder citar a origem exata de cada ponto que usa contra a tese.
+    model_builder nunca tem `contras` no próprio dict (ver docstring de
+    ui/coordenador_tab.py:_render_parecer_analista) - `.get` com default
+    vazio cobre isso sem tratamento especial."""
+    coletados = []
+    for analista in analistas:
+        id_ = analista.get("id")
+        for ponto in analista.get("contras") or []:
+            texto = str(ponto).strip()
+            if texto:
+                coletados.append({"especialista": id_, "ponto": texto})
+    return coletados
+
+
+def _parecer_bear_case(analistas: list, modelo: dict, preco_atual, moeda_padrao: str) -> dict:
+    """Monta o parecer do Bear Case Analyst a partir de:
+    1. Os pontos contrários já levantados por market_researcher/
+       earnings_reviewer/valuation_comparables/valuation_reviewer nesta
+       MESMA rodada (ver _coletar_pontos_contrarios) - dado real já
+       calculado, nunca uma leitura nova.
+    2. O cenário PESSIMISTA do Model Builder (DCF de FCFF ou P/VP
+       Gordon, qualquer que tenha rodado) - preço-alvo e upside já
+       calculados por modelagem.py, citados aqui só como "o que precisa
+       ser verdade para o bear case vencer" (nunca recalculados).
+
+    `recomendacao` nunca é COMPRA/VENDA/NEUTRO (a escala comparável de
+    consolidacao.py:_RECOMENDACOES_COMPARAVEIS) - de propósito: este
+    analista é desenhado pra divergir sempre (é o papel dele), então
+    contá-lo em _divergencia_entre_analistas_comite contaminaria a
+    divergência (e, por tabela, _confianca) por DESENHO, não por achado
+    real. Mesma convenção que já isola model_builder ("MODELADO") e
+    valuation_reviewer ("APROVADO"/"COM RESSALVAS") dessa checagem -
+    coberto por teste de regressão em
+    tests/test_coordenador_central_consolidacao.py."""
+    contrarios = _coletar_pontos_contrarios(analistas)
+    cenarios_modelo = modelo.get("cenarios") or {}
+    pessimista = cenarios_modelo.get("pessimista") or {}
+    preco_pessimista = _numero(pessimista.get("preco_alvo"))
+    upside_pessimista = _numero(pessimista.get("upside_pct"))
+    moeda_modelo = modelo.get("moeda") or moeda_padrao or "R$"
+
+    cenario_pessimista_ref = None
+    if preco_pessimista is not None:
+        cenario_pessimista_ref = {
+            "preco_alvo": preco_pessimista, "upside_pct": upside_pessimista,
+            "metodo_valuation": modelo.get("metodo_valuation"), "moeda": moeda_modelo,
+        }
+
+    metodo = (
+        "Reaproveita só pontos contrários e o cenário pessimista já calculados pelos demais especialistas "
+        "desta análise - nunca recalcula preço-alvo nem cria indicador novo. Determinístico, zero IA nesta versão."
+    )
+    rotulo_sem_preco = "Não calcula preço-alvo; usa só números já calculados pelos demais especialistas."
+
+    if not contrarios and cenario_pessimista_ref is None:
+        return {
+            "id": "bear_case", "nome": "Bear Case Analyst",
+            "recomendacao": "INSUFICIENTE",
+            "especialidade": "Caso contrário (adversarial) à recomendação vencedora do Comitê",
+            "metodo": metodo,
+            "vies": "SEM BASE PARA CASO CONTRÁRIO",
+            "tese": ("Nenhum ponto contrário e nenhum cenário pessimista foi calculado pelos demais "
+                     "especialistas nesta rodada - não há base para montar um caso contrário sem recalcular "
+                     "nada, e este analista nunca recalcula."),
+            "pros": [], "contras": [],
+            "preco_alvo": None, "preco_alvo_rotulo": rotulo_sem_preco,
+            "preco_atual": preco_atual,
+            "cenario_pessimista_referencia": None,
+            "fontes": [],
+        }
+
+    pontos_texto = [f"{c['especialista']}: {c['ponto']}" for c in contrarios]
+    partes_tese = [
+        "Caso contrário (bear case) montado exclusivamente com dado e cenário já calculados pelos demais "
+        "especialistas desta análise - este parecer nunca recalcula preço-alvo nem cria indicador novo."
+    ]
+    if pontos_texto:
+        resto = len(pontos_texto) - 5
+        partes_tese.append(
+            f"{len(pontos_texto)} ponto(s) contrário(s) já levantado(s) pelo Comitê pesam contra a tese: "
+            + "; ".join(pontos_texto[:5])
+            + (f" (+{resto} outro(s))." if resto > 0 else ".")
+        )
+    if cenario_pessimista_ref is not None:
+        partes_tese.append(
+            f"No cenário pessimista do modelo, o preço justo cairia para {moeda_modelo} {preco_pessimista:.2f}"
+            + (f" (upside de {upside_pessimista:+.1f}%)" if upside_pessimista is not None else "")
+            + " - já calculado pelo Model Builder, nunca recalculado aqui."
+        )
+    partes_tese.append(
+        "Para o bear case vencer, os pontos acima precisam se confirmar e/ou o cenário pessimista do modelo "
+        "precisar se concretizar; este parecer não estima a probabilidade disso, só reúne o que já pesa contra."
+    )
+
+    fontes = sorted({c["especialista"] for c in contrarios if c.get("especialista")})
+    if cenario_pessimista_ref is not None and "model_builder" not in fontes:
+        fontes.append("model_builder")
+
+    return {
+        "id": "bear_case", "nome": "Bear Case Analyst",
+        "recomendacao": "CASO CONTRÁRIO MONTADO",
+        "especialidade": "Caso contrário (adversarial) à recomendação vencedora do Comitê",
+        "metodo": metodo,
+        "vies": "ADVERSARIAL POR DESENHO",
+        "tese": " ".join(partes_tese),
+        "pros": [], "contras": pontos_texto,
+        "preco_alvo": None, "preco_alvo_rotulo": rotulo_sem_preco,
+        "preco_atual": preco_atual,
+        "cenario_pessimista_referencia": cenario_pessimista_ref,
+        "fontes": fontes,
+    }
+
+
 def _pareceres_research(comparador, memoria, preco_atual):
     por_casa = {}
     for pub in memoria.get("resultados") or []:
@@ -569,6 +718,10 @@ def montar_pareceres(resultados, ticker=None):
             }
         ),
     })
+    # Bear Case roda por último, DEPOIS de todos os demais analistas já
+    # estarem na lista - ele só reaproveita o que eles já publicaram
+    # (ver docstring de _parecer_bear_case), nunca os antecede.
+    analistas.append(_parecer_bear_case(analistas, modelo, preco, fundamentos.get("moeda") or "R$"))
     alvos = [_numero(item.get("preco_alvo")) for item in research]
     alvos = [x for x in alvos if x is not None and x > 0]
     mediana = median(alvos) if len(alvos) >= 2 else None

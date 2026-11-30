@@ -206,7 +206,9 @@ def test_consolidar_monta_pareceres_e_research_com_preco_alvo_atribuido():
     }
     consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
     pareceres = consolidado["pareceres_analistas"]
-    assert len(pareceres["analistas"]) == 5
+    # 5 analistas "clássicos" + bear_case (Fase D) - sempre presente,
+    # mesmo quando sem dado real pra opinar (ver testes dedicados abaixo).
+    assert len(pareceres["analistas"]) == 6
     ids_pareceres = {item["id"] for item in pareceres["analistas"]}
     assert {"model_builder", "valuation_reviewer", "valuation_comparables"} <= ids_pareceres
     assert pareceres["preco_alvo_consenso"]["mediana"] == 26.25
@@ -930,6 +932,147 @@ def test_campos_faltantes_do_dcf_continuam_visiveis_com_fallback_preenchido():
     assert "premissas_dcf" in dcf["campos_faltantes"]
     # o caminho que FUNCIONOU não aparece como bloqueado
     assert "Múltiplo relativo (P/L do setor)" not in caminhos
+
+
+# ============================================================
+# Bear Case Analyst (Fase D, docs/auditoria-valuation-autonomo-
+# cenarios-20261130.md) - especialista adversarial: nunca recalcula
+# preço, só reaproveita contras + cenário pessimista já calculados
+# pelos demais analistas. NUNCA pode entrar em
+# _divergencia_entre_analistas_comite/_confianca - ele é desenhado pra
+# divergir sempre, contaria como achado real de divergência sem ser um.
+# ============================================================
+
+# Mesmo perfil de VALE3/MGLU3 na auditoria original (seção 3.4/3.5 do
+# documento): alavancagem elevada, margem negativa, caixa consumido -
+# várias contras reais do Market Researcher, sem nenhum DCF (model_
+# builder indisponível, igual ao bloqueio real por payout extremo).
+_FUNDAMENTOS_MUITOS_CONTRAS = {
+    "preco": 12.0, "roe": 8.0, "margem_liquida": -4.0,
+    "divida_liquida_ebitda": 4.5, "fluxo_caixa_livre": -50.0, "pl": 9.0,
+}
+
+
+def test_bear_case_aparece_no_payload_consolidado():
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_DIVERGENTES,
+            "comparativo_setorial": _SETORIAL_DIVERGENTE,
+        }),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    analistas = {a["id"]: a for a in consolidado["pareceres_analistas"]["analistas"]}
+    assert "bear_case" in analistas
+    bear = analistas["bear_case"]
+    assert bear["nome"] == "Bear Case Analyst"
+    # nunca recalcula preço-alvo próprio
+    assert bear["preco_alvo"] is None
+    # reaproveita, com atribuição, o contra real já levantado pelo
+    # Valuation (P/L muito acima da mediana setorial => prêmio relativo)
+    assert bear["contras"], "Bear Case deveria ter achado ao menos 1 contra real neste cenário"
+    assert any(p.startswith("valuation_comparables:") for p in bear["contras"])
+    assert "valuation_comparables" in bear["fontes"]
+
+
+def test_bear_case_nunca_entra_na_divergencia_entre_analistas():
+    """Quando todo o resto do Comitê concorda (fundamentos só com boas
+    notícias - nenhum analista levanta contra, nenhum DCF roda), o Bear
+    Case fica sem material e devolve INSUFICIENTE - mas mesmo que
+    tivesse achado algo (ver teste dedicado de agregação de contras
+    acima), sua recomendação nunca está na escala comparável de
+    propósito, então nunca pode aparecer em
+    'divergencias.entre_analistas_comite' nem rebaixar a confiança."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_CONCORDANTES,
+            "comparativo_setorial": _SETORIAL_CONCORDANTE,
+        }),
+        "comparador": _resultado("comparador", evidencias=[{"fonte": "x"}]),
+        "memoria_research": _resultado("memoria_research", evidencias=[{"fonte": "y"}]),
+        "noticias": _resultado("noticias", evidencias=[{"fonte": "z"}]),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    analistas = {a["id"]: a for a in consolidado["pareceres_analistas"]["analistas"]}
+    bear = analistas["bear_case"]
+    # confirma a premissa: Market/Valuation concordam em COMPRA, Bear Case
+    # não é COMPRA/VENDA/NEUTRO (não entra na escala comparável).
+    assert analistas["market_researcher"]["recomendacao"] == "COMPRA"
+    assert analistas["valuation_comparables"]["recomendacao"] == "COMPRA"
+    assert bear["recomendacao"] not in consolidacao._RECOMENDACOES_COMPARAVEIS
+
+    divergencia = consolidado["divergencias"]["entre_analistas_comite"]
+    assert divergencia is not None
+    assert divergencia["divergente"] is False
+    assert "bear_case" not in divergencia["categorias"]
+    # confiança alta (3/4 acionados com evidência) NÃO é rebaixada só
+    # pela presença do Bear Case - mesma asserção de
+    # test_confianca_nao_rebaixa_quando_comite_concorda_mesmo_com_muita_evidencia,
+    # repetida aqui com o Bear Case no payload de propósito.
+    assert consolidado["confianca"]["categoria"] == consolidacao.CONFIANCA_ALTA
+    assert "Rebaixada" not in consolidado["confianca"]["justificativa"]
+
+
+def test_bear_case_insuficiente_quando_nao_ha_ponto_contrario_nem_cenario_pessimista():
+    """Sem nenhum dado de entrada (equivalente a dict vazio), nenhum
+    analista tem contra real e model_builder não roda - o Bear Case
+    afirma INSUFICIENTE (mesma convenção dos demais), nunca inventa um
+    ponto contrário pra preencher o parecer."""
+    consolidado = consolidacao.consolidar({}, ticker="PETR4")
+    bear = next(a for a in consolidado["pareceres_analistas"]["analistas"] if a["id"] == "bear_case")
+    assert bear["recomendacao"] == "INSUFICIENTE"
+    assert bear["contras"] == []
+    assert bear["cenario_pessimista_referencia"] is None
+    assert bear["preco_alvo"] is None
+    # INSUFICIENTE também está fora da escala comparável - reforça o
+    # teste de 0-comparáveis já existente mais acima.
+    assert bear["recomendacao"] not in consolidacao._RECOMENDACOES_COMPARAVEIS
+
+
+def test_bear_case_usa_cenario_pessimista_do_model_builder_sem_recalcular():
+    """Quando o Model Builder tem DCF/P-VP Gordon completo, o Bear Case
+    cita o cenário PESSIMISTA já calculado - mesmos números, nunca um
+    2o cálculo de preço-alvo."""
+    resultados = {
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": True, "metodo_valuation": "DCF_FCFF", "moeda": "R$",
+            "cenarios": {
+                "pessimista": {"preco_alvo": 20.0, "upside_pct": -20.0},
+                "base": {"preco_alvo": 30.0, "upside_pct": 20.0},
+                "otimista": {"preco_alvo": 40.0, "upside_pct": 60.0},
+            },
+        }),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    bear = next(a for a in consolidado["pareceres_analistas"]["analistas"] if a["id"] == "bear_case")
+    assert bear["cenario_pessimista_referencia"]["preco_alvo"] == 20.0
+    assert bear["cenario_pessimista_referencia"]["upside_pct"] == -20.0
+    assert bear["cenario_pessimista_referencia"]["metodo_valuation"] == "DCF_FCFF"
+    assert bear["preco_alvo"] is None, "Bear Case nunca publica preço-alvo próprio"
+    assert "R$ 20.00" in bear["tese"]
+    assert "model_builder" in bear["fontes"]
+    assert bear["recomendacao"] == "CASO CONTRÁRIO MONTADO"
+
+
+def test_bear_case_agrega_varios_contras_reais_perfil_vale3_mglu3():
+    """Perfil equivalente ao achado real da auditoria original (VALE3/
+    MGLU3: alavancagem elevada, margem negativa, caixa consumido, sem
+    DCF por bloqueio metodológico) - o Bear Case deve agregar MÚLTIPLOS
+    contras reais já levantados pelo Market Researcher, com atribuição,
+    sem recalcular nenhum deles."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_MUITOS_CONTRAS,
+        }),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="VALE3")
+    analistas = {a["id"]: a for a in consolidado["pareceres_analistas"]["analistas"]}
+    assert analistas["market_researcher"]["recomendacao"] == "VENDA"
+    bear = analistas["bear_case"]
+    assert len(bear["contras"]) >= 2
+    assert all(p.startswith("market_researcher:") for p in bear["contras"])
+    assert bear["cenario_pessimista_referencia"] is None, "sem model_builder nesta rodada, nenhuma referência inventada"
+    assert bear["recomendacao"] == "CASO CONTRÁRIO MONTADO"
+    assert bear["recomendacao"] not in consolidacao._RECOMENDACOES_COMPARAVEIS
 
 
 def test_referencia_duplicada_e_marcada_para_nao_virar_dois_metodos():

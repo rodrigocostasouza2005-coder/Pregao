@@ -300,6 +300,26 @@ def _extrair_radar_x(bruto: dict) -> dict:
 
 # ============================================================
 # REGISTRO
+#
+# Nota (Fase D, docs/auditoria-valuation-autonomo-cenarios-20261130.md):
+# o especialista "Bear Case Analyst" (papel adversarial - monta o caso
+# contrário mais forte contra a tese vencedora do Comitê) existe no
+# PREGÃO, mas DELIBERADAMENTE não tem entrada aqui. Ele vive só em
+# data/coordenador_central/pareceres.py:_parecer_bear_case, registrado
+# em pareceres.py:IDS_ANALISTAS_COMITE. Motivo: todo Especialista deste
+# catálogo é uma fonte de dado independente, chamável isolada por
+# executor.py com só os kwargs do fluxo (ver executor.py/fluxos.py) -
+# o Bear Case não busca dado nenhum, só reaproveita os CONTRAS e o
+# cenário pessimista que os OUTROS analistas do Comitê já produziram
+# dentro de montar_pareceres(), que só existem depois que eles já
+# rodaram. Forçar uma entrada aqui exigiria ou duplicar a lógica de "o
+# que é desfavorável" fora de pareceres.py (recalculando o que os
+# outros já calcularam - proibido pelo desenho deste especialista), ou
+# uma 2a ordem de execução fora do padrão "todos em paralelo com os
+# mesmos kwargs" que executar_varios modela hoje - infraestrutura
+# paralela nova, que a Fase D explicitamente proíbe (seção 5 do
+# documento). Decisão tomada sem aprovação prévia do Rodrigo - revisão
+# independente desta PR deve confirmar ou reverter.
 # ============================================================
 
 REGISTRO: dict = {
