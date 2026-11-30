@@ -411,12 +411,23 @@ def test_fluxo_sem_premissas_pula_model_builder_mas_resto_da_cadeia_continua_rea
     valuation_reviewer deixaram de ser "pulados" quando nenhuma premissa
     manual é passada - agora SEMPRE tentam premissas automáticas (CAPM +
     crescimento sustentável, ver data/coordenador_central/
-    premissas_automaticas.py). Como esta fixture não tem beta/payout_ratio,
-    o resultado seguinte continua disponivel=False, mas por motivo_bloqueio
-    REAL (dado faltando), não mais por "pulado" - e por isso agora conta
-    de verdade pro status do fluxo (PARCIAL, não CONCLUIDA). Curva ANBIMA/
-    Focus IPCA mockadas (retornam None) só pra manter este teste sem rede
-    real - o motivo de bloqueio final ainda é o beta/payout ausente."""
+    premissas_automaticas.py). Isso teve um efeito colateral real: o
+    bloqueio por dado ausente (beta/payout indisponíveis, curva ANBIMA
+    indisponível) passou a contar contra a conclusão do fluxo, igual
+    qualquer outra indisponibilidade real - a taxa de CONCLUIDA do
+    Comitê Noturno caiu de verdade em produção por causa disso (ver PR de
+    2026-11-30).
+
+    2026-11-30 (correção): o motivo_bloqueio aqui é DADO_AUSENTE (curva
+    ANBIMA mockada pra None + beta/payout ausentes nesta fixture, não uma
+    rejeição do modelo com dado presente) - model_builder/
+    valuation_reviewer voltam a ser marcados "pulado" (mesmo padrão de
+    antes da PR #373) e NÃO contam contra o status: CONCLUIDA, não
+    PARCIAL. O resultado real (disponivel=False, motivo_indisponivel)
+    continua no payload, sem nada escondido da tela - só a flag "pulado"
+    é adicionada. Curva ANBIMA/Focus IPCA mockadas (retornam None) só pra
+    manter este teste sem rede real - o motivo de bloqueio final ainda é
+    o beta/payout/curva ausente."""
     cliente = _FakeCliente()
     with patch.object(persistencia, "obter_cliente", return_value=cliente), \
          patch.object(executor, "obter_especialista", side_effect=_obter_especialista_com_fixtures), \
@@ -424,10 +435,11 @@ def test_fluxo_sem_premissas_pula_model_builder_mas_resto_da_cadeia_continua_rea
         consolidado = fluxos.analisar_ticker(TICKER)
 
     visao = consolidado["visao_especialistas"]
-    assert "pulado" not in visao["model_builder"]
+    assert visao["model_builder"]["pulado"] is True
     assert visao["model_builder"]["disponivel"] is False
-    assert "pulado" not in visao["valuation_reviewer"]
-    assert consolidado["status_execucao"] == "PARCIAL"
+    assert visao["model_builder"]["motivo_indisponivel"]  # motivo real, não escondido
+    assert visao["valuation_reviewer"]["pulado"] is True
+    assert consolidado["status_execucao"] == "CONCLUIDA"
     sinal = consolidado["sinal_comite"]
     assert sinal["sinal"] in {"COMPRA", "VENDA", "NEUTRO", "INSUFICIENTE"}
     # Sem DCF, o preço-alvo do cabeçalho cai pro fallback mecânico de P/L
