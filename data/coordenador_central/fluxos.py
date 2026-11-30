@@ -17,8 +17,9 @@ fonte de dado do comparador) e só gastaria uma chamada sem benefício."""
 
 import time
 
+import config
 from data import market_researcher
-from data.coordenador_central import consolidacao, executor, persistencia
+from data.coordenador_central import consolidacao, executor, persistencia, premissas_automaticas
 from data.coordenador_central import sintese_ia as sintese_ia_comite
 
 # Achado real (auditoria híbrida 2026-11-13, teste ponta a ponta com
@@ -124,21 +125,40 @@ def _moeda_normalizada(valor) -> str | None:
     return aliases.get(texto)
 
 
-def _anexar_premissas_dcf(resultados: dict, premissas_usuario: dict | None) -> None:
-    """Combina taxas manuais com dados observados e dívida líquida reportada.
+def _anexar_premissas_dcf(resultados: dict, premissas_usuario: dict | None, ticker: str = "") -> None:
+    """Combina taxas manuais com dados observados e dívida líquida reportada
+    - OU, quando nenhuma premissa manual foi informada, monta premissas
+    100% automáticas (ver abaixo). FCF e valor de mercado/cotação vêm dos
+    fundamentos do yfinance. Para dívida líquida, prioriza o balanço
+    consolidado da CVM (valores já convertidos pelo Earnings Reviewer para
+    reais absolutos) quando a moeda reportada coincide com a moeda da
+    cotação. Só usa EBITDA × alavancagem do yfinance como fallback
+    explícito quando a moeda também está confirmada. Nunca mistura moedas
+    nem trata FCF YTD como TTM.
 
-    FCF e valor de mercado/cotação vêm dos fundamentos do yfinance. Para
-    dívida líquida, prioriza o balanço consolidado da CVM (valores já
-    convertidos pelo Earnings Reviewer para reais absolutos) quando a
-    moeda reportada coincide com a moeda da cotação. Só usa EBITDA ×
-    alavancagem do yfinance como fallback explícito quando a moeda também
-    está confirmada. Nunca mistura moedas nem trata FCF YTD como TTM.
-    """
-    if not isinstance(premissas_usuario, dict):
-        return
+    `premissas_usuario is None` (2026-11-29, premissas automáticas sempre
+    presentes): nenhum analista digitou nada - caminho real de
+    jobs/comite_noturno.py (nunca passa premissas_dcf) e da UI quando o
+    analista não marca "Calcular DCF". Antes desta missão, isso deixava
+    `dados["premissas_dcf"]` ausente e model_builder era marcado "pulado"
+    (ver analisar_ticker) - toda análise persistida ficava sem preço-alvo
+    próprio. Agora monta as premissas automaticamente (CAPM + crescimento
+    sustentável, ver data/coordenador_central/premissas_automaticas.py),
+    escolhendo DCF de FCFF ou P/VP Gordon pelo setor (mesma classificação
+    de valuation_setorial.metodo_adequado) - nunca um número ad-hoc por
+    ticker, e `motivo_bloqueio` real quando o dado necessário faltar."""
     analise = resultados.get("analise_ticker") or {}
     dados = analise.get("dados") or {}
     fundamentos = dados.get("fundamentos") or {}
+
+    if premissas_usuario is None:
+        automatico = premissas_automaticas.montar_premissas_automaticas(
+            ticker, fundamentos, fundamentos.get("setor"), config.IBOVESPA_SETORES.get((ticker or "").upper()),
+        )
+        dados["premissas_dcf"] = automatico["premissas"]
+        analise["dados"] = dados
+        resultados["analise_ticker"] = analise
+        return
     fcf = fundamentos.get("fluxo_caixa_livre")
     ebitda = fundamentos.get("ebitda")
     alavancagem = fundamentos.get("divida_liquida_ebitda")
@@ -263,38 +283,25 @@ def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: 
             ["analise_ticker", "comparador", "memoria_research", "noticias", "catalisadores", "resultados_corporativos"],
             ticker=ticker, timeout_seg=_TIMEOUT_GRUPO_PRINCIPAL_SEG,
         )
-        _anexar_premissas_dcf(resultados, premissas_dcf)
+        _anexar_premissas_dcf(resultados, premissas_dcf, ticker=ticker)
         dados_analise = (resultados.get('analise_ticker') or {}).get('dados') or {}
         fundamentos = dados_analise.get('fundamentos') or {}
         premissas_modelo = dados_analise.get('premissas_dcf')
+        # 2026-11-29 (premissas automáticas sempre presentes): model_builder/
+        # valuation_reviewer deixaram de ser marcados "pulado" quando
+        # `premissas_dcf` (ESTA chamada) é None - esse caminho agora SEMPRE
+        # tem premissas (automáticas, via _anexar_premissas_dcf acima), não
+        # mais ausência por design. disponivel=False a partir de agora
+        # significa dado real faltando (beta/ROE/payout/curva de juros/
+        # Focus IPCA indisponíveis, ou moeda incompatível) - uma falha real
+        # que deve contar pro status do fluxo (CONCLUIDA/PARCIAL), mesmo
+        # padrão de qualquer outro especialista deste pipeline. Efeito
+        # colateral esperado e documentado na PR: a taxa de PARCIAL do
+        # Comitê Noturno passa a refletir também a cobertura real dessas
+        # fontes macro/fundamentais, não só a disponibilidade dos demais
+        # especialistas.
         resultado_model_builder = executor.executar_especialista('model_builder', ticker=ticker, premissas_dcf=premissas_modelo, preco_atual=fundamentos.get('preco'))
         resultado_valor = executor.executar_especialista('valuation_reviewer', ticker=ticker, model_builder=resultado_model_builder.get('dados') or {})
-        if premissas_dcf is None:
-            # Nenhuma premissa de DCF foi fornecida a ESTA chamada (nem
-            # pelo job noturno - jobs/comite_noturno.py nunca passa
-            # premissas_dcf -, nem pela UI quando o analista não marca
-            # "Calcular DCF" em ui/coordenador_tab.py:render_analisar).
-            # O motor (data/coordenador_central/dcf.py) corretamente se
-            # recusa a inventar WACC/crescimento, então model_builder e
-            # valuation_reviewer SEMPRE voltam disponivel=False neste
-            # caminho - não por falha, mas por design. Sem este marcador,
-            # _status_fluxo (abaixo) rebaixava TODA análise sem DCF
-            # manual para PARCIAL, inclusive numa noite perfeita do
-            # comitê noturno, por um motivo esperado e correto, não uma
-            # falha real. "pulado" é o mesmo padrão já usado acima
-            # (_especialista_pulado/comparar_casas) para memoria_research
-            # sem cobertura: não conta como "acionado" no status do
-            # fluxo nem na telemetria agregada de metricas_especialistas
-            # (ver persistencia.py) - os dados/motivo originais (ex.:
-            # "Premissas DCF explícitas não fornecidas...") continuam
-            # intactos e visíveis no resultado consolidado; só muda a
-            # classificação do fluxo. Quando o usuário FORNECE premissas
-            # (mesmo que incompletas/bloqueadas por moeda incompatível),
-            # premissas_dcf não é None aqui e o resultado continua
-            # contando de verdade para PARCIAL - só o caminho "nunca
-            # pedi DCF" é tratado como skip.
-            resultado_model_builder = {**resultado_model_builder, "pulado": True}
-            resultado_valor = {**resultado_valor, "pulado": True}
         resultados['model_builder'] = resultado_model_builder
         resultados['valuation_reviewer'] = resultado_valor
         telemetria_ok = _registrar_execucoes(analise_id, resultados)

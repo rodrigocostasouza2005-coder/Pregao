@@ -305,6 +305,73 @@ CENARIO_GLOBAL = {
     "VIX": "^VIX",
 }
 
+# --- Premissas automáticas de valuation (CAPM + crescimento sustentável) -
+# missão "premissas automáticas sempre presentes" (2026-11-29): o DCF
+# (data/coordenador_central/dcf.py) e o modelo setorial Gordon P/VP
+# (data/coordenador_central/valuation_setorial.py) exigem premissas
+# manuais (WACC/g/Ke) que, antes desta missão, só existiam quando um
+# analista digitava na tela - o job noturno (jobs/comite_noturno.py)
+# nunca passava nenhuma, então `sinal_comite` persistido nunca tinha
+# preço-alvo próprio. Ver data/coordenador_central/premissas_automaticas.py
+# pro motor que usa estas constantes.
+#
+# ERP_BRASIL: prêmio de risco de mercado Brasil (equity risk premium
+# TOTAL, mercado maduro + risco-país), CONSTANTE documentada e
+# atualizada manualmente - NUNCA recalculada por análise/ticker (Rodrigo
+# aprova este número 1x, não a cada ticker).
+#
+# Fonte: Aswath Damodaran (NYU Stern) - dataset "Country Default Spreads
+# and Risk Premiums", arquivo ctrypremJuly26.xlsx, baixado e lido
+# diretamente (sessão real de rede, sem bloqueio, 2026-11-29) a partir de
+# https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datacurrent.html
+# (seção "Discount Rate Estimation" -> "Risk Premiums for Other
+# Markets"). Vintage "Date of update: 2026-07-01" (planilha registra
+# correção de default spreads em 2026-07-09) - é a atualização mais
+# recente que Damodaran havia publicado até a data da coleta; a página
+# HTML companion (ctryprem.html) ainda mostrava uma versão de janeiro/2026
+# desatualizada nessa mesma data, por isso a planilha (não a página) foi
+# a fonte usada.
+#
+# Linha "Brazil" da aba "ERPs by country" da planilha, classificação por
+# RATING (Moody's) - metodologia-padrão/headline de Damodaran, não a
+# variante por CDS:
+#   Moody's rating: Ba1
+#   Default spread (rating-based): 1,9932%
+#   Country Risk Premium (CRP): 3,0984% (≈ 3,10%)
+#   Prêmio de mercado maduro implícito (S&P 500, líquido do default
+#   spread dos EUA): 4,20%
+#   Total Equity Risk Premium Brasil = 4,20% + 3,10% = 7,2984% (≈ 7,30%)
+#
+# ERP_BRASIL já é o TOTAL (mercado maduro + CRP), em decimal, pronto pra
+# usar direto no CAPM: Ke = Rf + beta × ERP_BRASIL - não soma mais nada
+# por cima.
+ERP_BRASIL = 0.0730
+ERP_BRASIL_FONTE = "Aswath Damodaran (NYU Stern) — Country Default Spreads and Risk Premiums (ctrypremJuly26.xlsx)"
+ERP_BRASIL_DATA_BASE = "atualização de 2026-07-01 (default spreads corrigidos em 2026-07-09)"
+ERP_BRASIL_METODOLOGIA = (
+    "ERP total Brasil = prêmio de mercado maduro implícito do S&P 500 (4,20%) + country risk premium "
+    "de Brasil por rating Moody's Ba1 (3,10%, default spread de 1,99% escalado pela volatilidade "
+    "relativa do mercado de ações). Constante fixa do projeto (não recalculada por ticker) até Rodrigo "
+    "aprovar uma atualização."
+)
+
+# --- Crescimento real (acima da inflação) usado como piso do teto macro
+# de crescimento sustentável automático (ver premissas_automaticas.py) -
+# ESCOLHA CONSERVADORA DOCUMENTADA, não um dado calculado: estimativas de
+# crescimento real de longo prazo de uma economia madura/estável giram
+# tipicamente entre 1,5% e 2,5% a.a.; 1,5% é o extremo conservador dessa
+# faixa, escolhido de propósito pra nunca inflar o valor terminal
+# automático de nenhum ticker. Rodrigo aprova esta escolha 1x.
+CRESCIMENTO_REAL_TETO_PADRAO = 0.015
+
+# --- Banda (± pontos percentuais) em torno do crescimento sustentável
+# automático (g_base) usada pra montar os cenários otimista/pessimista
+# automáticos do DCF e do modelo setorial - escolha simples e
+# documentada (não um dado calculado), no mesmo espírito dos
+# passos_wacc/passos_crescimento já usados em
+# dcf.py:calcular_sensibilidade_dcf.
+BANDA_CENARIOS_G_PP = 0.01
+
 # --- Velocidade do letreiro animado da ticker tape (pixels por segundo) --
 VELOCIDADES_TICKER_TAPE = {"LENTA": 25, "NORMAL": 50, "RAPIDA": 80}
 

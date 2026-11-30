@@ -94,7 +94,7 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 import config
-from data.coordenador_central import valuation_setorial
+from data.coordenador_central import premissas_automaticas, valuation_setorial
 from data.coordenador_central.persistencia import listar_analises_por_ticker, obter_analise
 from data.market_makers import contexto_ticker
 from data.prices import obter_cotacao, obter_indicadores
@@ -1546,23 +1546,42 @@ def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict, perfil: dict 
                  "não reportou os dois nesta consulta.")
         return True
 
-    st.markdown(
-        "<div class='v360-nota'>Informe as duas premissas e o múltiplo justo é calculado na hora. "
-        "Como no DCF, o PREGÃO não assume custo de capital próprio nem crescimento perpétuo: "
-        "sem as duas, nada é estimado.</div>",
-        unsafe_allow_html=True,
-    )
+    # Sugestão automática (2026-11-29, premissas automáticas sempre
+    # presentes): CAPM (Ke) + crescimento sustentável (g) - ver
+    # data/coordenador_central/premissas_automaticas.py. Só PRÉ-POPULA os
+    # campos (editáveis, igual sempre foram); o cálculo abaixo continua
+    # usando o que está nos campos, nunca o valor automático direto - o
+    # analista sempre pode sobrescrever.
+    sugestao_pvp = premissas_automaticas.montar_premissas_pvp_gordon(ticker, linha or {})
+    ke_sugerido = sugestao_pvp.get("ke")
+    g_sugerido = sugestao_pvp.get("g")
+    if sugestao_pvp.get("motivo_bloqueio"):
+        st.markdown(
+            "<div class='v360-nota'>Sugestão automática indisponível para pré-popular os campos: "
+            f"{html.escape(str(sugestao_pvp['motivo_bloqueio']))} Informe as duas premissas manualmente "
+            "e o múltiplo justo é calculado na hora.</div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            "<div class='v360-nota'>Campos pré-preenchidos com a sugestão automática (CAPM: Rf da curva "
+            "ANBIMA de 5 anos + beta do PREGÃO + ERP Damodaran; g: ROE × (1 − payout), travado pela "
+            "expectativa Focus de IPCA + crescimento real conservador) - edite se quiser.</div>",
+            unsafe_allow_html=True,
+        )
     with st.container(key=f"v360_pvp_{ticker}"):
         colunas = st.columns(2)
         ke = colunas[0].number_input(
-            "Custo de capital próprio / Ke (% a.a., premissa sua)", value=None, step=0.5,
+            "Custo de capital próprio / Ke (% a.a., sugestão automática - edite se quiser)",
+            value=round(ke_sugerido * 100, 2) if isinstance(ke_sugerido, (int, float)) else None, step=0.5,
             key=f"v360_pvp_ke_{ticker}",
-            help="Obrigatório - o PREGÃO nunca assume um valor padrão.",
+            help="Pré-preenchido com Ke via CAPM quando o dado real está disponível - nunca um padrão fixo.",
         )
         g = colunas[1].number_input(
-            "Crescimento perpétuo / g (% a.a., premissa sua)", value=None, step=0.25,
+            "Crescimento perpétuo / g (% a.a., sugestão automática - edite se quiser)",
+            value=round(g_sugerido * 100, 2) if isinstance(g_sugerido, (int, float)) else None, step=0.25,
             key=f"v360_pvp_g_{ticker}",
-            help="Obrigatório - o PREGÃO nunca assume um valor padrão.",
+            help="Pré-preenchido com o crescimento sustentável automático quando o dado real está disponível - nunca um padrão fixo.",
         )
         if ke is None or g is None:
             st.caption("Informe Ke e g para calcular o múltiplo justo e o preço justo por ação.")

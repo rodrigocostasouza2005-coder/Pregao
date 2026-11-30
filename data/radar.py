@@ -300,6 +300,13 @@ def linha_valuation(ticker: str) -> dict:
         "pvp": ind.get("pvp"),
         "dividend_yield": ind.get("dividend_yield"),
         "roe": ind.get("roe"),
+        # beta/payout_ratio (2026-11-29, premissas automaticas de valuation -
+        # ver data/coordenador_central/premissas_automaticas.py): ja'
+        # calculados/buscados por obter_indicadores so' pra uso interno
+        # (beta) ou nao expostos ainda (payout_ratio) - mesmo dedup de
+        # ebitda/fluxo_caixa_livre acima, zero chamada nova ao yfinance.
+        "beta": ind.get("beta"),
+        "payout_ratio": ind.get("payout_ratio"),
         "margem_liquida": ind.get("margem_liquida"),
         "divida_liquida_ebitda": ind.get("divida_liquida_ebitda"),
         "valor_mercado": ind.get("valor_mercado"),

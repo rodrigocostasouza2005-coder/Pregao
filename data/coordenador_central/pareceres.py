@@ -484,16 +484,22 @@ def montar_pareceres(resultados, ticker=None):
     alvo_base = _numero(cenario_base_modelo.get("preco_alvo"))
     analistas.append({
         "id": "model_builder", "nome": "Model Builder",
-        "especialidade": "Projeção financeira e DCF em três cenários",
+        "especialidade": "Projeção financeira e valuation em três cenários",
         "recomendacao": "MODELADO" if modelo.get("disponivel") else "INSUFICIENTE",
         "vies": "MODELO DISPONÍVEL" if modelo.get("disponivel") else "SEM PREMISSAS SUFICIENTES",
-        "tese": modelo.get("motivo") or modelo.get("metodo") or "DCF indisponível.",
+        "tese": modelo.get("motivo") or modelo.get("metodo") or "Modelo de valuation indisponível.",
         # Mesma regra do parecer de valuation acima: rótulo de método só
         # existe junto do preço que ele descreve (revisão da PR #372).
         "preco_alvo": alvo_base,
         "preco_alvo_rotulo": (
             "Preço-alvo do cenário-base calculado pelo Model Builder." if alvo_base is not None else None
         ),
+        # metodo_valuation (2026-11-29, premissas automáticas): DCF_FCFF ou
+        # PVP_GORDON (ver data/coordenador_central/valuation_setorial.py) -
+        # a UI (ui/coordenador_tab.py) usa este campo pra escolher o layout
+        # certo (FCF/WACC do DCF x ROE/Ke/VPA do P/VP Gordon), sem adivinhar
+        # pelo formato das premissas.
+        "metodo_valuation": modelo.get("metodo_valuation"),
         "cenarios": cenarios, "premissas": modelo.get("premissas") or {},
         "sensibilidade": modelo.get("sensibilidade"),
         "moeda": modelo.get("moeda"), "data_base": modelo.get("data_base"),
@@ -526,12 +532,13 @@ def montar_pareceres(resultados, ticker=None):
     analistas.append({
         "id": "valuation_reviewer", "nome": "Valuation Reviewer",
         "especialidade": "Revisão independente de cenários, premissas e sensibilidade",
-        "metodo": "Reexecuta a auditoria sobre o DCF já calculado pelo Model Builder: confere a ordem "
-                  "pessimista ≤ base ≤ otimista, a rastreabilidade das premissas (fonte/data-base) e a "
-                  "disponibilidade da matriz de sensibilidade - nunca recalcula com premissas próprias.",
+        "metodo": "Reexecuta a auditoria sobre o valuation já calculado pelo Model Builder: confere a ordem "
+                  "pessimista ≤ base ≤ otimista, a rastreabilidade das premissas (fonte/data-base) e, pro DCF "
+                  "de FCFF, a disponibilidade da matriz de sensibilidade - nunca recalcula com premissas próprias.",
         "recomendacao": "APROVADO" if revisao_disponivel and aprovado else "COM RESSALVAS" if revisao_disponivel else "INSUFICIENTE",
         "vies": "APROVADO" if revisao_disponivel and aprovado else "REVISÃO COM RESSALVAS" if revisao_disponivel else "REVISÃO INDISPONÍVEL",
         "tese": tese_revisor,
+        "metodo_valuation": modelo.get("metodo_valuation"),
         "pros": ["Nenhuma inconsistência encontrada na revisão independente."] if revisao_disponivel and not achados else [],
         "contras": [f"{a.get('tipo')}: {a.get('descricao')}" for a in achados if isinstance(a, dict)],
         "preco_alvo": alvo_base,
@@ -542,10 +549,15 @@ def montar_pareceres(resultados, ticker=None):
         "preco_atual": preco, "upside_pct": upside_base_modelo,
         "moeda": modelo.get("moeda"),
         "achados": achados, "limitacoes": limitacoes,
+        # "dcf" (nome legado, mantido - lido por
+        # ui/coordenador_tab.py:_render_parecer_valuation_reviewer): guarda
+        # o valuation do Model Builder sob revisão, seja DCF de FCFF ou
+        # P/VP Gordon (ver metodo_valuation dentro dele).
         "dcf": (
             {
                 "disponivel": True,
                 "moeda": modelo.get("moeda"),
+                "metodo_valuation": modelo.get("metodo_valuation"),
                 "fonte_premissas": modelo.get("fonte_premissas"),
                 "data_base": modelo.get("data_base"),
                 "cenarios": cenarios,
@@ -553,7 +565,7 @@ def montar_pareceres(resultados, ticker=None):
             } if revisao_disponivel else {
                 "disponivel": False,
                 "campos_faltantes": modelo.get("campos_faltantes") or [],
-                "motivo": revisao.get("motivo") or modelo.get("motivo") or "DCF do Model Builder indisponível para revisão.",
+                "motivo": revisao.get("motivo") or modelo.get("motivo") or "Valuation do Model Builder indisponível para revisão.",
             }
         ),
     })

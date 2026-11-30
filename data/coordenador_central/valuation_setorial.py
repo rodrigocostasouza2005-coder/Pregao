@@ -153,9 +153,6 @@ def calcular_pvp_justo_gordon(premissas: dict | None, preco_atual=None) -> dict:
         explícito em vez de um preço negativo na tela.
     """
     p = premissas if isinstance(premissas, dict) else {}
-    obrigatorias = ("roe", "ke", "g", "vpa")
-    valores = {chave: _num(p.get(chave)) for chave in obrigatorias}
-    faltantes = [chave for chave, valor in valores.items() if valor is None]
     base = {
         "metodo": METODO_PVP_GORDON,
         "descricao": _DESCRICAO_METODO[METODO_PVP_GORDON],
@@ -163,6 +160,17 @@ def calcular_pvp_justo_gordon(premissas: dict | None, preco_atual=None) -> dict:
         "data_base": p.get("data_base"),
         "moeda": p.get("moeda") or "moeda da cotação",
     }
+    # Mesmo padrão de dcf.py: quando quem montou as premissas (ex.:
+    # data/coordenador_central/premissas_automaticas.py) já identificou um
+    # motivo REAL e específico pra não calcular (ex.: beta/curva de juros/
+    # Focus IPCA indisponível), esse motivo chega aqui pronto - este motor
+    # nunca inventa um "campos_faltantes" genérico por cima de um motivo
+    # mais específico que já existia antes mesmo de montar roe/ke/g/vpa.
+    if p.get("motivo_bloqueio"):
+        return {**base, "disponivel": False, "campos_faltantes": [], "motivo": str(p["motivo_bloqueio"])}
+    obrigatorias = ("roe", "ke", "g", "vpa")
+    valores = {chave: _num(p.get(chave)) for chave in obrigatorias}
+    faltantes = [chave for chave, valor in valores.items() if valor is None]
     if faltantes:
         return {
             **base, "disponivel": False, "campos_faltantes": faltantes,

@@ -39,9 +39,11 @@ from datetime import datetime, timezone
 import streamlit as st
 
 import config
-from data.coordenador_central import execucoes_agendadas, fluxos, persistencia
+from data.coordenador_central import execucoes_agendadas, fluxos, persistencia, premissas_automaticas
 from data.coordenador_central.dcf import calcular_sensibilidade_dcf
 from data.coordenador_central.registro import listar_especialistas
+from data.coordenador_central.valuation_setorial import METODO_PVP_GORDON, metodo_adequado
+from data.radar import linha_valuation
 from data.empresa_perfil import obter_perfil_empresa
 from data.prices import obter_nome_yf
 from ui.design_system import (
@@ -647,11 +649,20 @@ def _render_metricas_preco_alvo(sinal: dict):
     preco_atual = sinal.get("preco_atual")
     data_referencia = _fmt_data(sinal.get("preco_atual_consultado_em"))
     rotulo_preco_atual = "Preço atual" + (f" · {data_referencia}" if data_referencia != "—" else "")
+    # 2026-11-29 (premissas automáticas sempre presentes, modelo setorial):
+    # o rótulo descreve o método REAL usado - "(DCF)" só faz sentido pro
+    # DCF de FCFF; banco/seguradora usa P/VP justificado de Gordon (ver
+    # consolidacao.py:metodo_valuation_modelo e
+    # data/coordenador_central/valuation_setorial.py).
+    rotulo_alvo_modelo = (
+        "Alvo — Model Builder (P/VP Gordon)" if sinal.get("metodo_valuation_modelo") == METODO_PVP_GORDON
+        else "Alvo — Model Builder (DCF)"
+    )
     st.markdown(
         f"<div class='coord-metricas'>"
         f"<div class='coord-metrica'><div class='coord-metrica-valor'>{_moeda_html(preco_atual, moeda_modelo, fallback='dado insuficiente')}</div><div class='coord-metrica-rotulo'>{html.escape(rotulo_preco_atual)}</div></div>"
         f"<div class='coord-metrica'><div class='coord-metrica-valor'>{html.escape(str(sinal.get('score') if sinal.get('score') is not None else '—'))}</div><div class='coord-metrica-rotulo'>Score do sinal quantitativo</div></div>"
-        f"<div class='coord-metrica'><div class='coord-metrica-valor'>{_moeda_html(alvo_modelo, moeda_modelo, fallback='não calculado')}</div><div class='coord-metrica-rotulo'>Alvo — Model Builder (DCF)</div></div>"
+        f"<div class='coord-metrica'><div class='coord-metrica-valor'>{_moeda_html(alvo_modelo, moeda_modelo, fallback='não calculado')}</div><div class='coord-metrica-rotulo'>{html.escape(rotulo_alvo_modelo)}</div></div>"
         f"<div class='coord-metrica'><div class='coord-metrica-valor'>{variacao_html(upside_modelo) if isinstance(upside_modelo, (int, float)) else '—'}</div><div class='coord-metrica-rotulo'>Potencial sobre a cotação</div></div>"
         f"<div class='coord-metrica'><div class='coord-metrica-valor'>{_moeda_html(alvo_pl, moeda_modelo, fallback='não calculado')}</div><div class='coord-metrica-rotulo'>Alvo — P/L setorial</div></div>"
         f"<div class='coord-metrica'><div class='coord-metrica-valor'>{_moeda_html(alvo_consenso, moeda_modelo, fallback='não disponível')}</div><div class='coord-metrica-rotulo'>Consenso das casas de research</div></div>"
@@ -933,6 +944,52 @@ def render_perfil_empresa_tab(ticker: str):
         _render_perfil_noticias(perfil)
 
 
+def _render_parecer_model_builder_pvp_gordon(analista: dict, cenarios_modelo: dict, premissas_modelo: dict, moeda_modelo: str):
+    """Bloco do Model Builder pra instituição financeira/seguradora (P/VP
+    justificado de Gordon - ver data/coordenador_central/
+    valuation_setorial.py) - layout próprio, sem FCF/WACC/sensibilidade
+    (que não existem nesse método): ROE, Ke, g sustentável, VPA e o P/VP
+    justo que resulta deles, cada um com a mesma banda de cenários
+    (pessimista/base/otimista) do DCF."""
+    subtitulo("Por que P/VP justificado, não DCF")
+    st.caption(
+        "Instituição financeira/seguradora: dívida líquida é insumo da operação (captação, provisões "
+        "técnicas), não financiamento de ativo produtivo, e o fluxo de caixa livre não tem o significado "
+        "de FCFF - ver data/coordenador_central/valuation_setorial.py. O preço justo acima vem de "
+        "P/VP justo = (ROE − g) ÷ (Ke − g), aplicado ao valor patrimonial por ação."
+    )
+
+    subtitulo("Dados e premissas adotadas")
+    st.caption(
+        f"Fonte: {analista.get('fontes') or ['Não informada']} · "
+        f"Data-base: {analista.get('data_base') or 'Não informada'} · "
+        "Método: P/VP justificado por rentabilidade (Gordon). Valores na moeda/unidade dos dados de origem."
+    )
+    itens_premissas = [
+        ("ROE sustentável", _pct_html(premissas_modelo.get("roe"))),
+        ("Custo de capital próprio (Ke)", _pct_html(premissas_modelo.get("ke"))),
+        ("Crescimento perpétuo (g)", _pct_html(premissas_modelo.get("g"))),
+        ("Valor patrimonial por ação (VPA)", _moeda_html(premissas_modelo.get("vpa"), moeda_modelo)),
+    ]
+    linhas_premissas = [f"<tr><td>{html.escape(rotulo)}</td><td>{exibicao}</td></tr>" for rotulo, exibicao in itens_premissas]
+    st.markdown("<div class='coord-tabela-wrap'><table class='coord-tabela coord-tabela-premissas'><tbody>" + "".join(linhas_premissas) + "</tbody></table></div>", unsafe_allow_html=True)
+
+    subtitulo("P/VP justificado — três cenários (crescimento perpétuo)")
+    linhas_modelo = ["<table class='coord-tabela coord-tabela-dcf'><thead><tr><th>Cenário</th><th>Preço-alvo</th><th>Upside</th><th>Crescimento (g)</th><th>P/VP justo</th></tr></thead><tbody>"]
+    for chave in ("pessimista", "base", "otimista"):
+        cenario = cenarios_modelo.get(chave) or {}
+        alvo = cenario.get("preco_alvo")
+        upside = cenario.get("upside_pct")
+        linhas_modelo.append(
+            f"<tr><td>{html.escape(cenario.get('rotulo') or chave.upper())}</td><td>{_moeda_html(alvo, moeda_modelo)}</td>"
+            f"<td>{variacao_html(upside) if isinstance(upside, (int, float)) else '—'}</td>"
+            f"<td>{_pct_html(cenario.get('g'))}</td><td>{numero_financeiro_html(cenario.get('pvp_justo'), casas=2, sufixo='x') if isinstance(cenario.get('pvp_justo'), (int, float)) else '—'}</td></tr>"
+        )
+    linhas_modelo.append("</tbody></table>")
+    st.markdown("<div class='coord-tabela-wrap'>" + "".join(linhas_modelo) + "</div>", unsafe_allow_html=True)
+    st.caption("Sensibilidade WACC × crescimento não se aplica a este método (não há WACC no P/VP justificado).")
+
+
 def _render_parecer_model_builder(analista: dict, recomendacao: str):
     """Bloco do Model Builder (DCF em 3 cenários + premissas +
     sensibilidade) - conteúdo idêntico ao que existia antes da
@@ -960,6 +1017,10 @@ def _render_parecer_model_builder(analista: dict, recomendacao: str):
             f"<div class='coord-valuation-legenda'>Potencial: {variacao_html(upside_base) if isinstance(upside_base, (int, float)) else '—'} · {html.escape(moeda_modelo)}</div></div>",
             unsafe_allow_html=True,
         )
+
+    if analista.get("metodo_valuation") == METODO_PVP_GORDON:
+        _render_parecer_model_builder_pvp_gordon(analista, cenarios_modelo, premissas_modelo, moeda_modelo)
+        return
 
     subtitulo("Dados e premissas adotadas")
     st.caption(
@@ -1055,11 +1116,49 @@ def _render_parecer_valuation_reviewer(analista: dict):
         else:
             st.info(dcf.get("motivo") or "As premissas explícitas ainda não foram fornecidas.")
         st.caption(
-            "Para obter os três preços-alvo, faça uma nova análise em "
-            "Analisar → Premissas do DCF, informe as cinco taxas e acione os especialistas. "
-            "Os dados financeiros-base são coletados automaticamente; se não houver FCF, "
-            "dívida ou ações compatíveis, o DCF continuará bloqueado."
+            "Premissas automáticas (CAPM + crescimento sustentável) tentam rodar em toda análise; "
+            "este motivo aparece quando algum dado real necessário (beta, ROE, payout, curva de juros "
+            "ou Focus IPCA) não estava disponível na hora da coleta. Em Analisar → Premissas do DCF é "
+            "possível sobrescrever manualmente, se preferir."
         )
+        return
+
+    if dcf.get("metodo_valuation") == METODO_PVP_GORDON:
+        subtitulo("Dados e premissas adotadas")
+        premissas_pvp = dcf.get("premissas") or {}
+        st.caption(
+            f"Fonte: {dcf.get('fonte_premissas') or 'não identificada'} · "
+            f"Data-base: {dcf.get('data_base') or 'não informada'} · "
+            f"Moeda: {dcf.get('moeda') or 'não identificada'}. Método: P/VP justificado por rentabilidade "
+            "(Gordon) - instituição financeira/seguradora, sem FCF/WACC/sensibilidade."
+        )
+        linhas_pvp = [
+            ("ROE sustentável", _pct_html(premissas_pvp.get("roe"))),
+            ("Custo de capital próprio (Ke)", _pct_html(premissas_pvp.get("ke"))),
+            ("Crescimento perpétuo (g)", _pct_html(premissas_pvp.get("g"))),
+            ("Valor patrimonial por ação (VPA)", _moeda_html(premissas_pvp.get("vpa"), moeda_alvo)),
+        ]
+        tabela_pvp = ["<table class='coord-tabela coord-tabela-premissas'><thead><tr><th>Premissa</th><th>Valor utilizado</th></tr></thead><tbody>"]
+        for rotulo, exibicao in linhas_pvp:
+            tabela_pvp.append(f"<tr><td>{html.escape(rotulo)}</td><td>{exibicao}</td></tr>")
+        tabela_pvp.append("</tbody></table>")
+        st.markdown("<div class='coord-tabela-wrap'>" + "".join(tabela_pvp) + "</div>", unsafe_allow_html=True)
+
+        subtitulo("P/VP justificado — preços-alvo por cenário")
+        cenarios_pvp = dcf.get("cenarios") or {}
+        linhas_cen = ["<table class='coord-tabela coord-tabela-dcf'><thead><tr><th>Cenário</th><th>Preço-alvo</th><th>Potencial</th><th>Crescimento (g)</th></tr></thead><tbody>"]
+        for chave in ("otimista", "base", "pessimista"):
+            c = cenarios_pvp.get(chave) or {}
+            valor = c.get("preco_alvo")
+            potencial = c.get("upside_pct")
+            linhas_cen.append(
+                f"<tr><td>{html.escape(str(c.get('rotulo') or chave.upper()))}</td>"
+                f"<td>{_moeda_html(valor, moeda_alvo)}</td><td>{variacao_html(potencial) if isinstance(potencial, (int, float)) else '—'}</td>"
+                f"<td>{_pct_html(c.get('g', 0))}</td></tr>"
+            )
+        linhas_cen.append("</tbody></table>")
+        st.markdown("<div class='coord-tabela-wrap'>" + "".join(linhas_cen) + "</div>", unsafe_allow_html=True)
+        st.caption("Sensibilidade WACC × crescimento não se aplica a este método (não há WACC no P/VP justificado).")
         return
 
     st.markdown(
@@ -1884,19 +1983,67 @@ def render_analisar(prefs: dict = None):
                 "Leitura de IA (Groq) sobre este Comitê está desligada por configuração "
                 "(SINTESE_IA_COMITE_ATIVA=False) - ativação pendente de decisão do Rodrigo."
             )
-        with st.expander("Premissas do DCF — opcional, sem valores padrão"):
-            usar_dcf = st.checkbox("Calcular DCF com premissas informadas", key="coord_dcf_ativar")
-            st.caption("As cinco taxas abaixo são premissas do analista, não previsões automáticas do sistema. O Pregão coleta FCF, EBITDA, alavancagem, valor de mercado e cotação nos fundamentos disponíveis; se faltar algum dado-base ou houver incompatibilidade de moeda, o DCF será bloqueado.")
+        with st.expander("Premissas do DCF — opcional, pré-preenchidas automaticamente se você sobrescrever"):
+            st.caption(
+                "Sem marcar nada aqui, a análise já roda com premissas 100% automáticas (CAPM + "
+                "crescimento sustentável - ver data/coordenador_central/premissas_automaticas.py). Os "
+                "campos abaixo são só pra SOBRESCREVER a sugestão com uma premissa própria."
+            )
+            usar_dcf = st.checkbox("Sobrescrever com premissas manuais (DCF)", key="coord_dcf_ativar")
             if usar_dcf:
+                # Sugestão calculada SÓ quando o analista marca a caixa acima
+                # (não em toda renderização desta tela): linha_valuation e as
+                # 2 séries macro (ANBIMA/Focus) são chamadas de rede reais
+                # (cacheadas, mas ainda assim - nenhuma delas deveria rodar
+                # sem necessidade, principalmente antes de o ticker nem
+                # existir ainda).
+                fundamentos_sugestao = linha_valuation(ticker) if ticker else {}
+                escolha_metodo = metodo_adequado(
+                    fundamentos_sugestao.get("setor"), config.IBOVESPA_SETORES.get(ticker),
+                )
+                sugestao_dcf = (
+                    premissas_automaticas.montar_premissas_dcf(ticker, fundamentos_sugestao)
+                    if ticker else {"motivo_bloqueio": "Informe um ticker para calcular a sugestão automática."}
+                )
+                if escolha_metodo["metodo"] == METODO_PVP_GORDON:
+                    st.caption(
+                        f"'{ticker}' é instituição financeira/seguradora: a análise automática usa P/VP "
+                        "justificado (Gordon), não este DCF de FCFF - ver aba Model Builder no resultado. "
+                        "Estas premissas, se preenchidas, forçam o DCF genérico mesmo assim (não "
+                        "recomendado pra este setor)."
+                    )
+                if sugestao_dcf.get("motivo_bloqueio"):
+                    st.caption(
+                        "Sugestão automática indisponível para pré-popular os campos: "
+                        f"{sugestao_dcf['motivo_bloqueio']} A análise ainda pode rodar sem DCF/P-VP "
+                        "automático se o dado continuar faltando na hora de acionar os especialistas."
+                    )
+                else:
+                    st.caption(
+                        "Valores abaixo = sugestão automática (CAPM: Rf da curva ANBIMA de 5 anos + beta "
+                        "do PREGÃO + ERP Damodaran; crescimento: ROE × (1 − payout), travado pela "
+                        "expectativa Focus de IPCA + crescimento real conservador). Edite qualquer campo "
+                        "pra sobrescrever só nesta análise."
+                    )
+                diag = sugestao_dcf.get("_diagnostico") or {}
+
+                def _sugestao_pct(chave_premissa, chave_diag=None):
+                    valor = sugestao_dcf.get(chave_premissa) if chave_diag is None else diag.get(chave_diag)
+                    return f"{valor * 100:.2f}".replace(".", ",") if isinstance(valor, (int, float)) else None
+
                 c1, c2, c3 = st.columns(3)
                 with c1:
-                    g_otimista = st.text_input("Crescimento FCF — otimista (%)", key="coord_dcf_g_otimista", help="Taxa anual de crescimento do fluxo de caixa livre no cenário otimista.")
-                    g_base = st.text_input("Crescimento FCF — base (%)", key="coord_dcf_g_base", help="Taxa anual de crescimento do fluxo de caixa livre no cenário central.")
+                    g_otimista = st.text_input("Crescimento FCF — otimista (%)", value=_sugestao_pct("crescimento_fcf_otimista"), key="coord_dcf_g_otimista", help="Taxa anual de crescimento do fluxo de caixa livre no cenário otimista.")
+                    g_base = st.text_input("Crescimento FCF — base (%)", value=_sugestao_pct("crescimento_fcf_base"), key="coord_dcf_g_base", help="Taxa anual de crescimento do fluxo de caixa livre no cenário central.")
                 with c2:
-                    g_pessimista = st.text_input("Crescimento FCF — pessimista (%)", key="coord_dcf_g_pessimista", help="Taxa anual de crescimento do fluxo de caixa livre no cenário pessimista.")
-                    wacc = st.text_input("WACC (%)", key="coord_dcf_wacc", help="Custo médio ponderado de capital usado para descontar os fluxos. Precisa ser maior que o crescimento perpétuo.")
+                    g_pessimista = st.text_input("Crescimento FCF — pessimista (%)", value=_sugestao_pct("crescimento_fcf_pessimista"), key="coord_dcf_g_pessimista", help="Taxa anual de crescimento do fluxo de caixa livre no cenário pessimista.")
+                    wacc = st.text_input("WACC (%)", value=_sugestao_pct("wacc", "ke"), key="coord_dcf_wacc", help="Custo médio ponderado de capital usado para descontar os fluxos (sugestão = Ke via CAPM). Precisa ser maior que o crescimento perpétuo.")
                 with c3:
-                    g_terminal = st.text_input("Crescimento perpétuo (%)", key="coord_dcf_g_terminal", help="Taxa de crescimento de longo prazo após o quinto ano.")
+                    g_terminal = st.text_input("Crescimento perpétuo (%)", value=_sugestao_pct("g_terminal"), key="coord_dcf_g_terminal", help="Taxa de crescimento de longo prazo após o quinto ano.")
+                st.caption(
+                    "Sugestão calculada 1x pro ticker atual ao abrir esta seção - trocar de ticker não "
+                    "atualiza os campos já preenchidos nesta sessão; feche e reabra a seção para recalcular."
+                )
                 entradas = {
                     "crescimento_fcf_otimista": g_otimista,
                     "crescimento_fcf_base": g_base,
@@ -1906,9 +2053,12 @@ def render_analisar(prefs: dict = None):
                 }
                 try:
                     if all(str(v).strip() for v in entradas.values()):
+                        # Valores em pontos percentuais "crus" (ex.: 12,5 = 12,5%)
+                        # - fluxos.py:_anexar_premissas_dcf é quem divide por 100,
+                        # comportamento inalterado do caminho manual.
                         premissas_dcf = {k: float(str(v).strip().replace(",", ".")) for k, v in entradas.items()}
                     else:
-                        st.caption("Preencha as cinco taxas para habilitar o DCF nesta análise.")
+                        st.caption("Preencha as cinco taxas para habilitar o DCF manual nesta análise.")
                 except ValueError:
                     st.warning("Use apenas números nas premissas do DCF (ex.: 12,5).")
 

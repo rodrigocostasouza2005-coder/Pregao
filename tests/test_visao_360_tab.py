@@ -59,6 +59,24 @@ def _limpa_cache_comite():
     v360._carregar_comite.clear()
 
 
+@pytest.fixture(autouse=True)
+def _premissas_automaticas_pvp_mockadas():
+    """2026-11-29 (premissas automáticas sempre presentes): o painel de
+    P/VP Gordon (_render_metodo_adequado) passou a chamar
+    data.coordenador_central.premissas_automaticas.montar_premissas_pvp_gordon
+    pra pré-popular Ke/g - esse módulo bate em rede real (ANBIMA/Focus via
+    data.macro) pra montar o CAPM automático. Mesma fronteira de mock já
+    declarada no docstring deste arquivo (mocka no atributo do MÓDULO que
+    chama a fonte - aqui, ui.visao_360_tab.premissas_automaticas): devolve
+    sempre bloqueado, preservando o comportamento de ANTES desta missão
+    (campos Ke/g vazios, value=None) pra nenhum teste existente precisar
+    mudar - o motor de premissas automáticas em si tem sua própria suíte
+    dedicada (tests/test_premissas_automaticas.py), zero rede aqui."""
+    bloqueado = {"motivo_bloqueio": "premissas automáticas mockadas neste teste (ver _premissas_automaticas_pvp_mockadas)"}
+    with patch.object(v360.premissas_automaticas, "montar_premissas_pvp_gordon", return_value=bloqueado):
+        yield
+
+
 def _roda(script: str):
     at = AppTest.from_string(script, default_timeout=60).run()
     assert not at.exception, f"AppTest lançou exceção: {at.exception}"

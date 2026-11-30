@@ -746,6 +746,17 @@ def obter_indicadores(ticker: str) -> dict:
         # PETR4 real neste sandbox (freeCashflow ~R$94,2bi, ordem de grandeza
         # plausivel pra uma empresa desse porte) antes de confiar no campo.
         "fluxo_caixa_livre": info.get("freeCashflow"),
+        # payout_ratio (2026-11-29, premissas automaticas de valuation -
+        # ver data/coordenador_central/premissas_automaticas.py): dividendos
+        # pagos / lucro liquido (TTM), ja' no mesmo tk.info buscado acima,
+        # zero requisicao nova - mesmo dedup de fluxo_caixa_livre/ebitda
+        # acima. Fracao decimal (0.3339 = 33,39%), nunca em pontos
+        # percentuais (diferente de _pct_ou_none): usado direto em
+        # ROE x (1 - payout) sem conversao adicional. 0.0 e' um payout real
+        # (empresa nao distribui nada), nao tratado como ausencia - ao
+        # contrario de margens baseadas em COGS/EBITDA, payout zero e' um
+        # estado normal e frequente (empresas em fase de crescimento).
+        "payout_ratio": info.get("payoutRatio"),
     }
 
     cache_fallback = _ultimo_indicadores_valido()

@@ -356,6 +356,40 @@ def test_sinal_comite_usa_preco_alvo_e_upside_do_model_builder():
     sinal = consolidacao.consolidar(resultados, ticker="PETR4")["sinal_comite"]
     assert sinal["preco_alvo_modelo"] == 30.0
     assert sinal["upside_modelo_pct"] == 20.0
+    assert sinal["horizonte_dcf"] == "5 anos de fluxo de caixa explícito + valor terminal (Gordon Growth)"
+
+
+def test_horizonte_dcf_descreve_pvp_gordon_para_instituicao_financeira():
+    """2026-11-29 (premissas automáticas sempre presentes, modelo
+    setorial): "5 anos de fluxo de caixa explícito" descreve só o DCF de
+    FCFF - pra banco/seguradora (P/VP justificado de Gordon, ver
+    data/coordenador_central/valuation_setorial.py), não há projeção
+    explícita de anos nenhuma; o texto precisa refletir o método real
+    usado (metodo_valuation do parecer do model_builder), não presumir
+    DCF sempre que há cenário-base."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "ticker": "BBSE3", "fundamentos": {"preco": 37.34, "moeda": "BRL"},
+        }),
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": True, "metodo_valuation": "PVP_GORDON",
+            "cenarios": {
+                "pessimista": {"preco_alvo": 30.0, "upside_pct": -19.7},
+                "base": {"preco_alvo": 32.0, "upside_pct": -14.3},
+                "otimista": {"preco_alvo": 34.0, "upside_pct": -9.0},
+            },
+        }),
+        "valuation_reviewer": _resultado("valuation_reviewer", dados={
+            "disponivel": True, "aprovado": True,
+            "precos_alvo_revisados": {"pessimista": 30.0, "base": 32.0, "otimista": 34.0},
+            "achados": [], "limitacoes": [],
+        }),
+    }
+    sinal = consolidacao.consolidar(resultados, ticker="BBSE3")["sinal_comite"]
+    assert sinal["preco_alvo_modelo"] == 32.0
+    assert "Gordon" in sinal["horizonte_dcf"]
+    assert "5 anos" not in sinal["horizonte_dcf"]
+    assert sinal["metodo_valuation_modelo"] == "PVP_GORDON"
 
 
 def test_sinal_comite_expoe_preco_atual_e_data_de_referencia():

@@ -31,6 +31,30 @@ def persistencia_mockada():
         yield {"iniciar": mock_iniciar, "concluir": mock_concluir, "registrar": mock_registrar}
 
 
+@pytest.fixture(autouse=True)
+def _premissas_automaticas_mockadas():
+    """fluxos.py (2026-11-29, premissas automáticas sempre presentes)
+    chama data.coordenador_central.premissas_automaticas em TODA análise
+    sem premissas_dcf manuais - esse módulo bate em rede real (ANBIMA/
+    Focus, via data.macro) pra montar Ke/g automático. Este arquivo
+    testa SÓ a orquestração de fluxos.py (mesma fronteira de mock
+    declarada no docstring do módulo: zero rede real), não o motor de
+    premissas automáticas em si (ver test_premissas_automaticas.py) -
+    mocka aqui pra nenhum teste deste arquivo depender de rede.
+    Autouse: sem efeito nos testes que passam premissas_dcf explicitamente
+    (esse caminho nunca chama premissas_automaticas, ver
+    fluxos._anexar_premissas_dcf)."""
+    bloqueado = {
+        "motivo_bloqueio": "premissas automáticas mockadas neste teste (ver _premissas_automaticas_mockadas)",
+        "fonte_premissas": None, "data_base": "",
+    }
+    with patch.object(
+        fluxos.premissas_automaticas, "montar_premissas_automaticas",
+        return_value={"metodo": "DCF_FCFF", "descricao": "mock", "premissas": bloqueado},
+    ) as mock_auto:
+        yield mock_auto
+
+
 def test_analisar_ticker_registra_inicio_antes_de_rodar_especialistas(persistencia_mockada):
     with patch.object(fluxos.executor, "executar_varios", return_value={
         "analise_ticker": _resultado("analise_ticker"),
@@ -45,12 +69,13 @@ def test_analisar_ticker_registra_inicio_antes_de_rodar_especialistas(persistenc
     assert persistencia_mockada["iniciar"].call_args[0][2] == "PETR4"
     persistencia_mockada["concluir"].assert_called_once()
     assert persistencia_mockada["concluir"].call_args[0][0] == "analise-fake-1"
-    # Sem premissas_dcf (caminho real de jobs/comite_noturno.py e da UI
-    # quando o analista não marca "Calcular DCF"), model_builder/
-    # valuation_reviewer são marcados "pulado" (ver analisar_ticker) -
-    # não contam para o status do fluxo, então uma rodada sem nenhum
-    # especialista de fato indisponível conclui CONCLUIDA, não PARCIAL.
-    assert persistencia_mockada["concluir"].call_args[0][1] == "CONCLUIDA"
+    # 2026-11-29 (premissas automáticas sempre presentes): sem premissas_dcf
+    # manuais, model_builder/valuation_reviewer SEMPRE tentam premissas
+    # automáticas (ver fixture _premissas_automaticas_mockadas, que as
+    # bloqueia neste arquivo pra não depender de rede real) - não são mais
+    # "pulados", então disponivel=False por motivo real agora conta pro
+    # status do fluxo. Essa fixture mockada força bloqueio -> PARCIAL.
+    assert persistencia_mockada["concluir"].call_args[0][1] == "PARCIAL"
     mock_varios.assert_called_once()
     assert mock_varios.call_args[0][0] == ["analise_ticker", "comparador", "memoria_research", "noticias", "catalisadores", "resultados_corporativos"]
     assert mock_varios.call_args[1]["ticker"] == "PETR4"
@@ -85,14 +110,17 @@ def test_analisar_ticker_usa_timeout_maior_pro_grupo_principal(persistencia_mock
     assert fluxos._TIMEOUT_GRUPO_PRINCIPAL_SEG >= 200  # margem real sobre os ~176s medidos (isolado) + contenção observada
 
 
-def test_analisar_ticker_pula_model_builder_e_reviewer_sem_premissas_dcf(persistencia_mockada):
-    """Caminho real de jobs/comite_noturno.py (nunca passa premissas_dcf)
-    e da UI quando o analista não marca "Calcular DCF" em
-    ui/coordenador_tab.py:render_analisar - o motor de DCF corretamente
-    se recusa a inventar WACC/crescimento (data/coordenador_central/
-    dcf.py), então model_builder/valuation_reviewer SEMPRE voltam
-    disponivel=False aqui, não por falha. "pulado"=True evita que isso
-    rebaixe a rodada inteira para PARCIAL todas as noites."""
+def test_analisar_ticker_tenta_model_builder_e_reviewer_sem_premissas_dcf_manuais(persistencia_mockada):
+    """Caminho real de jobs/comite_noturno.py (nunca passa premissas_dcf
+    manuais) e da UI quando o analista não sobrescreve nada em
+    ui/coordenador_tab.py:render_analisar - 2026-11-29 (premissas
+    automáticas sempre presentes): model_builder/valuation_reviewer
+    deixaram de ser "pulados" nesse caminho - agora SEMPRE tentam
+    premissas automáticas (ver data/coordenador_central/
+    premissas_automaticas.py; fixture _premissas_automaticas_mockadas
+    bloqueia o resultado aqui pra este arquivo não depender de rede
+    real). disponivel=False por um motivo_bloqueio real agora conta pro
+    status do fluxo como qualquer outro especialista - não mais "pulado"."""
     with patch.object(fluxos.executor, "executar_varios", return_value={
         "analise_ticker": _resultado("analise_ticker"),
         "comparador": _resultado("comparador"),
@@ -104,19 +132,20 @@ def test_analisar_ticker_pula_model_builder_e_reviewer_sem_premissas_dcf(persist
         consolidado = fluxos.analisar_ticker("PETR4")
 
     visao = consolidado["visao_especialistas"]
-    assert visao["model_builder"]["pulado"] is True
+    assert "pulado" not in visao["model_builder"]
     assert visao["model_builder"]["disponivel"] is False
-    assert visao["valuation_reviewer"]["pulado"] is True
+    assert "pulado" not in visao["valuation_reviewer"]
     assert visao["valuation_reviewer"]["disponivel"] is False
-    assert consolidado["status_execucao"] == "CONCLUIDA"
+    assert consolidado["status_execucao"] == "PARCIAL"
 
 
 def test_analisar_ticker_nao_pula_model_builder_quando_premissas_fornecidas(persistencia_mockada):
     """Quando o chamador passa premissas_dcf explicitamente (mesmo que
     incompletas/bloqueadas), o resultado real de model_builder/
-    valuation_reviewer continua contando pro status do fluxo - só o
-    caminho "nenhuma premissa foi pedida" (premissas_dcf is None) é
-    tratado como skip."""
+    valuation_reviewer continua contando pro status do fluxo - mesmo
+    comportamento de quando nenhuma premissa manual é passada (2026-11-29:
+    esse caminho nunca mais é tratado como skip, ver teste
+    test_analisar_ticker_tenta_model_builder_e_reviewer_sem_premissas_dcf_manuais)."""
     with patch.object(fluxos.executor, "executar_varios", return_value={
         "analise_ticker": _resultado("analise_ticker"),
         "comparador": _resultado("comparador"),
