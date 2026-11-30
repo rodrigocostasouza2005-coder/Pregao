@@ -689,6 +689,18 @@ def _pct_ou_none(valor):
     return valor * 100
 
 
+def _fracao_para_pct(valor):
+    """Converte fracao (0.324) pra pontos percentuais (32.4), igual
+    _pct_ou_none, mas SEM tratar 0.0 como ausencia - usado pras taxas de
+    crescimento (receita_yoy_pct/lucro_yoy_pct), onde "variacao zero" ou
+    "praticamente zero" (-0.0, visto de verdade em BBSE3) e' um ponto de
+    dado real, nao a mesma situacao de margem==0.0 em banco (que nao tem
+    o conceito contabil de EBITDA/COGS, caso que _pct_ou_none trata)."""
+    if valor is None:
+        return None
+    return valor * 100
+
+
 @st.cache_data(ttl=_TTL_INDICADORES, show_spinner=False)
 def obter_indicadores(ticker: str) -> dict:
     """Indicadores fundamentalistas via yfinance. Campos ausentes viram
@@ -746,6 +758,25 @@ def obter_indicadores(ticker: str) -> dict:
         # PETR4 real neste sandbox (freeCashflow ~R$94,2bi, ordem de grandeza
         # plausivel pra uma empresa desse porte) antes de confiar no campo.
         "fluxo_caixa_livre": info.get("freeCashflow"),
+        # receita_yoy_pct / lucro_yoy_pct (2026-11-30, item 2 do backlog de
+        # lacunas da Visao 360 - docs/lacunas-visao-360-20261126.md): expondo
+        # revenueGrowth/earningsGrowth do MESMO tk.info ja buscado acima,
+        # zero requisicao nova - mesmo dedup de fluxo_caixa_livre/ebitda.
+        # Validado contra rede real (nao mock) em PETR4/VALE3/WEGE3/BBSE3/
+        # MELI34 (BDR)/CASH3/AAPL (2026-11-30): valores sempre presentes e
+        # em ordem de grandeza plausivel - EXCETO um achado real que muda
+        # a conversao: diferente de roe/margem_liquida/margem_ebitda, NAO
+        # usamos _pct_ou_none aqui, porque BBSE3 retornou earningsGrowth =
+        # -0.0 (ponto real de "lucro essencialmente estavel", nao ausencia
+        # de dado) - _pct_ou_none trataria isso como None e apagaria um
+        # valor que a fonte de fato reportou. CASH3 retornou earningsGrowth
+        # = 7.077 (707,7%): nao e' erro, e' o efeito real de taxa de
+        # crescimento sobre uma base de lucro muito pequena no periodo
+        # anterior (empresa pequena saindo de lucro quase zero) - limitacao
+        # conhecida de "crescimento %" como metrica pra bases pequenas,
+        # documentada aqui em vez de filtrada/capada sem criterio.
+        "receita_yoy_pct": _fracao_para_pct(info.get("revenueGrowth")),
+        "lucro_yoy_pct": _fracao_para_pct(info.get("earningsGrowth")),
         # payout_ratio (2026-11-29, premissas automaticas de valuation -
         # ver data/coordenador_central/premissas_automaticas.py): dividendos
         # pagos / lucro liquido (TTM), ja' no mesmo tk.info buscado acima,

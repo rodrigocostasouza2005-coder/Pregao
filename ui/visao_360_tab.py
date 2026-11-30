@@ -1012,7 +1012,8 @@ def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str
 # BLOCO D - Indicadores fundamentalistas por categoria.
 # ============================================================
 
-def _motivos_indicador_ausente(consolidado: dict | None, perfil: dict | None) -> list:
+def _motivos_indicador_ausente(consolidado: dict | None, perfil: dict | None,
+                                indicadores_fonte: dict | None = None) -> list:
     """Por que indicadores específicos saem vazios NESTE ticker, usando só
     motivos que outras camadas JÁ apuraram.
 
@@ -1048,11 +1049,21 @@ def _motivos_indicador_ausente(consolidado: dict | None, perfil: dict | None) ->
         # motivo pra 2 - a categoria "Crescimento" ficava com "0 de 1
         # indicadores disponíveis" e nenhuma explicação (achado da revisão
         # independente da PR #372).
-        if indicadores_comite.get("receita_liquida_yoy_pct") is None:
+        #
+        # 2026-11-30 (item 2 do backlog de lacunas): desde que a Visão 360
+        # passou a ter um FALLBACK pro yfinance (receita_yoy_pct, ponto
+        # atual do provedor, ver _render_fundamentos), o indicador só fica
+        # de fato ausente quando NENHUMA das duas fontes tem valor - com
+        # o fallback preenchido, a categoria mostra o número (rotulado
+        # "yfinance") em vez deste motivo, que passaria a ser uma
+        # contradição ("motivo: ausente" ao lado de um valor presente).
+        receita_yoy_fonte = (indicadores_fonte or {}).get("receita_yoy_pct")
+        if indicadores_comite.get("receita_liquida_yoy_pct") is None and receita_yoy_fonte is None:
             motivos.append((
                 "Crescimento de receita (YoY)",
                 "depende da mesma série trimestral da CVM bloqueada acima - sem ela não há "
-                "comparação anual de receita para este ativo",
+                "comparação anual de receita para este ativo (nem o ponto atual do yfinance trouxe "
+                "um valor nesta consulta)",
             ))
 
     setorial = (((consolidado or {}).get("visao_especialistas") or {}).get("analise_ticker") or {})
@@ -1098,6 +1109,29 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
             return None
         return ds.numero_financeiro_html(valor, casas, fmt, prefixo=prefixo, sufixo=sufixo)
 
+    # Crescimento (2026-11-30, item 2 do backlog de lacunas da Visão 360 -
+    # docs/lacunas-visao-360-20261126.md): receita YoY prioriza a série
+    # trimestral da CVM do Comitê (mais precisa, mas só existe depois de
+    # uma análise e só pra empresas brasileiras) e cai pro ponto atual do
+    # yfinance (receita_yoy_pct, exposto em data/prices.py:obter_indicadores)
+    # quando a do Comitê não existir. As DUAS fontes nunca são a mesma
+    # métrica (trimestral vs. ponto atual do provedor) - o rótulo da nota
+    # muda ("Comitê" vs. "yfinance") pra nunca deixar a tela sugerir que é
+    # o mesmo número. Lucro YoY não tem equivalente no Comitê nesta versão
+    # (pareceres.py não calcula essa série) - vem só do yfinance.
+    receita_yoy_comite = indicadores_comite.get("receita_liquida_yoy_pct")
+    receita_yoy_fonte = indicadores_fonte.get("receita_yoy_pct")
+    if isinstance(receita_yoy_comite, (int, float)):
+        receita_yoy_valor = ds.variacao_html(receita_yoy_comite, fmt)
+        receita_yoy_nota = "Comitê · série trimestral CVM"
+    elif isinstance(receita_yoy_fonte, (int, float)):
+        receita_yoy_valor = ds.variacao_html(receita_yoy_fonte, fmt)
+        receita_yoy_nota = "yfinance · ponto atual, não é a série trimestral da CVM"
+    else:
+        receita_yoy_valor, receita_yoy_nota = None, "Comitê"
+    lucro_yoy_fonte = indicadores_fonte.get("lucro_yoy_pct")
+    lucro_yoy_valor = ds.variacao_html(lucro_yoy_fonte, fmt) if isinstance(lucro_yoy_fonte, (int, float)) else None
+
     categorias = [
         ("Valuation", [
             ("P/L", num(linha.get("pl")), None),
@@ -1117,11 +1151,15 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
            "analisou o ticker (exige alíquota efetiva real e balanço no mesmo trimestre - nunca "
            "aproximado com alíquota-padrão)."),
         ("Crescimento", [
-            ("RECEITA LÍQUIDA YoY", ds.variacao_html(indicadores_comite["receita_liquida_yoy_pct"], fmt)
-             if isinstance(indicadores_comite.get("receita_liquida_yoy_pct"), (int, float)) else None, "Comitê"),
-        ], "Crescimento de receita/EBITDA/lucro só existe nesta tela quando o Comitê já analisou o "
-           "ticker (série trimestral da CVM, só Brasil). Não há fonte de crescimento no ponto atual "
-           "do yfinance usado pelas demais categorias."),
+            ("RECEITA LÍQUIDA YoY", receita_yoy_valor, receita_yoy_nota),
+            ("LUCRO YoY", lucro_yoy_valor, "yfinance · ponto atual"),
+        ], "Crescimento de receita líquida YoY prioriza a série trimestral da CVM do Comitê (mais "
+           "precisa, só existe após uma análise e só para empresas brasileiras); sem ela, usa o ponto atual do "
+           "yfinance (mesma fonte das demais categorias) - são métricas diferentes, nunca misturadas "
+           "sob o mesmo rótulo. Lucro YoY não tem série equivalente do Comitê nesta versão; vem "
+           "sempre do yfinance. Bases de lucro muito pequenas no período anterior podem produzir "
+           "variações percentuais extremas (ex: de quase zero para um valor pequeno) - não é erro, "
+           "é limitação conhecida da métrica, não filtrada aqui."),
         ("Saúde financeira", [
             ("DÍV. LÍQ./EBITDA", num(linha.get("divida_liquida_ebitda"), casas=1, sufixo="x"), None),
             ("DÍVIDA LÍQUIDA", html.escape(config.formatar_valor_mercado(linha["divida_liquida"], fmt))
@@ -1149,7 +1187,7 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
 
     # Por que um indicador específico está vazio NESTE ticker - motivo
     # real já apurado por outra camada, nunca um texto genérico.
-    motivos_ausencia = _motivos_indicador_ausente(consolidado, perfil)
+    motivos_ausencia = _motivos_indicador_ausente(consolidado, perfil, indicadores_fonte)
     if motivos_ausencia:
         ds.secao("Indicadores não calculados para este ativo", f"{len(motivos_ausencia)} com motivo conhecido")
         ds.lista_compacta(

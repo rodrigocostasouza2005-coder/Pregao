@@ -1006,6 +1006,77 @@ def test_crescimento_de_receita_bloqueado_pela_cvm_tambem_ganha_motivo():
     assert "3 com motivo conhecido" in textos
 
 
+def _script_bbse3_com_indicadores_fonte(indicadores_fonte: dict) -> str:
+    """Variante de `_script_bbse3` com `obter_indicadores` customizável -
+    usada pelos 2 testes abaixo (item 2 do backlog de lacunas da Visão
+    360: fallback de Crescimento pro yfinance quando o Comitê não tem
+    receita_liquida_yoy_pct/CVM)."""
+    consolidado = _consolidado_bbse3()
+    analise_repr = repr({
+        "id": "a6b0e9f4", "status": "PARCIAL",
+        "iniciado_em": "2026-11-28T04:18:41+00:00", "resultado": consolidado,
+    })
+    return f'''
+import sys
+sys.path.insert(0, r"{_RAIZ}")
+from unittest.mock import patch
+import streamlit as st
+import ui.visao_360_tab as v360
+import ui.coordenador_tab as coord
+
+with patch.object(v360, "obter_cotacao", return_value={_COT_OK!r}), \\
+     patch.object(v360, "obter_indicadores", return_value={indicadores_fonte!r}), \\
+     patch.object(v360, "linha_valuation", return_value={_LINHA_BBSE3!r}), \\
+     patch.object(v360, "_contexto_cacheado", return_value={_CONTEXTO_VAZIO!r}), \\
+     patch.object(v360, "listar_analises_por_ticker", return_value=[{{"id": "a6b0e9f4", "status": "PARCIAL", "iniciado_em": "2026-11-28T04:18:41+00:00"}}]), \\
+     patch.object(v360, "obter_analise", return_value={analise_repr}), \\
+     patch.object(v360, "render_news_ticker") as mock_news, \\
+     patch.object(coord, "obter_perfil_empresa", return_value={_PERFIL_SEM_RESEARCH!r}):
+    mock_news.side_effect = lambda *a, **k: st.caption("[feed genérico mockado nesta suíte]")
+    v360.render_visao_360("BBSE3", {{"formato_numerico": "BR"}})
+'''
+
+
+def test_crescimento_cai_para_yfinance_quando_comite_nao_tem_receita_cvm():
+    """Item 2 do backlog de lacunas (2026-11-30): sem receita_liquida_yoy_pct
+    do Comitê (bloqueio COSIF da CVM pra seguradora, caso real BBSE3), a
+    categoria Crescimento passa a mostrar o ponto atual do yfinance
+    (receita_yoy_pct/lucro_yoy_pct, expostos em data/prices.py:
+    obter_indicadores) em vez de "—" - rotulado explicitamente "yfinance",
+    nunca confundido com a nota "Comitê" da série da CVM. Com o fallback
+    preenchido, o motivo de ausência de "Crescimento de receita (YoY)"
+    não pode mais aparecer (seria uma contradição: motivo de ausência ao
+    lado de um valor presente)."""
+    at = _roda(_script_bbse3_com_indicadores_fonte({
+        "margem_ebitda": 95.587, "margem_operacional": 95.588,
+        "receita_yoy_pct": -1.4, "lucro_yoy_pct": -0.0,
+    }))
+    textos = _textos(at)
+    assert "RECEITA LÍQUIDA YoY" in textos
+    assert "-1,40" in textos, f"valor de receita YoY (yfinance) não apareceu: {textos!r}"
+    assert "LUCRO YoY" in textos
+    assert "yfinance" in textos
+    # ROIC continua bloqueado por COSIF (não afetado por este fallback) -
+    # o motivo dele tem que continuar aparecendo.
+    assert "instituição financeira/seguradora" in textos or "ROIC" in textos
+    # mas o motivo específico de "Crescimento de receita (YoY)" não pode
+    # mais aparecer: o valor está preenchido pelo yfinance.
+    assert "Crescimento de receita (YoY)" not in textos
+
+
+def test_crescimento_sem_nenhuma_fonte_continua_mostrando_motivo():
+    """Contraprova do teste acima: sem receita_liquida_yoy_pct do Comitê
+    E sem receita_yoy_pct do yfinance (fonte também não trouxe nada nesta
+    consulta), o motivo de ausência continua aparecendo - mesmo
+    comportamento de antes do fallback existir."""
+    at = _roda(_script_bbse3_com_indicadores_fonte({
+        "margem_ebitda": 95.587, "margem_operacional": 95.588,
+    }))
+    textos = _textos(at)
+    assert "Crescimento de receita (YoY)" in textos
+    assert "mesma série trimestral da CVM bloqueada acima" in textos
+
+
 def test_perguntas_contadas_na_cobertura_sao_de_fato_renderizadas():
     """Achado 8: `drivers_de_receita` e `estrutura_de_custo` entravam na
     contagem de "pontos sem resposta" da nota de cobertura, mas nenhuma

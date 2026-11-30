@@ -41,7 +41,21 @@ trata como comparável ao de uma petroleira.
 
 ## 2. Indicadores de CRESCIMENTO só existem se o Comitê já tiver rodado
 
-**Onde:** `data/prices.py:obter_indicadores` (ponto atual do yfinance) não
+**Status: CORRIGIDO na missão de 2026-11-30.** `data/prices.py:obter_indicadores`
+passou a expor `receita_yoy_pct`/`lucro_yoy_pct` (revenueGrowth/earningsGrowth
+do mesmo `tk.info`, zero requisição nova), validado com rede real em
+PETR4/VALE3/WEGE3/BBSE3/MELI34 (BDR)/CASH3/AAPL. Achado real que mudou a
+conversão: diferente de roe/margens (`_pct_ou_none`), estes 2 campos usam um
+helper novo (`_fracao_para_pct`) que NÃO trata 0.0 como ausência — BBSE3
+retornou `earningsGrowth = -0.0` (lucro essencialmente estável, dado real, não
+ausência) e CASH3 retornou `earningsGrowth = 7.077` (707,7%, efeito real de
+base de lucro muito pequena no período anterior, não erro). A Visão 360
+(`ui/visao_360_tab.py:_render_fundamentos`) usa o campo como FALLBACK da
+categoria Crescimento quando a série trimestral da CVM do Comitê não existe,
+rotulado explicitamente "yfinance · ponto atual" (nunca confundido com a nota
+"Comitê · série trimestral CVM"). Ver PR da missão para detalhes.
+
+**Onde (histórico, pré-correção):** `data/prices.py:obter_indicadores` (ponto atual do yfinance) não
 traz nenhum campo de crescimento; receita YoY e ROIC trimestral só aparecem
 em `pareceres.py:_parecer_market` → `analista["indicadores"]`, ou seja, só
 depois de uma análise do Comitê, e só para empresas brasileiras (série
@@ -62,7 +76,24 @@ CVM. Precisa de validação contra dado real antes de confiar nos campos
 
 ## 3. Dois "preços-alvo" do Comitê sem potencial próprio no consolidado
 
-**Onde:** `consolidado["sinal_comite"]` traz `upside_modelo_pct` (do DCF),
+**Status: JÁ RESOLVIDO (achado da missão de 2026-11-30, nenhum código novo
+necessário).** Ao investigar este item, a missão de 2026-11-30 encontrou que
+`data/coordenador_central/consolidacao.py` **já devolve**
+`sinal_comite["upside_pl_setorial_pct"]` e `sinal_comite["upside_consenso_pct"]`,
+junto dos respectivos preços-alvo dentro de `precos_referencia` (mesmo padrão
+de `upside_modelo_pct`/`origem_preco_alvo_modelo`) — efeito colateral da PR
+#372 (mergeada em 2026-11-29, 1 dia depois deste documento ter sido escrito),
+cujo escopo principal era integridade do consolidado, mas que também cobriu
+este ponto. `ui/visao_360_tab.py:_render_potencial_referencias` já lê os 2
+campos do consolidado sem recalcular (o único recálculo local que resta,
+`ui/analises_tab.py:potencial_pct`, é usado só quando NÃO existe análise do
+Comitê para o ticker — caso explicitamente diferente deste item, documentado
+na própria docstring da função). Cobertura de teste já existe em
+`tests/test_coordenador_central_consolidacao.py::test_potencial_de_cada_referencia_vem_junto_do_preco_base_que_o_originou`.
+Validado nesta missão com reconsolidação real (rede real, PETR4): `upside_pl_setorial_pct`
+saiu corretamente calculado contra o preço atual real da cotação.
+
+**Onde (histórico, pré-PR #372):** `consolidado["sinal_comite"]` traz `upside_modelo_pct` (do DCF),
 mas **não** traz o potencial de `preco_alvo_pl_setorial` nem de
 `preco_alvo_consenso`.
 
