@@ -168,3 +168,163 @@ informação na mesma tela — decisão de UX documentada na própria docstring 
 
 ---
 
+## 2. Lacunas reais confirmadas (o que genuinamente não existe)
+
+### 2.1 Metodologia dedicada para commodity e growth — NÃO EXISTE (confirmado com dado real)
+
+`config.IBOVESPA_SETORES` tem 21 rótulos de setor distintos. Só um grupo (banco/seguradora, via
+`_TERMOS_FINANCEIRO`) sai do DCF genérico. **Mineração e Siderurgia** (VALE3), **Petróleo e Gás**
+(PETR4/PETR3), **Agro e Alimentos** e **Papel e Celulose** (todos ciclo de commodity, preço
+dependente de ciclo de preço da matéria-prima, não de crescimento perpétuo suave) caem no mesmo
+DCF de FCFF que uma elétrica regulada. **Tecnologia** (growth, lucro frequentemente pequeno ou
+negativo, reinvestimento agressivo) cai no mesmo crescimento-sustentável-por-ROE que qualquer
+outra empresa madura.
+
+O teste real desta auditoria (seção 3) expôs a consequência prática, não hipotética: **VALE3
+(commodity) e MGLU3 (varejo/growth-like) ficaram ambos com o DCF bloqueado** porque
+`g_roe = ROE × (1 − payout)` saiu **negativo** — em VALE3 porque o payout reportado (508%, efeito
+real de distribuição acima do lucro do período) consome mais do que o ROE sustenta; em MGLU3 por
+um mecanismo equivalente. O modelo de crescimento sustentável por ROE **não é estruturalmente
+adequado** para nenhuma das duas classes de empresa: commodity tem ROE cíclico (alto no topo do
+ciclo, não indicativo de "crescimento perpétuo"), growth tem ROE baixo/negativo por desenho
+(reinveste tudo), nenhum dos dois é "crescimento sustentável de longo prazo" no sentido em que a
+fórmula foi pensada (empresa madura, payout estável). Isso bate exatamente com o que o pedido do
+Rodrigo nomeia como lacuna ("ciclo de preço para commodity", "unit economics para growth") — é
+real, não suposição.
+
+### 2.2 Nenhum especialista com papel adversarial (Bear Case Analyst) — NÃO EXISTE
+
+A divergência entre analistas (`_divergencia_entre_analistas_comite`) é **emergente e passiva**:
+ela só aparece se os especialistas, cada um fazendo seu trabalho normal, por acaso discordarem.
+Não existe nenhum especialista cujo **objetivo declarado** seja montar o caso contrário mais forte
+possível contra a tese vencedora — testar a tese do jeito que um analista de risco faria, não só
+relatar pontos de atenção que já emergiram dos cálculos. `sintese_ia.py` explicitamente **proíbe**
+a IA de tomar posição; ela só narra a divergência que já existe. Nenhum módulo tenta ativamente
+"derrubar" nada.
+
+### 2.3 Probabilidades por cenário e valor esperado ponderado — NÃO EXISTEM
+
+Nenhum lugar no código atribui probabilidade a pessimista/base/otimista. Os 3 cenários são
+apresentados como 3 números equivalentes (ou, na melhor leitura da UI, com "base" destacado
+visualmente, `v360-cenario-base`) — nunca como uma distribuição ponderada. Não há
+`valor_esperado = Σ(probabilidade_i × preço_alvo_i)` em nenhum motor. Confirma o pedido do
+Rodrigo: isso é lacuna real, não reaproveitamento de algo que já existe com outro nome.
+
+### 2.4 "Macro Analyst" como especialista com tese própria — NÃO EXISTE
+
+Rf (curva ANBIMA) e IPCA (Focus/BC) são consumidos goleados dentro de `premissas_automaticas.py`
+como insumos numéricos — nunca aparecem como um parecer com tese, recomendação e evidências
+citáveis (ex.: "a curva de juros está precificando X, o que muda o custo de capital das empresas
+Y"). Não há registro em `IDS_ANALISTAS_COMITE` nem em `pareceres.py` para esse papel.
+
+### 2.5 Transcrições de resultados / apresentações institucionais — NÃO EXISTEM, e provavelmente exigem fonte paga
+
+O pedido do Rodrigo menciona "transcrições de resultados" e "apresentações institucionais" como
+insumo de research. Hoje o projeto só lê **documentos estruturados da CVM** (DRE/DFC/balanço,
+`data/earnings/cvm_*.py`) e casas de research via scraping de sites públicos (`data/research/*`,
+a maioria bloqueada ou frágil — ver 2.6). Transcrição de earnings call e apresentação de RI não
+têm fonte estruturada nenhuma no projeto hoje; isso normalmente exige um provedor terceiro
+(ex.: AlphaSense, Sentieo, ou raspagem de RI de cada empresa, uma a uma, sem padronização). **Não
+é decisão deste documento se isso vale o custo** — ver avisos de risco/escopo (seção 5).
+
+### 2.6 Cobertura de research externo é estruturalmente frágil — limitação pré-existente, não deste pedido
+
+`docs/lacunas-visao-360-20261126.md` já documenta: Genial Analisa **bloqueada** por WAF Akamai
+(reconfirmado com rede real em 2026-11-28, dois sintomas: timeout sem bytes / reset HTTP/2), e a
+tabela `research_recomendacoes_historico` **não existe em produção** (migration pronta, não
+aplicada — depende de aprovação do Rodrigo). O teste desta auditoria (seção 3) reconfirmou os dois
+problemas de forma independente, em 2026-11-30: toda chamada a `historico_ticker` falhou com
+`PGRST205` (tabela ausente) para os 5 tickers testados. Qualquer plano que dependa de "mais
+research de casas" para alimentar o motor de cenários herda essa fragilidade — não é um problema
+novo, mas o pedido do Rodrigo (que quer um Research Agent mais robusto) vai tropeçar nela se não
+for citado explicitamente.
+
+### 2.7 "Debate" nunca é registrado como artefato estruturado e consultável
+
+Mesmo a divergência que já existe (`entre_analistas_comite`) vive só dentro do payload de UMA
+análise — não há histórico consultável de "o Bear derrubou a tese em quais análises anteriores" ou
+"o Reviewer reprovou quantos modelos neste ticker ao longo do tempo". `coordenador_analises` grava
+o resultado completo por análise, mas não há nenhuma consulta/agregação pensada para "histórico de
+debates" — teria que ser construída sobre a tabela existente (dado já lá, consulta nova).
+
+---
+
+## 3. Resultado real do teste (rede real, sem mock — 2026-11-30)
+
+Executado `data.coordenador_central.fluxos.analisar_ticker(ticker)` ponta a ponta (yfinance, CVM,
+Supabase, curva ANBIMA, Focus/BC reais) para BPAC11 + 4 tickers extras cobrindo setores
+diferentes. `sintese_ia=False` (padrão) — nenhuma chamada a Groq nesta auditoria.
+
+### 3.1 BPAC11 (BTG Pactual, banco de investimento) — caso pedido explicitamente pelo Rodrigo
+
+- Setor: `config.IBOVESPA_SETORES["BPAC11"] = "Bancos"` → método correto escolhido:
+  **PVP_GORDON** (`metodo_adequado` classificou certo).
+- **Resultado: BLOQUEADO.** Motivo real, não genérico: *"Dado(s) real(is) indisponível(is) para
+  montar premissas automáticas do P/VP justificado: payout (payoutRatio)."* — o yfinance não
+  reporta `payoutRatio` para BPAC11 (campo ausente, não zero).
+- Consequência em cascata: `model_builder` → `disponivel=False`, `recomendacao="INSUFICIENTE"`,
+  `cenarios={}` (nenhum dos 3 cenários existe). `sinal_comite["origem_preco_alvo_modelo"]` cai
+  para `PL_SETORIAL` (fallback mecânico: preço-alvo R$ 5,33, upside −91,3% — número **não
+  confiável como DCF/Gordon**, é só proporção de P/L setorial). Consenso de research também
+  ausente (nenhuma casa monitorada publicou preço-alvo para BPAC11 nesta consulta).
+  `confianca.categoria = BAIXA`.
+- **Isso confirma a suspeita do Rodrigo sobre BPAC11, mas a causa é diferente da de BBSE3.**
+  BBSE3 (seguradora, mesma classificação de método) funcionou — ver 3.2. BPAC11 falha por um
+  **dado ausente na fonte** (payout), não por limitação metodológica do PVP_GORDON em si. Um
+  banco de investimento como BTG tem política de distribuição menos padronizada que uma
+  seguradora (buybacks, dividendos extraordinários, JCP variável) e isso provavelmente afeta
+  como o yfinance reporta (ou deixa de reportar) `payoutRatio` para esse tipo de instituição —
+  hipótese plausível, não confirmada neste teste (exigiria inspecionar o payload bruto do
+  yfinance para BPAC11, fora do escopo desta auditoria).
+
+### 3.2 BBSE3 (seguradora) — controle, caso já resolvido pela PR #372
+
+- PVP_GORDON calculado com sucesso: ROE=69,75%, Ke=16,91%, g_base=2,20%, VPA=R$ 6,94.
+- 3 cenários presentes: pessimista (R$ 30,29, upside −20,1%), base (R$ 31,88, upside −15,9%),
+  otimista (R$ 33,70, upside −11,1%) — confirma que só `g` varia (±1 p.p.), ROE/Ke fixos.
+  `sensibilidade = None` (estrutural, correto — não há WACC nesse método).
+  `confianca.categoria = BAIXA` mas `categoria_score_quantitativo = MEDIA` (as duas confianças
+  divergem entre si, exatamente o comportamento documentado em `_qualificar_confianca`).
+
+### 3.3 PETR4 (Petróleo e Gás — commodity) — DCF_FCFF rodou, mas expõe a lacuna de método
+
+- DCF_FCFF calculado com sucesso: WACC=18,64%, g_terminal=6,77% (valor alto para perpetuidade —
+  o teto macro = Focus IPCA + 1,5% real pode estar sendo dominado pelo IPCA projetado no momento
+  do teste, não investigado a fundo aqui). 3 cenários: otimista (R$ 79,01, upside +90,1%), base
+  (R$ 76,04, upside +83,0%), pessimista (R$ 73,17, upside +76,1%) — upside positivo nos 3 cenários
+  inclusive no pessimista, o que é consistente com "banda estreita em torno de um único ponto",
+  não com um bear case de verdade (um bear case de petróleo deveria poder incluir queda de preço
+  do barril/câmbio, não só um FCF crescendo 1 p.p. mais lento). Sensibilidade disponível = True
+  (matriz 5×5 renderizada no parecer do Comitê). `confianca.categoria = MEDIA`,
+  `categoria_score_quantitativo = ALTA`.
+- Esta é a evidência mais clara de que "3 cenários" hoje não é "3 modelos", é "1 modelo com 1
+  parâmetro perturbado" — consistente com o que a seção 1.2 já havia apontado lendo o código.
+
+### 3.4 VALE3 (Mineração e Siderurgia — commodity) — DCF bloqueado por payout real extremo
+
+- `g_roe` saiu negativo: ROE reportado positivo, mas payout reportado em **508,2%** (distribuição
+  real — dividendo/JCP/buyback — superior ao lucro do período, efeito plausível em mineradora
+  após ciclo de preço favorável com distribuição de caixa acumulado). Bloqueio correto pela regra
+  do projeto ("nenhum crescimento perpétuo negativo é estimado"), mas o resultado prático é que
+  VALE3 **nunca** teria DCF nesta metodologia em qualquer trimestre com payout > 100% — que é
+  comum em mineradoras no topo do ciclo. Cai para PL_SETORIAL (R$ 13,66, upside −76,3%).
+  `confianca.categoria = BAIXA`, `categoria_score_quantitativo = ALTA`.
+
+### 3.5 MGLU3 (Varejo — growth-like, alta volatilidade de lucro) — DCF bloqueado, fallback também bloqueado
+
+- `g_roe` negativo por payout (23%) consumir mais do que o ROE marginal sustenta (lucro
+  pequeno/instável típico de varejo em reestruturação). **Nem o fallback por P/L setorial
+  funcionou** (`preco_alvo_modelo = None` no consolidado) — motivo adicional: nenhuma casa
+  monitorada publicou preço-alvo. `metodo_valuation_modelo = None`: esta análise ficaria **sem
+  preço justo de nenhum tipo** na tela, só indicadores. `confianca.categoria = BAIXA`.
+
+### 3.6 Achados colaterais do teste (confirmam limitações já documentadas, não novas)
+
+- `research_recomendacoes_historico` ausente em produção (`PGRST205`) em **todas as 5 chamadas**
+  — reconfirma `docs/lacunas-visao-360-20261126.md`.
+- Falhas intermitentes de rede em `research.store` (versionamento de links, erro 400/`RemoteProtocolError`)
+  — tratadas como "ignorado" pelo próprio código (best-effort, não bloqueia a análise); não é uma
+  regressão desta auditoria, é o comportamento normal de uma fonte externa instável.
+
+---
+
