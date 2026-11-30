@@ -651,6 +651,11 @@ def montar_pareceres(resultados, ticker=None):
         "metodo_valuation": modelo.get("metodo_valuation"),
         "cenarios": cenarios, "premissas": modelo.get("premissas") or {},
         "sensibilidade": modelo.get("sensibilidade"),
+        # Valor esperado ponderado por cenário (Fase B, heurística fixa
+        # 25/50/25 de config.PROBABILIDADES_CENARIOS_DCF - ver
+        # modelagem.py:_valor_esperado_ponderado). None quando `cenarios`
+        # não tiver os 3 preços-alvo (ex.: DCF bloqueado).
+        "valor_esperado": modelo.get("valor_esperado"),
         "moeda": modelo.get("moeda"), "data_base": modelo.get("data_base"),
         "campos_faltantes": modelo.get("campos_faltantes") or [],
         "fontes": [modelo.get("fonte_premissas")] if modelo.get("fonte_premissas") else [],

@@ -1376,3 +1376,131 @@ def test_texto_sensibilidade_dcf_le_a_matriz_real_sem_recalcular_dcf():
     assert texto.startswith("Sensibilidade do preço-alvo (cenário-base do DCF): ")
     assert "-10,54%" in texto
     assert "+4,33%" in texto
+
+
+# ============================================================
+# 6. Fase B de docs/auditoria-valuation-autonomo-cenarios-20261130.md:
+#    1 linha extra com o valor esperado ponderado pelos 3 cenários
+#    (heurística FIXA 25/50/25 de config.PROBABILIDADES_CENARIOS_DCF),
+#    rotulada explicitamente como heurística - nunca como probabilidade
+#    calibrada estatisticamente (aviso da seção 5 do doc de auditoria).
+# ============================================================
+
+def _model_builder_dcf_com_valor_esperado_real() -> dict:
+    """Mesmo parecer de `_model_builder_dcf_com_sensibilidade_real`, mas
+    montado a partir de `modelagem.modelar_empresa` direto - o mesmo
+    motor de produção que já embute `valor_esperado` (Fase B) no dict ao
+    lado de `cenarios`/`sensibilidade` - pra exercitar o cálculo REAL
+    (data/coordenador_central/modelagem.py:_valor_esperado_ponderado),
+    nunca um número hardcoded no teste."""
+    from data.coordenador_central import modelagem
+
+    premissas = _premissas_dcf_sensibilidade_teste()
+    preco_atual = 18.50
+    modelo = modelagem.modelar_empresa("TESTE4", premissas, preco_atual=preco_atual)
+    assert modelo["disponivel"], "premissas de teste precisam produzir um DCF válido"
+    assert modelo["valor_esperado"] is not None, "premissas de teste precisam produzir os 3 cenários"
+    return {
+        "id": "model_builder", "nome": "Model Builder",
+        "especialidade": "Projeção financeira e valuation em três cenários",
+        "recomendacao": "MODELADO", "vies": "MODELO DISPONÍVEL",
+        "tese": modelo.get("metodo"),
+        "preco_alvo": modelo["cenarios"]["base"]["preco_alvo"],
+        "preco_alvo_rotulo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+        "metodo_valuation": "DCF_FCFF",
+        "cenarios": modelo["cenarios"], "premissas": modelo.get("premissas") or {},
+        "sensibilidade": modelo.get("sensibilidade"),
+        "valor_esperado": modelo.get("valor_esperado"),
+        "moeda": modelo.get("moeda"), "data_base": modelo.get("data_base"),
+        "campos_faltantes": [], "fontes": [premissas["fonte_premissas"]],
+    }
+
+
+def test_cenarios_mostra_resumo_de_1_linha_do_valor_esperado_ponderado():
+    """A Visão 360 passa a mostrar 1 linha com o valor esperado ponderado
+    pelos 3 cenários, rotulada explicitamente como heurística 25/50/25 -
+    nunca sugerindo calibração estatística. O número vem do MESMO cálculo
+    real que produz os cenários (zero cálculo novo no teste)."""
+    consolidado = _consolidado(analistas=[_model_builder_dcf_com_valor_esperado_real()])
+    at = _roda(_script(analise=consolidado))
+    textos = _textos(at)
+    assert "bear / base / bull" in textos  # seção Cenários apareceu, como antes
+    assert "Valor esperado ponderado" in textos
+    assert "25%/50%/25%" in textos
+    assert "heurística de produto" in textos
+    assert "não é probabilidade calibrada estatisticamente" in textos.lower()
+
+
+def test_cenarios_pvp_gordon_tambem_mostra_valor_esperado_ponderado():
+    """BBSE3-like: o valor esperado também existe pro P/VP Gordon (varia
+    só `g`), mesmo sem sensibilidade (estrutural, sem WACC nesse método) -
+    as duas ausências/presenças são independentes."""
+    from data.coordenador_central import modelagem
+
+    premissas_gordon = {
+        "roe": 0.6975, "ke": 0.1691, "g": 0.0220, "vpa": 6.94,
+        "moeda": "R$", "fonte_premissas": "CAPM automático + ROE/VPA do yfinance",
+        "data_base": "2026-11-28", "_metodo": "PVP_GORDON",
+    }
+    modelo = modelagem.modelar_empresa("BBSE3", premissas_gordon, preco_atual=37.34)
+    assert modelo["disponivel"]
+    assert modelo["sensibilidade"] is None
+    assert modelo["valor_esperado"] is not None
+    model_builder_gordon = {
+        "id": "model_builder", "nome": "Model Builder",
+        "especialidade": "Projeção financeira e valuation em três cenários",
+        "recomendacao": "MODELADO", "vies": "MODELO DISPONÍVEL",
+        "tese": "P/VP justificado por rentabilidade (Gordon).",
+        "preco_alvo": modelo["cenarios"]["base"]["preco_alvo"],
+        "preco_alvo_rotulo": "Preço-alvo do cenário-base calculado pelo Model Builder.",
+        "metodo_valuation": "PVP_GORDON",
+        "cenarios": modelo["cenarios"], "premissas": modelo.get("premissas") or {},
+        "sensibilidade": modelo.get("sensibilidade"),
+        "valor_esperado": modelo.get("valor_esperado"),
+        "moeda": "R$", "data_base": "2026-11-28",
+        "campos_faltantes": [], "fontes": [],
+    }
+    consolidado = _consolidado(analistas=[model_builder_gordon])
+    at = _roda(_script(analise=consolidado))
+    textos = _textos(at)
+    assert "BEAR · PESSIMISTA" in textos and "BULL · OTIMISTA" in textos
+    assert "Valor esperado ponderado" in textos
+    assert "heurística de produto" in textos
+    # sensibilidade continua estruturalmente ausente (sem WACC no Gordon)
+    assert "Sensibilidade do preço-alvo (cenário-base do DCF)" not in textos
+
+
+def test_cenarios_sem_valor_esperado_nao_mostra_linha_nenhuma():
+    """Quando `valor_esperado` não existe no parecer (ex.: DCF bloqueado,
+    cenarios={}), nenhuma linha é renderizada - nunca um texto vazio ou
+    um erro. Reaproveita o fixture já existente da Fase A (sem
+    `cenarios`, a seção inteira nem aparece)."""
+    consolidado = _consolidado(analistas=[])
+    at = _roda(_script(analise=consolidado))
+    textos = _textos(at)
+    assert "Valor esperado ponderado" not in textos
+
+
+def test_texto_valor_esperado_none_retorna_none():
+    """Unidade pura: ausência de valor_esperado (None, dict não calculado
+    ou sem o 3 cenários) nunca produz texto."""
+    assert v360._texto_valor_esperado(None, "R$", "BR") is None
+    assert v360._texto_valor_esperado({}, "R$", "BR") is None
+    assert v360._texto_valor_esperado({"valor": None}, "R$", "BR") is None
+
+
+def test_texto_valor_esperado_rotula_explicitamente_como_heuristica():
+    """Unidade pura: o texto SEMPRE nomeia a heurística 25/50/25 e avisa
+    que não é calibração estatística - exigência explícita da seção 5 do
+    doc de auditoria (risco de falsa sensação de rigor estatístico)."""
+    valor_esperado = {
+        "valor": 30.0,
+        "probabilidades": {"pessimista": 0.25, "base": 0.50, "otimista": 0.25},
+        "heuristica": True,
+        "metodo": "Média ponderada heurística 25/50/25...",
+    }
+    texto = v360._texto_valor_esperado(valor_esperado, "R$", "BR")
+    assert texto is not None
+    assert texto.startswith("Valor esperado ponderado (25%/50%/25%, pessimista/base/otimista): ")
+    assert "heurística de produto" in texto
+    assert "não é probabilidade calibrada estatisticamente" in texto.lower()

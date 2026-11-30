@@ -283,6 +283,44 @@ def test_model_builder_e_valuation_reviewer_aparecem_com_pareceres_distintos():
     assert por_id["valuation_reviewer"]["recomendacao"] == "APROVADO"
 
 
+def test_model_builder_propaga_valor_esperado_ate_o_consolidado():
+    """Fase B (docs/auditoria-valuation-autonomo-cenarios-20261130.md):
+    o valor esperado ponderado calculado em modelagem.py precisa chegar
+    intacto até o parecer do Model Builder dentro do consolidado - é daí
+    que ui/visao_360_tab.py o lê (`_analista(consolidado,
+    "model_builder").get("valor_esperado")`)."""
+    resultados = {
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": True, "metodo": "DCF de 5 anos",
+            "fonte_premissas": "CVM + premissas manuais",
+            "cenarios": {"pessimista": {"preco_alvo": 20.0}, "base": {"preco_alvo": 30.0}, "otimista": {"preco_alvo": 40.0}},
+            "sensibilidade": {"disponivel": True, "linhas": []},
+            "valor_esperado": {
+                "valor": 30.0, "probabilidades": {"pessimista": 0.25, "base": 0.5, "otimista": 0.25},
+                "heuristica": True, "metodo": "Média ponderada heurística 25/50/25...",
+            },
+        }),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    por_id = {item["id"]: item for item in consolidado["pareceres_analistas"]["analistas"]}
+    assert por_id["model_builder"]["valor_esperado"]["valor"] == 30.0
+    assert por_id["model_builder"]["valor_esperado"]["heuristica"] is True
+
+
+def test_model_builder_sem_valor_esperado_quando_dcf_bloqueado():
+    """cenarios={} (DCF bloqueado, ex. BPAC11) - valor_esperado chega
+    como None no parecer consolidado, nunca um número fabricado."""
+    resultados = {
+        "model_builder": _resultado("model_builder", dados={
+            "disponivel": False, "motivo": "payout ausente", "cenarios": {},
+            "sensibilidade": None, "valor_esperado": None,
+        }),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="BPAC11")
+    por_id = {item["id"]: item for item in consolidado["pareceres_analistas"]["analistas"]}
+    assert por_id["model_builder"]["valor_esperado"] is None
+
+
 def test_valuation_reviewer_expoe_dcf_e_achados_reais_para_a_ui():
     """Achado real (auditoria 2026-11-11): ui/coordenador_tab.py:
     _render_parecer_valuation_reviewer sempre lê analista["dcf"], mas

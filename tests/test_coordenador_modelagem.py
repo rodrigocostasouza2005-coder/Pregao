@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import pytest
 
+import config
 from data.coordenador_central import modelagem
 
 def test_model_builder_sem_premissas_nao_inventa():
@@ -90,6 +91,76 @@ def test_model_builder_pvp_gordon_bloqueia_com_motivo_real():
     assert resultado["disponivel"] is False
     assert resultado["metodo_valuation"] == "PVP_GORDON"
     assert "beta" in resultado["motivo"]
+
+
+# ============================================================
+# Valor esperado ponderado por cenário (Fase B, docs/auditoria-
+# valuation-autonomo-cenarios-20261130.md) - heurística FIXA 25/50/25
+# de config.PROBABILIDADES_CENARIOS_DCF, nunca uma calibração
+# estatística. Aritmética trivial sobre os cenários já calculados, mas
+# precisa ficar None (nunca um número fabricado) quando os 3 cenários
+# não existirem.
+# ============================================================
+
+def test_valor_esperado_dcf_fcff_pondera_25_50_25():
+    """PETR4-like: confirma a conta Σ probabilidade_i × preço_alvo_i
+    exatamente com a heurística 25/50/25 de config.py, batendo contra os
+    3 preços-alvo reais que o próprio DCF calculou (não um número
+    hardcoded independente do cálculo)."""
+    resultado = modelagem.modelar_empresa("PETR4", _premissas(), preco_atual=30.0)
+    assert resultado["disponivel"] is True
+    cenarios = resultado["cenarios"]
+    probs = config.PROBABILIDADES_CENARIOS_DCF
+    esperado = sum(probs[c] * cenarios[c]["preco_alvo"] for c in probs)
+    valor_esperado = resultado["valor_esperado"]
+    assert valor_esperado is not None
+    assert valor_esperado["valor"] == pytest.approx(esperado)
+    assert valor_esperado["probabilidades"] == probs
+    assert valor_esperado["heuristica"] is True
+    # Valor esperado fica estritamente entre pessimista e otimista, e
+    # mais perto da base (peso 50%) do que qualquer cenário isolado.
+    assert cenarios["pessimista"]["preco_alvo"] < valor_esperado["valor"] < cenarios["otimista"]["preco_alvo"]
+
+
+def test_valor_esperado_ausente_quando_dcf_bloqueado_bpac11_like():
+    """BPAC11 real (auditoria 2026-11-30): payout ausente bloqueia o DCF
+    inteiro - `cenarios={}`. O valor esperado precisa ficar None, nunca
+    um número fabricado sobre cenário vazio."""
+    premissas = _premissas()
+    premissas["motivo_bloqueio"] = (
+        "Dado(s) real(is) indisponível(is) para montar premissas automáticas do P/VP "
+        "justificado: payout (payoutRatio)."
+    )
+    resultado = modelagem.modelar_empresa("BPAC11", premissas, preco_atual=30.0)
+    assert resultado["disponivel"] is False
+    assert resultado["cenarios"] == {}
+    assert resultado["valor_esperado"] is None
+
+
+def test_valor_esperado_pvp_gordon_pondera_25_50_25_bbse3_like():
+    """BBSE3 real (ROE/Ke/VPA reais da auditoria): mesma heurística
+    25/50/25 aplicada aos cenários do P/VP Gordon (que variam só `g`),
+    mesmo sem WACC/sensibilidade nesse método - as duas coisas são
+    independentes (ver docstring de `_valor_esperado_ponderado`)."""
+    resultado = modelagem.modelar_empresa("BBSE3", _premissas_pvp_gordon(), preco_atual=37.34)
+    assert resultado["disponivel"] is True
+    assert resultado["sensibilidade"] is None
+    cenarios = resultado["cenarios"]
+    probs = config.PROBABILIDADES_CENARIOS_DCF
+    esperado = sum(probs[c] * cenarios[c]["preco_alvo"] for c in probs)
+    valor_esperado = resultado["valor_esperado"]
+    assert valor_esperado is not None
+    assert valor_esperado["valor"] == pytest.approx(esperado)
+    assert cenarios["pessimista"]["preco_alvo"] < valor_esperado["valor"] < cenarios["otimista"]["preco_alvo"]
+
+
+def test_valor_esperado_ausente_quando_pvp_gordon_bloqueado():
+    premissas = _premissas_pvp_gordon()
+    premissas["motivo_bloqueio"] = "beta indisponível"
+    resultado = modelagem.modelar_empresa("BBSE3", premissas, preco_atual=37.34)
+    assert resultado["disponivel"] is False
+    assert resultado["cenarios"] == {}
+    assert resultado["valor_esperado"] is None
 
 
 def test_valuation_reviewer_nao_exige_sensibilidade_pro_pvp_gordon():
