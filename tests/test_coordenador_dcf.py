@@ -1,6 +1,27 @@
 # -*- coding: utf-8 -*-
 """Testes puros do DCF de três cenários."""
+from unittest.mock import patch
+
+import pytest
+
 from data.coordenador_central.dcf import calcular_dcf
+from data.coordenador_central import premissas_automaticas as _pa
+
+
+# montar_pareceres() (testado abaixo em test_pareceres_nao_atribuem_dcf_
+# ao_reviewer_sem_execucao_do_model_builder) sempre chama
+# premissas_automaticas.contexto_macro() pra montar o parecer do Macro
+# Analyst (Fase F, pareceres.py:_parecer_macro) - mocka-se aqui pra este
+# arquivo (testes puros, zero rede) não bater em data/macro.py de verdade.
+@pytest.fixture(autouse=True)
+def _contexto_macro_mockado():
+    with patch.object(_pa, "contexto_macro", return_value={
+        "rf": {"valor": None, "motivo": "mockado neste teste"},
+        "ipca": {"valor": None, "motivo": "mockado neste teste"},
+        "erp": None, "erp_fonte": None, "crescimento_real_teto": None,
+        "teto_crescimento_perpetuo": None, "beta_ticker": None, "ke_ticker": None,
+    }):
+        yield
 
 
 def _premissas(**sobrescritas):

@@ -320,6 +320,35 @@ def _extrair_radar_x(bruto: dict) -> dict:
 # paralela nova, que a Fase D explicitamente proíbe (seção 5 do
 # documento). Decisão tomada sem aprovação prévia do Rodrigo - revisão
 # independente desta PR deve confirmar ou reverter.
+#
+# "Macro Analyst" (Fase F, mesmo documento) também NÃO tem entrada
+# aqui - mas por um motivo DIFERENTE do Bear Case, não por mirar o
+# mesmo padrão sem pensar de novo. Ele NÃO tem a limitação estrutural
+# do Bear Case: Rf (curva ANBIMA) e IPCA (Focus/BC) já estão
+# disponíveis ANTES de qualquer outro especialista rodar (são os
+# MESMOS 2 dados que data/coordenador_central/premissas_automaticas.py
+# já busca pra montar o CAPM/teto de crescimento) - ele PODERIA, sim,
+# ser um Especialista normal, chamado em paralelo com os mesmos kwargs
+# que todo mundo recebe.
+#
+# A razão de NÃO registrar é outra: todo Especialista deste catálogo
+# conta pra consolidacao._confianca() (proporção de especialistas
+# acionados que trouxeram EVIDÊNCIA REAL sobre a análise). Rf/IPCA são
+# TICKER-INVARIANTES - a mesma curva ANBIMA e o mesmo Focus de IPCA
+# valem pra QUALQUER ticker consultado no mesmo instante, ao contrário
+# de beta/ROE/payout/FCF (que faltam por ticker, e por isso são sinal
+# real sobre a qualidade do dado DAQUELE ticker específico - ver
+# model_builder/valuation_reviewer acima, que CONTAM pra `_confianca`
+# porque a ausência de premissa é, de fato, informação sobre a
+# empresa). Registrar o Macro Analyst infla `_confianca` em TODA
+# análise de TODO ticker sempre que ANBIMA/Focus estiverem de pé -
+# por DESENHO (disponibilidade de um dado macro genérico e constante
+# no dia), não por achado real sobre a qualidade dos dados desta
+# empresa. Por isso ele vive só em
+# data/coordenador_central/pareceres.py:_parecer_macro, registrado em
+# pareceres.py:IDS_ANALISTAS_COMITE - mesmo "slot" do Bear Case, mas
+# chegando lá por um caminho de raciocínio diferente. Ver teste de
+# regressão em tests/test_coordenador_central_registro.py.
 # ============================================================
 
 REGISTRO: dict = {

@@ -129,6 +129,53 @@ def test_ipca_prospectivo_motivo_quando_focus_indisponivel():
 
 
 # ============================================================
+# contexto_macro (Fase F, docs/auditoria-valuation-autonomo-cenarios-
+# 20261130.md) - dado cru de Rf/IPCA pra pareceres.py:_parecer_macro
+# montar um parecer próprio. Reaproveita EXATAMENTE _rf_5anos()/
+# _ipca_prospectivo()/_g_teto_macro() já testados acima - nenhum cálculo
+# novo, só exposição pública do que este módulo já calcula internamente.
+# ============================================================
+
+def test_contexto_macro_traz_rf_ipca_e_teto_com_dado_real():
+    contexto = pa.contexto_macro()
+    assert contexto["rf"]["valor"] == pytest.approx(0.1421, abs=1e-4)
+    assert contexto["ipca"]["valor"] == pytest.approx(0.0512, abs=1e-4)
+    assert contexto["erp"] == config.ERP_BRASIL
+    # teto = (1+ipca)*(1+crescimento_real) - 1, mesma fórmula de _g_teto_macro
+    teto_esperado = (1 + 0.0512) * (1 + config.CRESCIMENTO_REAL_TETO_PADRAO) - 1
+    assert contexto["teto_crescimento_perpetuo"] == pytest.approx(teto_esperado, abs=1e-6)
+    # sem beta informado, não inventa Ke pra nenhum ticker
+    assert contexto["beta_ticker"] is None
+    assert contexto["ke_ticker"] is None
+
+
+def test_contexto_macro_com_beta_calcula_ke_do_ticker_mesma_formula_do_capm_automatico():
+    contexto = pa.contexto_macro(beta=0.6067)
+    assert contexto["beta_ticker"] == 0.6067
+    ke_esperado = pa._ke_capm(0.6067, contexto["rf"]["valor"])
+    assert contexto["ke_ticker"] == pytest.approx(ke_esperado, abs=1e-9)
+
+
+def test_contexto_macro_motivo_quando_curva_indisponivel_nunca_quebra():
+    with patch.object(pa.macro, "obter_curva_pre", return_value=None):
+        contexto = pa.contexto_macro(beta=0.6067)
+    assert contexto["rf"]["valor"] is None
+    assert "ANBIMA" in contexto["rf"]["motivo"]
+    # sem Rf, não inventa Ke pra nenhum ticker mesmo com beta disponível
+    assert contexto["ke_ticker"] is None
+
+
+def test_contexto_macro_motivo_quando_ipca_indisponivel_nunca_quebra():
+    with patch.object(pa.macro, "obter_focus_ipca", return_value=None):
+        contexto = pa.contexto_macro()
+    assert contexto["ipca"]["valor"] is None
+    assert "Focus" in contexto["ipca"]["motivo"]
+    assert contexto["teto_crescimento_perpetuo"] is None
+    # Rf continua disponível - ausência de IPCA não contamina o Rf
+    assert contexto["rf"]["valor"] == pytest.approx(0.1421, abs=1e-4)
+
+
+# ============================================================
 # g sustentável
 # ============================================================
 

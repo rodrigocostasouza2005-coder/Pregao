@@ -44,6 +44,22 @@ def test_obter_especialista_existente_e_inexistente():
     assert registro.obter_especialista("nao-existe") is None
 
 
+def test_bear_case_e_macro_analyst_nao_estao_no_registro():
+    """Bear Case (Fase D) e Macro Analyst (Fase F) são especialistas do
+    Comitê - aparecem em pareceres.py:IDS_ANALISTAS_COMITE - mas
+    DELIBERADAMENTE não têm entrada aqui, por motivos diferentes entre
+    si (ver comentário "Nota" no topo de REGISTRO acima): o Bear Case
+    não pode rodar em paralelo com os mesmos kwargs (depende dos
+    pareceres DERIVADOS dos outros especialistas); o Macro Analyst
+    poderia, mas registrá-lo contaminaria consolidacao._confianca com
+    um dado ticker-invariante (Rf/IPCA valem igual pra qualquer ticker,
+    ao contrário de beta/ROE/payout, que são sinal real por ticker)."""
+    assert registro.obter_especialista("bear_case") is None
+    assert registro.obter_especialista("macro_analyst") is None
+    assert "bear_case" not in registro.REGISTRO
+    assert "macro_analyst" not in registro.REGISTRO
+
+
 def test_radar_x_sem_pre_requisito_nunca_removido_do_registro():
     """radar_x está desligado hoje (sem X_BEARER_TOKEN, decisão
     deliberada de custo) - mas continua registrado como especialista

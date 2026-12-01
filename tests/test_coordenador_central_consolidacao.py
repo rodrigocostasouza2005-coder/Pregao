@@ -3,13 +3,47 @@
 - 7 seções sempre presentes, divergência numérica vs qualitativa entre
 comparador/memoria_research, confiança categórica (nunca número de
 probabilidade), pontos de atenção honestos. Zero rede/Supabase/IA -
-tudo em dicts já estruturados (mesmo formato que executor.py produz)."""
+tudo em dicts já estruturados (mesmo formato que executor.py produz).
+
+Macro Analyst (Fase F) roda DENTRO de montar_pareceres() em TODA chamada
+de consolidacao.consolidar() (ver pareceres.py:_parecer_macro) e lê Rf/
+IPCA via data/coordenador_central/premissas_automaticas.py:contexto_macro
+- que por sua vez chama data/macro.py:obter_curva_pre/obter_focus_ipca.
+Pra manter o invariante "zero rede" deste arquivo (documentado acima, já
+valia antes da Fase F), um fixture autouse mocka essas 2 funções com os
+MESMOS valores fixos (fake, mas plausíveis - mesma convenção de
+tests/test_premissas_automaticas.py:_CURVA_PRE_FAKE/_FOCUS_IPCA_FAKE) em
+todo teste deste arquivo, mesmo nos que nunca mencionam macro_analyst."""
 import sys
 from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from data.coordenador_central import consolidacao
+from data.coordenador_central import premissas_automaticas as _pa
+
+_CURVA_PRE_FAKE = pd.DataFrame({
+    "dias_uteis": [21, 252, 1260, 2520],
+    "taxa_aa_pct": [13.75, 13.59, 14.21, 14.37],
+    "data_referencia": ["2026-11-27"] * 4,
+})
+
+_FOCUS_IPCA_FAKE = pd.DataFrame({
+    "ano_referencia": [2026, 2027, 2028],
+    "mediana_pct": [5.15, 5.12, 4.00],
+})
+
+
+@pytest.fixture(autouse=True)
+def _macro_mockado():
+    with patch.object(_pa.macro, "obter_curva_pre", return_value=_CURVA_PRE_FAKE), \
+         patch.object(_pa.macro, "obter_focus_ipca", return_value=_FOCUS_IPCA_FAKE):
+        yield
+
 
 _SECOES_OBRIGATORIAS = {
     "ticker", "resumo_executivo", "visao_especialistas", "evidencias",
@@ -206,9 +240,10 @@ def test_consolidar_monta_pareceres_e_research_com_preco_alvo_atribuido():
     }
     consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
     pareceres = consolidado["pareceres_analistas"]
-    # 5 analistas "clássicos" + bear_case (Fase D) - sempre presente,
-    # mesmo quando sem dado real pra opinar (ver testes dedicados abaixo).
-    assert len(pareceres["analistas"]) == 6
+    # 5 analistas "clássicos" + macro_analyst (Fase F) + bear_case
+    # (Fase D) - os 2 últimos sempre presentes, mesmo quando sem dado
+    # real pra opinar (ver testes dedicados abaixo/mais abaixo).
+    assert len(pareceres["analistas"]) == 7
     ids_pareceres = {item["id"] for item in pareceres["analistas"]}
     assert {"model_builder", "valuation_reviewer", "valuation_comparables"} <= ids_pareceres
     assert pareceres["preco_alvo_consenso"]["mediana"] == 26.25
@@ -1111,6 +1146,151 @@ def test_bear_case_agrega_varios_contras_reais_perfil_vale3_mglu3():
     assert bear["cenario_pessimista_referencia"] is None, "sem model_builder nesta rodada, nenhuma referência inventada"
     assert bear["recomendacao"] == "CASO CONTRÁRIO MONTADO"
     assert bear["recomendacao"] not in consolidacao._RECOMENDACOES_COMPARAVEIS
+
+
+# ============================================================
+# Macro Analyst (Fase F, docs/auditoria-valuation-autonomo-cenarios-
+# 20261130.md) - dá a Rf (curva prefixada ANBIMA)/IPCA (Focus/BC) um
+# parecer formal com tese própria. NUNCA tem recomendação de COMPRA/
+# VENDA/NEUTRO (fala de contexto macro, não da empresa) - por isso nunca
+# pode entrar em _divergencia_entre_analistas_comite/_confianca, mesmo
+# padrão do Bear Case (mas por motivo DIFERENTE - ver docstring de
+# pareceres.py:IDS_ANALISTAS_COMITE e registro.py).
+# ============================================================
+
+def test_macro_analyst_aparece_no_payload_consolidado_com_tese_rf_ipca():
+    """Com Rf/IPCA disponíveis (mockados pelo fixture _macro_mockado
+    deste arquivo, dado real capturado - ver tests/test_premissas_
+    automaticas.py:_CURVA_PRE_FAKE/_FOCUS_IPCA_FAKE), o Macro Analyst
+    monta uma tese citando os 2 números - nunca um motor de previsão
+    novo, só o que premissas_automaticas.py já calcula internamente."""
+    consolidado = consolidacao.consolidar({}, ticker="PETR4")
+    analistas = {a["id"]: a for a in consolidado["pareceres_analistas"]["analistas"]}
+    assert "macro_analyst" in analistas
+    macro = analistas["macro_analyst"]
+    assert macro["nome"] == "Macro Analyst"
+    assert macro["recomendacao"] == "CONTEXTO MACRO"
+    # Rf = vértice de 1260 dias úteis da curva fake = 14.21% a.a.
+    assert "14.21%" in macro["tese"]
+    # IPCA Focus do ano seguinte (2027 na fixture fake) = 5.12%.
+    assert "5.12%" in macro["tese"]
+    assert macro["preco_alvo"] is None, "Macro Analyst nunca publica preço-alvo próprio"
+    # "indicadores" fica vazio de propósito (achado real de revisão
+    # independente, PR #382 - ver docstring de pareceres.py:_parecer_macro
+    # e test_macro_analyst_indicadores_nunca_usa_chaves_de_rotulos_
+    # indicadores_financeiros abaixo): Rf/IPCA/ERP/teto/Ke já aparecem em
+    # prosa na tese (asserções acima), não numa 2ª tabela estruturada.
+    assert macro["indicadores"] == {}
+
+
+def test_macro_analyst_usa_beta_do_ticker_pra_contextualizar_ke_sem_recalcular_formula():
+    """Quando o ticker em análise tem beta real (fundamentos), o parecer
+    cita o Ke resultante PARA ESTE ticker - mesma fórmula/constante do
+    CAPM automático (_ke_capm/config.ERP_BRASIL), nunca uma fórmula
+    nova."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": {"beta": 0.6067, "preco": 42.14}}),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    macro = next(a for a in consolidado["pareceres_analistas"]["analistas"] if a["id"] == "macro_analyst")
+    # Beta/Ke do ticker aparecem na TESE (texto), não em "indicadores" -
+    # ver test_macro_analyst_aparece_no_payload_consolidado_com_tese_rf_ipca.
+    assert "0.61" in macro["tese"] or "0,61" in macro["tese"]
+    assert macro["indicadores"] == {}
+    assert "PETR4" in macro["tese"]
+
+
+def test_macro_analyst_insuficiente_quando_rf_e_ipca_indisponiveis():
+    with patch.object(_pa.macro, "obter_curva_pre", return_value=None), \
+         patch.object(_pa.macro, "obter_focus_ipca", return_value=None):
+        consolidado = consolidacao.consolidar({}, ticker="PETR4")
+    macro = next(a for a in consolidado["pareceres_analistas"]["analistas"] if a["id"] == "macro_analyst")
+    assert macro["recomendacao"] == "INSUFICIENTE"
+    assert macro["preco_alvo"] is None
+    assert macro["recomendacao"] not in consolidacao._RECOMENDACOES_COMPARAVEIS
+    assert macro["indicadores"] == {}
+
+
+def test_macro_analyst_indicadores_nunca_usa_chaves_que_rotulos_indicadores_financeiros_nao_reconhece():
+    """Teste de regressão (revisão independente da PR #382, Fase F): o
+    Macro Analyst chegou a popular "indicadores" com chaves próprias
+    (rf_5anos_pct/ipca_focus_pct/erp_pct/teto_crescimento_perpetuo_pct/
+    beta_ticker/ke_ticker_pct) que ui/coordenador_tab.py:
+    _ROTULOS_INDICADORES NÃO reconhece (ele só sabe desenhar as 8 chaves
+    de um analista de EMPRESA - roe_pct/margem_liquida_pct/etc., ver
+    pareceres.py:_parecer_market). Isso fazia _render_indicadores_
+    financeiros desenhar as 8 linhas fixas todas como "—" na aba do
+    Macro Analyst, justo quando HÁ dado real disponível (visualmente
+    enganoso, contradiz a transparência que é o objetivo da Fase F).
+
+    Com Rf/IPCA disponíveis E beta do ticker disponível (os 2 cenários
+    que antes populavam "indicadores" com as chaves erradas), o parecer
+    real do Macro Analyst deve ter "indicadores" vazio - qualquer chave
+    futura que apareça aqui também deve estar em _ROTULOS_INDICADORES,
+    senão o mesmo bug visual se repete."""
+    from ui.coordenador_tab import _ROTULOS_INDICADORES
+
+    chaves_reconhecidas = {chave for chave, _rotulo in _ROTULOS_INDICADORES}
+
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": {"beta": 0.6067, "preco": 42.14}}),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    macro = next(a for a in consolidado["pareceres_analistas"]["analistas"] if a["id"] == "macro_analyst")
+
+    assert macro["recomendacao"] == "CONTEXTO MACRO", "este teste precisa do branch com dado real, não INSUFICIENTE"
+    assert set(macro["indicadores"].keys()) <= chaves_reconhecidas
+    assert macro["indicadores"] == {}
+
+
+def test_macro_analyst_nunca_entra_na_divergencia_entre_analistas_comite():
+    """Mesma garantia do Bear Case, por um motivo diferente (ver
+    docstring de pareceres.py:IDS_ANALISTAS_COMITE): o Macro Analyst não
+    opina sobre a empresa, só sobre o contexto macro - nunca deveria
+    rebaixar/alterar a divergência ou a confiança calculada entre os
+    especialistas que de fato opinam sobre o ticker."""
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={
+            "fundamentos": _FUNDAMENTOS_CONCORDANTES,
+            "comparativo_setorial": _SETORIAL_CONCORDANTE,
+        }),
+        "comparador": _resultado("comparador", evidencias=[{"fonte": "x"}]),
+        "memoria_research": _resultado("memoria_research", evidencias=[{"fonte": "y"}]),
+        "noticias": _resultado("noticias", evidencias=[{"fonte": "z"}]),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    analistas = {a["id"]: a for a in consolidado["pareceres_analistas"]["analistas"]}
+    macro = analistas["macro_analyst"]
+    assert macro["recomendacao"] not in consolidacao._RECOMENDACOES_COMPARAVEIS
+
+    divergencia = consolidado["divergencias"]["entre_analistas_comite"]
+    assert divergencia is not None
+    assert divergencia["divergente"] is False
+    assert "macro_analyst" not in divergencia["categorias"]
+    # Confiança não é afetada pela presença do Macro Analyst (ele nunca
+    # está em registro.py:REGISTRO, então nem entra em
+    # resultados.values() - ver _confianca). Mesma asserção de
+    # test_bear_case_nunca_entra_na_divergencia_entre_analistas, repetida
+    # aqui com o Macro Analyst no payload de propósito.
+    assert consolidado["confianca"]["categoria"] == consolidacao.CONFIANCA_ALTA
+    assert "Rebaixada" not in consolidado["confianca"]["justificativa"]
+
+
+def test_macro_analyst_nao_conta_para_proporcao_de_evidencia_da_confianca():
+    """Reforça o motivo documentado em registro.py: Macro Analyst NÃO
+    está em REGISTRO, então mesmo com Rf/IPCA sempre disponíveis (dado
+    ticker-invariante), ele não aparece em `resultados` e não pode
+    inflar `_confianca` - a proporção de evidência continua calculada só
+    sobre os especialistas REGISTRO-based acionados."""
+    resultados = {
+        "noticias": _resultado("noticias", evidencias=[{"fonte": "z"}]),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    # 1 especialista acionado (noticias), com evidência -> proporção 1/1.
+    # Se o Macro Analyst contasse, a proporção mudaria (ex.: 2/2 - ainda
+    # ALTA, mas por um motivo errado) ou o total simplesmente seria
+    # diferente de 1 - confirma que não é contado em nenhum dos 2 lados.
+    assert "1 de 1" in consolidado["confianca"]["justificativa"]
 
 
 def test_referencia_duplicada_e_marcada_para_nao_virar_dois_metodos():

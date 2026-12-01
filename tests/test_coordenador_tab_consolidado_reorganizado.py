@@ -237,6 +237,63 @@ def test_aba_market_researcher_mostra_fontes_e_indicadores_financeiros():
     assert "Dívida líquida/EBITDA" in textos
 
 
+def test_aba_macro_analyst_nao_mostra_tabela_de_indicadores_cheia_de_traco():
+    """Teste de regressão (revisão independente da PR #382, Fase F -
+    achado real, ui/coordenador_tab.py:_render_parecer_analista chamava
+    _render_indicadores_financeiros pra QUALQUER analista com
+    "indicadores" não-vazio, sem checar o id). O schema real do Macro
+    Analyst (data/coordenador_central/pareceres.py:_parecer_macro) usa
+    "indicadores": {{}} de propósito - Rf/IPCA/ERP/teto/Ke já aparecem em
+    prosa na tese, e as chaves que ele já teve (rf_5anos_pct/etc.) nunca
+    foram reconhecidas por _ROTULOS_INDICADORES, então a tabela
+    "Indicadores financeiros" renderizava as 8 linhas fixas desse outro
+    especialista todas como "—" nesta aba, justo quando HÁ dado real
+    disponível (visualmente enganoso).
+
+    AppTest real (mesmo harness de
+    test_aba_market_researcher_mostra_fontes_e_indicadores_financeiros)
+    - cobre o caminho de renderização de verdade, não só o dict de
+    retorno do parecer (que já é coberto em
+    tests/test_coordenador_central_consolidacao.py)."""
+    minimo = {
+        "resumo_executivo": "Análise consolidada para PETR4.", "sinal_comite": {},
+        "confianca": {"categoria": "ALTA", "justificativa": "Contexto macro sempre disponível."},
+        "visao_especialistas": {}, "evidencias": [],
+        "divergencias": {"cross_comparador_memoria": None},
+        "pontos_atencao": [], "conclusao": [],
+        "pareceres_analistas": {
+            "ticker": "PETR4",
+            "analistas": [
+                {
+                    "id": "macro_analyst", "nome": "Macro Analyst",
+                    "recomendacao": "CONTEXTO MACRO",
+                    "especialidade": "Curva de juros (Rf) e expectativa de inflação (IPCA) - contexto macro do custo de capital",
+                    "metodo": "Lê a curva prefixada ANBIMA e o Focus/BC de IPCA.",
+                    "vies": "CONTEXTO MACRO",
+                    "tese": "A curva prefixada ANBIMA precifica hoje uma taxa livre de risco (Rf) de 14,21% a.a. A expectativa Focus/BC de IPCA é de 5,12%.",
+                    "pros": [], "contras": [],
+                    "preco_alvo": None, "preco_alvo_rotulo": "Não calcula preço-alvo.",
+                    "indicadores": {},
+                    "fontes": ["Curva prefixada ANBIMA", "Focus/Banco Central (IPCA)"],
+                },
+            ],
+            "casas_research": [], "preco_alvo_consenso": {},
+        },
+    }
+    at = _rodar_render_historico(minimo)
+    assert not at.exception
+    rotulos = [t.label for t in at.tabs]
+    assert "Macro Analyst" in rotulos
+    aba = next(t for t in at.tabs if t.label == "Macro Analyst")
+    textos = " ".join(m.value for m in aba.markdown)
+    assert "14,21%" in textos
+    assert "5,12%" in textos
+    # O achado real: nenhuma tabela "Indicadores financeiros" (que
+    # renderizaria só "—") deve aparecer nesta aba.
+    assert "Indicadores financeiros" not in textos
+    assert "—" not in textos
+
+
 def test_aba_earnings_reviewer_mostra_fontes_e_limitacoes():
     at = _rodar_render_historico(_consolidado_completo())
     assert not at.exception

@@ -478,6 +478,50 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
     }
 
 
+def contexto_macro(beta=None) -> dict:
+    """Contexto macro CRU (Rf/IPCA/teto) pra quem precisa de um PARECER
+    PRÓPRIO sobre esses insumos (Fase F, docs/auditoria-valuation-
+    autonomo-cenarios-20261130.md: dar ao Rf/IPCA já consumidos GOLEADOS
+    aqui dentro uma tese formal e citável, em vez de só números escondidos
+    dentro das premissas de CAPM). Reaproveita EXATAMENTE
+    _rf_5anos()/_ipca_prospectivo()/_g_teto_macro() já usados por
+    montar_premissas_dcf/montar_premissas_pvp_gordon acima - zero motor
+    de previsão macro novo, zero fonte de dado nova (mesmas 2 funções
+    cacheadas de data/macro.py, mesmo TTL, nenhuma chamada de rede extra
+    por ticker na mesma rodada do Comitê).
+
+    `beta` (opcional) é o beta JÁ coletado do ticker em análise
+    (`fundamentos["beta"]`, ver montar_premissas_dcf) - usado só pra
+    contextualizar o Ke resultante PARA ESTE ticker com a MESMA fórmula
+    (_ke_capm) e a MESMA constante (config.ERP_BRASIL) já usadas acima;
+    nenhuma fórmula nova. None quando o chamador não tem/não quer passar
+    beta (o contexto macro em si - rf/ipca/teto - não depende de ticker
+    nenhum, é o MESMO pra qualquer empresa consultada no mesmo instante).
+
+    Retorna {'rf', 'ipca', 'erp', 'erp_fonte', 'crescimento_real_teto',
+    'teto_crescimento_perpetuo', 'beta_ticker', 'ke_ticker'} - 'rf'/'ipca'
+    são os dicts crus de _rf_5anos()/_ipca_prospectivo() (com 'motivo'
+    quando a fonte falhou), nunca resumidos/arredondados aqui."""
+    rf_info = _rf_5anos()
+    ipca_info = _ipca_prospectivo()
+    teto_info = _g_teto_macro(ipca_info.get("valor")) if ipca_info.get("valor") is not None else {"teto": None}
+    beta_num = _num(beta)
+    ke_ticker = (
+        _ke_capm(beta_num, rf_info.get("valor"))
+        if beta_num is not None and rf_info.get("valor") is not None else None
+    )
+    return {
+        "rf": rf_info,
+        "ipca": ipca_info,
+        "erp": config.ERP_BRASIL,
+        "erp_fonte": config.ERP_BRASIL_FONTE,
+        "crescimento_real_teto": config.CRESCIMENTO_REAL_TETO_PADRAO,
+        "teto_crescimento_perpetuo": teto_info.get("teto"),
+        "beta_ticker": beta_num,
+        "ke_ticker": ke_ticker,
+    }
+
+
 def montar_premissas_automaticas(ticker: str, fundamentos: dict | None, *setores) -> dict:
     """Despachante: decide DCF vs. P/VP Gordon (mesma classificação de
     valuation_setorial.metodo_adequado, por setor) e monta as premissas

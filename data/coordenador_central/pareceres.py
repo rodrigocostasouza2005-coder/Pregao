@@ -9,8 +9,10 @@ dados permanece explícita.
 
 from statistics import median
 
+import config
 from data.research.sinal import calcular_sinal_comite
 from data.coordenador_central.dcf import calcular_dcf
+from data.coordenador_central import premissas_automaticas
 
 # Universo COMPLETO de ids de analista que montar_pareceres() pode
 # produzir em 'pareceres_analistas.analistas' (ver cada "id": "..."
@@ -40,9 +42,30 @@ from data.coordenador_central.dcf import calcular_dcf
 # executor.executar_varios modela hoje - infraestrutura paralela nova,
 # o que a Fase D explicitamente proíbe (seção 5 do documento). Ver
 # revisão independente desta PR antes de mudar esta decisão.
+#
+# "macro_analyst" (Fase F, mesmo documento) também é adicionado aqui e só
+# aqui - também NÃO existe entrada correspondente em registro.py:REGISTRO,
+# mas por um motivo DIFERENTE do Bear Case (ver nota equivalente em
+# registro.py): aqui não há limitação estrutural de ordem de execução -
+# Rf (curva ANBIMA) e IPCA (Focus/BC) já estão disponíveis ANTES de
+# qualquer outro especialista do Comitê rodar (são os MESMOS 2 dados que
+# premissas_automaticas.py já busca pra montar o CAPM/teto de
+# crescimento). A razão de NÃO registrar é outra: todo especialista de
+# registro.py conta pra `consolidacao._confianca` (proporção de
+# especialistas acionados com evidência real) - e Rf/IPCA são TICKER-
+# INVARIANTES (a mesma curva ANBIMA e o mesmo Focus de IPCA valem pra
+# QUALQUER ticker consultado no mesmo instante, ao contrário de beta/ROE/
+# FCF/payout, que podem faltar por ticker e por isso são sinal real de
+# evidência sobre AQUELA empresa). Registrá-lo infla a proporção de
+# evidência em TODA análise, de TODO ticker, sempre que a ANBIMA/Focus
+# estiverem de pé - inflando `_confianca` por desenho (disponibilidade de
+# um dado macro genérico), não por achado real sobre a qualidade dos
+# dados DESTA empresa. Ver teste de regressão em
+# tests/test_coordenador_central_consolidacao.py:
+# test_macro_analyst_nunca_entra_na_divergencia_entre_analistas_comite.
 IDS_ANALISTAS_COMITE = (
     "market_researcher", "earnings_reviewer", "valuation_comparables",
-    "model_builder", "valuation_reviewer", "bear_case",
+    "macro_analyst", "model_builder", "valuation_reviewer", "bear_case",
 )
 
 
@@ -420,6 +443,139 @@ def _parecer_valuation(dados, comparador, research=None):
 
 
 # ============================================================
+# Macro Analyst (Fase F, docs/auditoria-valuation-autonomo-cenarios-
+# 20261130.md) - dá ao Rf (curva prefixada ANBIMA) e ao IPCA (Focus/BC)
+# já consumidos GOLEADOS dentro de premissas_automaticas.py um parecer
+# formal com tese própria, citável e rastreável - em vez de só números
+# escondidos dentro das premissas de CAPM/teto de crescimento. NUNCA cria
+# um motor de previsão macro novo: reaproveita 100% os MESMOS números já
+# calculados por premissas_automaticas.contexto_macro() (mesmas funções
+# cacheadas _rf_5anos/_ipca_prospectivo/_g_teto_macro/_ke_capm já usadas
+# por montar_premissas_dcf/montar_premissas_pvp_gordon). Decisão explícita
+# da Fase F: "valor marginal sobre o que já existe é mais de
+# transparência/apresentação do que de cálculo novo" - mesmo espírito do
+# Bear Case (Fase D): reaproveita dado já calculado, não cria fonte nova.
+#
+# `recomendacao` nunca é COMPRA/VENDA/NEUTRO (a escala comparável de
+# consolidacao.py:_RECOMENDACOES_COMPARAVEIS) - de propósito: este
+# analista fala do CONTEXTO macro (custo de capital de mercado como um
+# todo), não da empresa específica em análise; ele não tem - e nunca
+# deveria ter - uma opinião de compra/venda sobre o ticker. Contá-lo na
+# divergência compararia maçãs com laranjas, mesmo risco já documentado
+# pra model_builder ("MODELADO")/valuation_reviewer ("APROVADO"/"COM
+# RESSALVAS")/bear_case ("CASO CONTRÁRIO MONTADO"). Ver IDS_ANALISTAS_
+# COMITE acima pro motivo de NÃO estar em registro.py:REGISTRO (motivo
+# diferente do Bear Case: aqui é sobre não contaminar `_confianca` com
+# dado ticker-invariante, não sobre ordem de execução). Coberto por teste
+# de regressão em tests/test_coordenador_central_consolidacao.py.
+# ============================================================
+
+def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
+    """Monta o parecer do Macro Analyst a partir do contexto macro cru
+    (`premissas_automaticas.contexto_macro`) - Rf (vértice de 5 anos da
+    curva prefixada ANBIMA), IPCA prospectivo (Focus/BC) e o teto de
+    crescimento perpétuo derivado deles. `beta` do ticker em análise
+    (quando disponível) só contextualiza o Ke resultante PARA ESTA
+    empresa, com a MESMA fórmula/constante já usada pelo CAPM automático
+    - nunca um cálculo novo."""
+    beta = _numero(fundamentos.get("beta"))
+    contexto = premissas_automaticas.contexto_macro(beta=beta)
+    rf = contexto.get("rf") or {}
+    ipca = contexto.get("ipca") or {}
+    rf_valor = rf.get("valor")
+    ipca_valor = ipca.get("valor")
+    erp = contexto.get("erp")
+    teto = contexto.get("teto_crescimento_perpetuo")
+    ke_ticker = contexto.get("ke_ticker")
+    beta_ticker = contexto.get("beta_ticker")
+
+    metodo = (
+        "Lê a mesma curva prefixada ANBIMA (vértice de 5 anos) e a mesma expectativa Focus/BC de IPCA "
+        "já usadas pelas premissas automáticas de CAPM (data/coordenador_central/premissas_automaticas.py); "
+        "nunca projeta cenário macro próprio nem recalcula com fonte diferente."
+    )
+    rotulo_sem_preco = "Não calcula preço-alvo; fala de contexto macro (custo de capital de mercado), não da empresa."
+
+    if rf_valor is None and ipca_valor is None:
+        motivo = rf.get("motivo") or ipca.get("motivo") or (
+            "Curva de juros prefixada (ANBIMA) e expectativa Focus de IPCA indisponíveis nesta checagem."
+        )
+        return {
+            "id": "macro_analyst", "nome": "Macro Analyst",
+            "recomendacao": "INSUFICIENTE",
+            "especialidade": "Curva de juros (Rf) e expectativa de inflação (IPCA) - contexto macro do custo de capital",
+            "metodo": metodo,
+            "vies": "SEM BASE SUFICIENTE",
+            "tese": motivo,
+            "pros": [], "contras": [],
+            "preco_alvo": None, "preco_alvo_rotulo": rotulo_sem_preco,
+            "indicadores": {},
+            "fontes": [],
+        }
+
+    partes = []
+    if rf_valor is not None:
+        partes.append(
+            f"A curva prefixada ANBIMA precifica hoje uma taxa livre de risco (Rf) de {rf_valor:.2%} a.a. "
+            f"no vértice de {rf.get('vertice_dias_uteis')} dias úteis ({rf.get('data_referencia')}) - "
+            "isso é o piso de custo de capital que qualquer modelo de valuation deste Comitê usa como ponto de partida."
+        )
+    else:
+        partes.append(f"Rf indisponível nesta checagem: {rf.get('motivo')}")
+    if ipca_valor is not None:
+        partes.append(
+            f"A expectativa Focus/BC de IPCA para {ipca.get('ano_referencia')} é de {ipca_valor:.2%}."
+        )
+    else:
+        partes.append(f"IPCA prospectivo indisponível nesta checagem: {ipca.get('motivo')}")
+    if teto is not None:
+        partes.append(
+            f"Compondo IPCA esperado com um crescimento real conservador de {config.CRESCIMENTO_REAL_TETO_PADRAO:.1%}, "
+            f"o teto de crescimento perpétuo real que trava qualquer DCF deste Comitê hoje é {teto:.2%} a.a. - "
+            "nenhum modelo deste Comitê projeta perpetuidade acima disso."
+        )
+    if rf_valor is not None and erp is not None:
+        partes.append(
+            f"Com o ERP Brasil fixo em {erp:.2%} ({config.ERP_BRASIL_FONTE}), uma empresa de beta 1,0 teria hoje "
+            f"um custo de capital próprio (Ke) de {(rf_valor + erp):.2%} pelo CAPM."
+        )
+    if ke_ticker is not None and beta_ticker is not None:
+        rotulo_ticker = ticker if ticker else "este ticker"
+        partes.append(
+            f"Para {rotulo_ticker} especificamente (beta de {beta_ticker:.2f}), isso implica um Ke "
+            f"automático de {ke_ticker:.2%} - o MESMO número usado pelo Model Builder quando o DCF/P-VP automático "
+            "roda para este ticker, nunca recalculado aqui com uma fórmula diferente."
+        )
+
+    # "indicadores" fica vazio de propósito (igual ao branch INSUFICIENTE
+    # acima) - achado real de revisão independente (PR #382): este campo
+    # só é lido por ui/coordenador_tab.py:_render_indicadores_financeiros,
+    # que conhece apenas as 8 chaves fixas de _ROTULOS_INDICADORES (ROE,
+    # margem líquida, dívida líquida/EBITDA, FCF, P/L, P/L setorial, ROIC,
+    # receita YoY - todas específicas de uma EMPRESA). Rf/IPCA/ERP/teto/Ke
+    # são indicadores de MERCADO, chaves diferentes (rf_5anos_pct,
+    # ipca_focus_pct, erp_pct, teto_crescimento_perpetuo_pct, beta_ticker,
+    # ke_ticker_pct) que _ROTULOS_INDICADORES não reconhece - populá-las
+    # aqui fazia a tabela renderizar as 8 linhas fixas todas como "—"
+    # exatamente quando HÁ dado real disponível (visualmente enganoso).
+    # Esses números já aparecem em prosa na tese acima; a tese do Macro
+    # Analyst é 100% textual, não precisa de uma segunda tabela estruturada
+    # que hoje não sabe exibi-los corretamente.
+    return {
+        "id": "macro_analyst", "nome": "Macro Analyst",
+        "recomendacao": "CONTEXTO MACRO",
+        "especialidade": "Curva de juros (Rf) e expectativa de inflação (IPCA) - contexto macro do custo de capital",
+        "metodo": metodo,
+        "vies": "CONTEXTO MACRO",
+        "tese": " ".join(partes),
+        "pros": [], "contras": [],
+        "preco_alvo": None, "preco_alvo_rotulo": rotulo_sem_preco,
+        "indicadores": {},
+        "fontes": ["Curva prefixada ANBIMA", "Focus/Banco Central (IPCA)"],
+    }
+
+
+# ============================================================
 # Bear Case Analyst (Fase D, docs/auditoria-valuation-autonomo-
 # cenarios-20261130.md) - especialista adversarial: papel declarado é
 # montar o caso contrário MAIS FORTE contra a recomendação vencedora do
@@ -625,6 +781,10 @@ def montar_pareceres(resultados, ticker=None):
         _parecer_market(analise),
         _parecer_earnings(earnings),
         _parecer_valuation(analise, comparador, research),
+        # Macro Analyst (Fase F) - depende só de Rf/IPCA já disponíveis
+        # ANTES de qualquer outro especialista rodar (ver docstring de
+        # _parecer_macro); roda aqui, não precisa esperar model_builder.
+        _parecer_macro(fundamentos, ticker),
     ]
     modelo = (resultados.get("model_builder") or {}).get("dados") or {}
     revisao = (resultados.get("valuation_reviewer") or {}).get("dados") or {}
