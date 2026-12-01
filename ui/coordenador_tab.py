@@ -41,6 +41,7 @@ import streamlit as st
 import config
 from data.coordenador_central import execucoes_agendadas, fluxos, persistencia, premissas_automaticas
 from data.coordenador_central.dcf import calcular_sensibilidade_dcf
+from data.coordenador_central.historico_debate import historico_debate_ticker
 from data.coordenador_central.registro import listar_especialistas
 from data.coordenador_central.valuation_setorial import METODO_PVP_GORDON, metodo_adequado
 from data.radar import linha_valuation
@@ -1399,6 +1400,48 @@ def _render_parecer_analista(analista: dict):
         _render_parecer_valuation_reviewer(analista)
 
 
+def _render_historico_bear_case(ticker: str | None):
+    """Indicador histórico do Bear Case Analyst (Fase E, pedido do
+    Rodrigo, docs/auditoria-valuation-autonomo-cenarios-20261130.md,
+    seção 2.7) - "em quantas das últimas análises deste ticker o Bear
+    Case teve material real pra montar o caso contrário". Puramente
+    leitura sobre coordenador_analises (data/coordenador_central/
+    historico_debate.py) - nenhum cálculo novo, nenhuma coluna/tabela
+    nova.
+
+    Degrada de forma explícita em 3 casos, nunca uma fração fabricada:
+    - `ticker` vazio ou consulta ao Supabase indisponível (None): não
+      mostra nada (mesma convenção de _render_divergencia_comite com
+      divergência None - ausência de dado não é um "zero" visual).
+    - histórico insuficiente (menos de N_MINIMO_ANALISES_BEAR_CASE
+      análises passadas já com o Bear Case Analyst, ou ticker nunca
+      analisado antes): caption explícito dizendo que não há base
+      ainda - nunca uma proporção com amostra de 1-2."""
+    if not ticker:
+        return
+    try:
+        historico = historico_debate_ticker(ticker)
+    except Exception as exc:
+        print(f"[coordenador_tab] _render_historico_bear_case falhou para {ticker}: {exc!r}")
+        return
+    if not historico:
+        return
+    bear = historico.get("bear_case") or {}
+    n_considerado = bear.get("n_analises_com_parecer") or 0
+    minimo = bear.get("minimo_necessario")
+    if not bear.get("suficiente"):
+        st.caption(
+            f"Histórico de debate: ainda não há base suficiente pra medir o padrão do Bear Case neste "
+            f"ticker ({n_considerado} análise(s) anterior(es) com este especialista; mínimo de {minimo})."
+        )
+        return
+    n_com_material = bear.get("n_com_material") or 0
+    st.caption(
+        f"Histórico de debate: o Bear Case teve argumento real (caso contrário montado, não "
+        f"'insuficiente') em {n_com_material} de {n_considerado} das análises anteriores deste ticker."
+    )
+
+
 def _render_casas_research(casas: list, consenso: dict):
     """Dados externos (não são 1 agente do Comitê): o que cada casa de
     research publicou pro mesmo ticker - preço-alvo é sempre atribuído à
@@ -1444,7 +1487,7 @@ def _render_casas_research(casas: list, consenso: dict):
         )
 
 
-def _render_divergencia_comite(divergencia_comite: dict | None):
+def _render_divergencia_comite(divergencia_comite: dict | None, ticker: str | None = None):
     """Painel dedicado à divergência ENTRE os próprios especialistas do
     Comitê (market_researcher/earnings_reviewer/valuation_comparables
     comparados entre si na escala COMPRA/VENDA/NEUTRO - ver
@@ -1456,7 +1499,14 @@ def _render_divergencia_comite(divergencia_comite: dict | None):
     embutida) - nenhum texto novo é composto aqui, nenhum "motivo"
     inventado além do que a própria função devolve. Nunca decide quem
     está certo (o Coordenador não tem esse mecanismo): só torna visível
-    o que já era calculado e nunca tinha tela."""
+    o que já era calculado e nunca tinha tela.
+
+    `ticker` (Fase E, opcional, default None pra nenhum call site
+    existente/teste mudar de comportamento sem passar o parâmetro novo)
+    acrescenta 1 linha de histórico consultável sobre
+    coordenador_analises (data/coordenador_central/historico_debate.py)
+    - "em quantas das últimas análises deste ticker o Comitê já
+      divergiu de si mesmo", só leitura, sem recálculo."""
     if not divergencia_comite:
         return
     divergente = bool(divergencia_comite.get("divergente"))
@@ -1478,6 +1528,40 @@ def _render_divergencia_comite(divergencia_comite: dict | None):
             f"<div class='coord-conclusao-linha'>{html.escape(str(divergencia_comite.get('resumo') or ''))}</div>",
             unsafe_allow_html=True,
         )
+        _render_historico_divergencia(ticker)
+
+
+def _render_historico_divergencia(ticker: str | None):
+    """Linha de histórico consultável sobre divergência entre
+    especialistas do Comitê (Fase E) - mesma convenção de degradação
+    explícita de _render_historico_bear_case (ver docstring): nada
+    quando não há ticker/consulta indisponível, caption de ausência
+    quando o histórico é insuficiente (< N_MINIMO_ANALISES_DIVERGENCIA
+    análises anteriores com o cálculo de divergência), caption com a
+    proporção real quando há base."""
+    if not ticker:
+        return
+    try:
+        historico = historico_debate_ticker(ticker)
+    except Exception as exc:
+        print(f"[coordenador_tab] _render_historico_divergencia falhou para {ticker}: {exc!r}")
+        return
+    if not historico:
+        return
+    div = historico.get("divergencia_comite") or {}
+    n_considerado = div.get("n_analises_com_calculo") or 0
+    minimo = div.get("minimo_necessario")
+    if not div.get("suficiente"):
+        st.caption(
+            f"Histórico de debate: ainda não há base suficiente pra medir o padrão de divergência neste "
+            f"ticker ({n_considerado} análise(s) anterior(es) com este cálculo; mínimo de {minimo})."
+        )
+        return
+    n_divergente = div.get("n_divergente") or 0
+    st.caption(
+        f"Histórico de debate: o Comitê divergiu de si mesmo em {n_divergente} de {n_considerado} das "
+        "análises anteriores deste ticker."
+    )
 
 
 def _render_sintese_final(consolidado: dict):
@@ -1530,7 +1614,7 @@ def _render_sintese_final(consolidado: dict):
     divergencia_comite = (consolidado.get("divergencias") or {}).get("entre_analistas_comite")
     if divergencia_comite:
         subtitulo("Divergência entre especialistas do Comitê")
-        _render_divergencia_comite(divergencia_comite)
+        _render_divergencia_comite(divergencia_comite, consolidado.get("ticker"))
 
     evidencias = consolidado.get("evidencias") or []
     visao_especialistas = consolidado.get("visao_especialistas") or {}
@@ -1670,6 +1754,8 @@ def render_consolidado(consolidado: dict):
         for aba, analista in zip(abas, analistas):
             with aba:
                 _render_parecer_analista(analista)
+                if analista.get("id") == "bear_case":
+                    _render_historico_bear_case(consolidado.get("ticker"))
 
     casas = pareceres.get("casas_research") or []
     if casas:
@@ -1786,12 +1872,16 @@ def render_perfil_noticias(perfil: dict):
     _render_perfil_noticias(perfil)
 
 
-def render_parecer_especialista(analista: dict):
+def render_parecer_especialista(analista: dict, ticker: str | None = None):
     """Parecer completo de 1 especialista do Comitê - método/dados, tese,
     indicadores, pontos favoráveis/contrários, achados, limitações e (pro
     Model Builder/Valuation Reviewer) o DCF com cenários/premissas/
-    sensibilidade."""
+    sensibilidade. `ticker` (opcional, Fase E) acrescenta, só pro Bear
+    Case Analyst, o histórico consultável de quantas análises anteriores
+    deste ticker ele teve material real - ver _render_historico_bear_case."""
     _render_parecer_analista(analista)
+    if analista.get("id") == "bear_case":
+        _render_historico_bear_case(ticker)
 
 
 def render_casas_research(casas: list, consenso: dict):
@@ -1800,10 +1890,12 @@ def render_casas_research(casas: list, consenso: dict):
     _render_casas_research(casas, consenso)
 
 
-def render_divergencia_comite(divergencia_comite: dict | None):
+def render_divergencia_comite(divergencia_comite: dict | None, ticker: str | None = None):
     """Painel de convergência/divergência ENTRE os especialistas do
-    Comitê (nunca um veredito de quem está certo)."""
-    _render_divergencia_comite(divergencia_comite)
+    Comitê (nunca um veredito de quem está certo). `ticker` (opcional,
+    Fase E) acrescenta o histórico consultável de divergência deste
+    ticker - ver _render_historico_divergencia."""
+    _render_divergencia_comite(divergencia_comite, ticker)
 
 
 def render_sintese_final(consolidado: dict):
