@@ -1137,8 +1137,12 @@ def test_macro_analyst_aparece_no_payload_consolidado_com_tese_rf_ipca():
     # IPCA Focus do ano seguinte (2027 na fixture fake) = 5.12%.
     assert "5.12%" in macro["tese"]
     assert macro["preco_alvo"] is None, "Macro Analyst nunca publica preço-alvo próprio"
-    assert macro["indicadores"]["rf_5anos_pct"] is not None
-    assert macro["indicadores"]["ipca_focus_pct"] is not None
+    # "indicadores" fica vazio de propósito (achado real de revisão
+    # independente, PR #382 - ver docstring de pareceres.py:_parecer_macro
+    # e test_macro_analyst_indicadores_nunca_usa_chaves_de_rotulos_
+    # indicadores_financeiros abaixo): Rf/IPCA/ERP/teto/Ke já aparecem em
+    # prosa na tese (asserções acima), não numa 2ª tabela estruturada.
+    assert macro["indicadores"] == {}
 
 
 def test_macro_analyst_usa_beta_do_ticker_pra_contextualizar_ke_sem_recalcular_formula():
@@ -1151,8 +1155,10 @@ def test_macro_analyst_usa_beta_do_ticker_pra_contextualizar_ke_sem_recalcular_f
     }
     consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
     macro = next(a for a in consolidado["pareceres_analistas"]["analistas"] if a["id"] == "macro_analyst")
-    assert macro["indicadores"]["beta_ticker"] == 0.6067
-    assert macro["indicadores"]["ke_ticker_pct"] is not None
+    # Beta/Ke do ticker aparecem na TESE (texto), não em "indicadores" -
+    # ver test_macro_analyst_aparece_no_payload_consolidado_com_tese_rf_ipca.
+    assert "0.61" in macro["tese"] or "0,61" in macro["tese"]
+    assert macro["indicadores"] == {}
     assert "PETR4" in macro["tese"]
 
 
@@ -1164,6 +1170,39 @@ def test_macro_analyst_insuficiente_quando_rf_e_ipca_indisponiveis():
     assert macro["recomendacao"] == "INSUFICIENTE"
     assert macro["preco_alvo"] is None
     assert macro["recomendacao"] not in consolidacao._RECOMENDACOES_COMPARAVEIS
+    assert macro["indicadores"] == {}
+
+
+def test_macro_analyst_indicadores_nunca_usa_chaves_que_rotulos_indicadores_financeiros_nao_reconhece():
+    """Teste de regressão (revisão independente da PR #382, Fase F): o
+    Macro Analyst chegou a popular "indicadores" com chaves próprias
+    (rf_5anos_pct/ipca_focus_pct/erp_pct/teto_crescimento_perpetuo_pct/
+    beta_ticker/ke_ticker_pct) que ui/coordenador_tab.py:
+    _ROTULOS_INDICADORES NÃO reconhece (ele só sabe desenhar as 8 chaves
+    de um analista de EMPRESA - roe_pct/margem_liquida_pct/etc., ver
+    pareceres.py:_parecer_market). Isso fazia _render_indicadores_
+    financeiros desenhar as 8 linhas fixas todas como "—" na aba do
+    Macro Analyst, justo quando HÁ dado real disponível (visualmente
+    enganoso, contradiz a transparência que é o objetivo da Fase F).
+
+    Com Rf/IPCA disponíveis E beta do ticker disponível (os 2 cenários
+    que antes populavam "indicadores" com as chaves erradas), o parecer
+    real do Macro Analyst deve ter "indicadores" vazio - qualquer chave
+    futura que apareça aqui também deve estar em _ROTULOS_INDICADORES,
+    senão o mesmo bug visual se repete."""
+    from ui.coordenador_tab import _ROTULOS_INDICADORES
+
+    chaves_reconhecidas = {chave for chave, _rotulo in _ROTULOS_INDICADORES}
+
+    resultados = {
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": {"beta": 0.6067, "preco": 42.14}}),
+    }
+    consolidado = consolidacao.consolidar(resultados, ticker="PETR4")
+    macro = next(a for a in consolidado["pareceres_analistas"]["analistas"] if a["id"] == "macro_analyst")
+
+    assert macro["recomendacao"] == "CONTEXTO MACRO", "este teste precisa do branch com dado real, não INSUFICIENTE"
+    assert set(macro["indicadores"].keys()) <= chaves_reconhecidas
+    assert macro["indicadores"] == {}
 
 
 def test_macro_analyst_nunca_entra_na_divergencia_entre_analistas_comite():

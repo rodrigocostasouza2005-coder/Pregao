@@ -547,15 +547,20 @@ def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
             "roda para este ticker, nunca recalculado aqui com uma fórmula diferente."
         )
 
-    indicadores = {
-        "rf_5anos_pct": rf_valor * 100 if rf_valor is not None else None,
-        "ipca_focus_pct": ipca_valor * 100 if ipca_valor is not None else None,
-        "erp_pct": erp * 100 if erp is not None else None,
-        "teto_crescimento_perpetuo_pct": teto * 100 if teto is not None else None,
-        "beta_ticker": beta_ticker,
-        "ke_ticker_pct": ke_ticker * 100 if ke_ticker is not None else None,
-    }
-
+    # "indicadores" fica vazio de propósito (igual ao branch INSUFICIENTE
+    # acima) - achado real de revisão independente (PR #382): este campo
+    # só é lido por ui/coordenador_tab.py:_render_indicadores_financeiros,
+    # que conhece apenas as 8 chaves fixas de _ROTULOS_INDICADORES (ROE,
+    # margem líquida, dívida líquida/EBITDA, FCF, P/L, P/L setorial, ROIC,
+    # receita YoY - todas específicas de uma EMPRESA). Rf/IPCA/ERP/teto/Ke
+    # são indicadores de MERCADO, chaves diferentes (rf_5anos_pct,
+    # ipca_focus_pct, erp_pct, teto_crescimento_perpetuo_pct, beta_ticker,
+    # ke_ticker_pct) que _ROTULOS_INDICADORES não reconhece - populá-las
+    # aqui fazia a tabela renderizar as 8 linhas fixas todas como "—"
+    # exatamente quando HÁ dado real disponível (visualmente enganoso).
+    # Esses números já aparecem em prosa na tese acima; a tese do Macro
+    # Analyst é 100% textual, não precisa de uma segunda tabela estruturada
+    # que hoje não sabe exibi-los corretamente.
     return {
         "id": "macro_analyst", "nome": "Macro Analyst",
         "recomendacao": "CONTEXTO MACRO",
@@ -565,7 +570,7 @@ def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
         "tese": " ".join(partes),
         "pros": [], "contras": [],
         "preco_alvo": None, "preco_alvo_rotulo": rotulo_sem_preco,
-        "indicadores": indicadores,
+        "indicadores": {},
         "fontes": ["Curva prefixada ANBIMA", "Focus/Banco Central (IPCA)"],
     }
 
