@@ -124,6 +124,36 @@ _CAMPOS_AMPLIADOS_CONTRATO = (
 # tende a ser normalizacao de parsing, nao uma nova versao de conteudo.
 _CAMPOS_VERSAO = ("titulo", "data")
 
+# Sinais de texto que distinguem "tabela ainda nao existe" (migracao
+# sql/research_itens_historico.sql proposta mas nao aplicada neste banco -
+# caso CONHECIDO/documentado, degrada de proposito pra 'sem historico',
+# nunca escala pra Saude dos Dados) de qualquer OUTRA falha real no
+# INSERT (ex: payload invalido, conexao, RLS) - essa sim precisa virar
+# sinal de verdade pra quem chama, nao so' um print perdido no console.
+# Mesmo vocabulario/padrao ja usado em data/coletores_status.py,
+# data/ia_cache.py e data/posicoes.py pra esse exato tipo de erro
+# (postgrest-py/supabase-py nao garantem uma classe de excecao estavel
+# por tipo de erro - so' o texto do corpo JSON e' consistente).
+_SINAIS_TABELA_AUSENTE = ("pgrst205", "could not find the table", "schema cache")
+
+
+def _texto_erro(erro: Exception) -> str:
+    """Concatena toda informacao textual disponivel na excecao (str/repr
+    e os atributos .code/.message/.details/.hint quando existirem, caso
+    de postgrest.exceptions.APIError) num unico texto em lowercase - mesma
+    funcao (duplicada de proposito, ver comentario de _SINAIS_TABELA_AUSENTE)
+    usada em data/coletores_status.py."""
+    partes = [str(erro), repr(erro)]
+    for atributo in ("code", "message", "details", "hint"):
+        valor = getattr(erro, atributo, None)
+        if valor:
+            partes.append(str(valor))
+    return " ".join(partes).lower()
+
+
+def _erro_e_tabela_ausente(erro: Exception) -> bool:
+    return any(sinal in _texto_erro(erro) for sinal in _SINAIS_TABELA_AUSENTE)
+
 
 def contar_duplicados(itens: list) -> int:
     """Quantos itens de `itens` tem um link JA' visto antes na MESMA
@@ -260,15 +290,23 @@ def _versionar_antes_do_upsert(cliente, itens: list) -> str | None:
     """Implementacao real de _arquivar_versao_anterior (ver docstring de
     salvar_itens) - funcao separada (nao inline) pra poder ser testada
     isolada, mockando so' `cliente`. Melhor esforco SEMPRE: qualquer
-    excecao (leitura OU escrita) so' loga e retorna, nunca propaga -
-    quem chama (salvar_itens) sempre segue pro upsert principal.
+    excecao (leitura OU escrita) nunca propaga - quem chama (salvar_itens)
+    sempre segue pro upsert principal.
 
-    Devolve None quando deu pra consultar as versoes atuais (o caso
-    normal, inclusive quando so' ALGUNS lotes falharam) e a descricao da
-    falha quando TODOS os lotes falharam - ou seja, quando fatiar nao
-    resolveu. Esse texto sobe pelo retorno de salvar_itens ate' quem tem
-    o contexto pra registrar (nunca por estado de modulo - ver a
-    docstring de salvar_itens pros 2 bugs que isso causava)."""
+    Devolve None quando o versionamento foi normal (consultou e, se havia
+    versao anterior pra arquivar, arquivou com sucesso - inclusive quando
+    so' ALGUNS lotes de leitura falharam) ou quando a tabela de destino
+    simplesmente ainda nao existe neste banco (caso CONHECIDO/documentado,
+    ver sql/research_itens_historico.sql - degrada pra 'sem historico' de
+    proposito, sem virar ruido repetido em Saude dos Dados). Devolve a
+    descricao da falha (nao None) nos 2 casos REAIS: TODOS os lotes de
+    leitura falharam, ou o INSERT falhou por qualquer motivo que nao seja
+    'tabela ausente' (achado da auditoria 2026-12-01: antes desta correcao,
+    falha de insert SEMPRE caia num print generico, nunca chegava a
+    distinguir um motivo do outro nem a subir pelo retorno). Esse texto
+    sobe pelo retorno de salvar_itens ate' quem tem o contexto pra
+    registrar (nunca por estado de modulo - ver a docstring de salvar_itens
+    pros 2 bugs que isso causava)."""
     links = [it["link"] for it in itens if it.get("link")]
     if not links:
         return None
@@ -307,10 +345,37 @@ def _versionar_antes_do_upsert(cliente, itens: list) -> str | None:
         cliente.table("research_itens_historico").insert(linhas_historico).execute()
         print(f"[research.store] versionamento: {len(linhas_historico)} versao(oes) anterior(es) arquivada(s)")
     except Exception as exc:
-        # tabela PROPOSTA (sql/research_itens_historico.sql) pode nao
-        # existir ainda no banco de quem esta rodando - versionamento e'
-        # aditivo/melhor-esforco, nunca bloqueia o upsert principal.
-        print(f"[research.store] versionamento: insert no historico falhou (tabela pode nao existir ainda, ignorado): {exc!r}")
+        if _erro_e_tabela_ausente(exc):
+            # Caso CONHECIDO/documentado (ver sql/research_itens_historico.sql
+            # e docs/auditoria-research-news-20261201.md secao 2.1): a
+            # migracao ainda nao foi aplicada neste banco especifico.
+            # Versionamento e' aditivo/melhor-esforco por design - degrada
+            # pra 'sem historico' sem bloquear o upsert principal, e SEM
+            # escalar pra Saude dos Dados (seria o mesmo motivo repetido em
+            # toda coleta, ruido puro, ate' a migracao ser aplicada) - mas
+            # ainda assim fica um rastro real no log, nao so' um print
+            # generico.
+            print(
+                "[research.store] versionamento: tabela research_itens_historico "
+                f"ainda nao existe neste banco (rode sql/research_itens_historico.sql) - "
+                f"{len(linhas_historico)} versao(oes) perdida(s) nesta coleta, ignorado: {exc!r}"
+            )
+        else:
+            # Falha REAL (nao e' so' migracao pendente) - desde que a
+            # tabela ja exista, isso nunca deveria acontecer no caminho
+            # normal; nao pode mais morrer so' num print (achado da
+            # auditoria 2026-12-01: por anos a unica causa possivel aqui
+            # foi "tabela ausente", escondendo que o except nunca
+            # distinguia um motivo do outro). Sobe pelo retorno, mesmo
+            # mecanismo ja usado pra falha de LEITURA acima - quem chama
+            # (data/research/__init__.py:coletar_casa) repassa pra
+            # registrar_tentativa(parcial=True, erro=...).
+            falha_insercao = (
+                f"VERSIONAMENTO: insert em research_itens_historico falhou "
+                f"({len(linhas_historico)} versao(oes) nao arquivada(s)) - {exc!r}"
+            )
+            print(f"[research.store] versionamento: {falha_insercao}")
+            falha = falha or falha_insercao
     return falha
 
 
