@@ -344,3 +344,35 @@ def test_mensagem_de_erro_nunca_aparece_na_coluna_de_valor():
              "erro": "SGS 432: erro 500 Internal error"}
     assert pdf_mod._valor_macro(linha) == "indisponível"
     assert pdf_mod._valor_macro({**linha, "valor": 15.0}) == "15,00% a.a."
+
+
+def test_card_de_earnings_renderiza_na_editoria_empresas_e_setores():
+    """Integração Earnings Reviewer -> Morning Call (ligada em 2026-12-02,
+    ver data/earnings/editorial.py:notas_earnings_do_dia e
+    docs/auditoria-morning-call-cvm-calendario-20261201.md achado 2.1): o
+    card que data/morning_call_editorial.py:_cards_earnings_hoje monta
+    precisa renderizar normalmente na editoria Empresas e Setores do PDF
+    REAL (ReportLab), igual a qualquer outro card de notícia."""
+    import data.morning_call_editorial as ed_mod
+
+    edicao = amostras.edicao_tipica()
+    card_earnings = {
+        "titulo": "VALE S.A. (VALE3): resultado do 2T2026",
+        "link": "https://cvm.example/doc",
+        "veiculo": "CVM",
+        "fonte_confiavel": True,
+        "tag": ed_mod.TAG_FATO,
+        "importancia": 80,
+        "data": edicao["agora"].date(),
+        "tickers": ["VALE3"],
+        "corpo": ["receita líquida de R$53,0 bi (alta de 10,0% a/a); lucro líquido de R$12,0 bi."],
+        "imagem": None,
+        "link_original": None,
+    }
+    edicao["empresas"]["cards"] = [card_earnings] + edicao["empresas"]["cards"]
+    pdf = pdf_mod.gerar_pdf(edicao)
+    assert pdf.startswith(b"%PDF")
+    texto = _plano(_texto(PdfReader(io.BytesIO(pdf))))
+    assert "VALE S.A." in texto
+    assert "resultado do 2T2026" in texto
+    assert "receita líquida de R$53,0 bi" in texto

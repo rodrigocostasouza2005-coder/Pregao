@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 import config
+from data.earnings.editorial import montar_chamadas_editoriais, notas_earnings_do_dia
 from data.eventos import (
     STATUS_CONFIRMADO, STATUS_ESTIMADO, STATUS_LABEL, STATUS_PRAZO_CVM,
     calcular_calendario_cacheado,
@@ -69,6 +70,14 @@ _CORTE_ENVIO_AGENDADO = time(17, 0)
 
 TAG_FATO = "FATO"
 TAG_ACOMPANHAR = "ACOMPANHAR"
+
+# Prioridade dos cards de earnings (CVM) na editoria Empresas e Setores
+# do PDF (ver _editoria em jobs/morning_call_pdf.py, que ordena por
+# fonte_confiavel e depois por importancia) - valor alto e fixo porque é
+# fato primário já calculado pelo Earnings Reviewer (não precisa do
+# ranking por numero-de-fontes/recencia que data/news.py usa pra
+# noticia agregada; ver _cards_earnings_hoje).
+_IMPORTANCIA_EARNINGS_CVM = 80
 
 _NOTA_STATUS_EVENTO = {
     STATUS_PRAZO_CVM: "prazo MÁXIMO regulatório da CVM (Instrução CVM 480/2009) — não é data anunciada pela empresa.",
@@ -992,6 +1001,50 @@ def _radar_setorial(agora):
         return None
 
 
+def _cards_earnings_hoje(agora):
+    """Cards do Earnings Reviewer (CVM - receita/lucro/variação, nunca
+    número inventado) pra editoria "Empresas e setores" do PDF - mesma
+    fonte/escopo ("hoje", não 24-48h) do e-mail (ver
+    jobs/morning_call.py:_bullets_earnings_hoje e
+    data/earnings/editorial.py:notas_earnings_do_dia, que documenta a
+    decisão de escopo). Convertidos pro MESMO formato de card que
+    jobs/morning_call_pdf.py já renderiza (ver _item_fato acima) - tag
+    FATO (é fato, não notícia de terceiro, mas o mesmo princípio de
+    "publica fato com fonte" se aplica), fonte_confiavel=True (CVM é
+    fonte oficial). `corpo` é só o resumo factual (nunca a
+    [INTERPRETAÇÃO] do reviewer.py - mesmo princípio de "jornal publica
+    fato, não opinião gerada" já documentado em _item_fato).
+
+    Decisão de escopo CONSERVADORA: estes cards entram só em
+    edicao["empresas"]["cards"] - nunca em todos_fatos/capa/radar/market
+    makers (ver montar_edicao) - earnings não compete por manchete de
+    capa nesta integração; isso fica para uma decisão editorial futura,
+    não implementada aqui.
+
+    [] sem nenhum earnings hoje (caso normal) - nunca quebra a edição."""
+    try:
+        notas = notas_earnings_do_dia(list(config.IBOVESPA_SETORES.keys()), agora.date())
+    except Exception as exc:
+        print(f"[morning_call_editorial] earnings do dia indisponíveis: {type(exc).__name__}: {exc}")
+        return []
+    return [
+        {
+            "titulo": chamada["titulo"],
+            "link": chamada.get("link"),
+            "veiculo": chamada.get("fonte_nome") or "CVM",
+            "fonte_confiavel": True,
+            "tag": TAG_FATO,
+            "importancia": _IMPORTANCIA_EARNINGS_CVM,
+            "data": agora.date(),
+            "tickers": [chamada["ticker"]],
+            "corpo": [chamada["resumo"]],
+            "imagem": None,
+            "link_original": None,
+        }
+        for chamada in montar_chamadas_editoriais(notas)
+    ]
+
+
 def montar_edicao(agora=None):
     """Monta a edição completa do Morning Call em PDF - um dict puro
     (capa/brasil/exterior/empresas/fontes/limitações), sem nenhuma
@@ -1115,7 +1168,11 @@ def montar_edicao(agora=None):
             "noticias_erro": erro_int,
         },
         "empresas": {
-            "cards": noticias_empresas,
+            # Earnings (CVM) primeiro - fato primário já calculado pelo
+            # Earnings Reviewer, independente da coleta de notícias (ver
+            # _cards_earnings_hoje); não entra em todos_fatos/capa (escopo
+            # conservador documentado lá).
+            "cards": _cards_earnings_hoje(agora) + noticias_empresas,
             "agenda": _agenda_hoje(agora),
             "agenda_proximos": _agenda_proximos(agora),
             "noticias_erro": erro_br,

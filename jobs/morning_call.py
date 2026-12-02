@@ -11,6 +11,9 @@ import pandas as pd
 
 import config
 from data.coletores_status import diagnosticar_persistencia, registrar_tentativa
+from data.earnings.editorial import (
+    chamada_para_bullet, montar_chamadas_editoriais, notas_earnings_do_dia,
+)
 from data.eventos import (
     STATUS_CONFIRMADO, STATUS_ESTIMADO, STATUS_LABEL, STATUS_PRAZO_CVM,
     calcular_calendario_cacheado,
@@ -197,6 +200,26 @@ def _eventos_hoje(agora):
     eventos_hoje = [e for e in eventos if e.get("data") == agora.date()]
     eventos_hoje.sort(key=lambda e: (e.get("horario") or "99:99", e.get("ticker") or ""))
     return eventos_hoje
+
+
+def _bullets_earnings_hoje(agora):
+    """Bullets do Earnings Reviewer (CVM - receita/lucro/ROIC/dívida
+    líquida, nunca número inventado) pras empresas que protocolaram
+    resultado HOJE (ver data/earnings/editorial.py:notas_earnings_do_dia
+    pro porquê do escopo ser "hoje", não 24-48h - decisão de escopo
+    documentada na PR que ligou esta integração, auditoria
+    docs/auditoria-morning-call-cvm-calendario-20261201.md achado 2.1).
+    Mesma lista de tickers de _eventos_hoje (config.IBOVESPA_SETORES) -
+    universo curado, não o universo completo de ~500-600 tickers, por
+    desenho (mesmo motivo de _eventos_hoje). [] sem earnings hoje -
+    nunca quebra a seção; falha de 1 ticker nunca derruba a lista
+    inteira (ver notas_earnings_do_dia)."""
+    try:
+        notas = notas_earnings_do_dia(list(config.IBOVESPA_SETORES.keys()), agora.date())
+    except Exception as exc:
+        print(f"[morning_call] earnings do dia indisponíveis: {type(exc).__name__}: {exc}")
+        return []
+    return [chamada_para_bullet(c) for c in montar_chamadas_editoriais(notas)]
 
 
 def _secao_agenda(agora, eventos_hoje=_SEM_VALOR):
@@ -396,15 +419,21 @@ def montar_morning_call(agora=None):
     linhas += _secao_agenda(agora, eventos_hoje)
 
     linhas += ["", "5. EMPRESAS E SETORES"]
+    # Earnings Reviewer (CVM) primeiro - fato primário com número
+    # calculado (receita/lucro/variação), independente da coleta de
+    # notícias (Google News) abaixo; uma fonte falhando não afeta a outra.
+    bullets_earnings = _bullets_earnings_hoje(agora)
+    linhas += bullets_earnings
     if noticias_erro:
         linhas.append(f"- Notícias indisponíveis nesta execução ({noticias_erro}).")
     elif noticias_br_empresa:
         linhas += _linhas_noticias(noticias_br_empresa, 10)
-    else:
+    elif not bullets_earnings:
         linhas.append(
             "- Empresas e Setores: sem fatos relevantes confirmados nesta sessão "
-            "(nenhuma manchete desta coleta trouxe um ticker identificável; ver "
-            "BRASIL/EXTERIOR para o noticiário macro coletado)."
+            "(nenhuma manchete desta coleta trouxe um ticker identificável nem "
+            "resultado protocolado na CVM hoje; ver BRASIL/EXTERIOR para o "
+            "noticiário macro coletado)."
         )
 
     linhas += _secao_tendencias(

@@ -51,6 +51,8 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import data.supabase_client as supabase_client
+import data.morning_call_editorial as _morning_call_editorial
+import jobs.morning_call as _morning_call
 
 _ENV_CREDENCIAIS = ("SUPABASE_URL", "SUPABASE_SECRET_KEY", "GROQ_API_KEY")
 
@@ -75,6 +77,32 @@ def sem_credencial_real(monkeypatch):
     _limpar_cache_cliente()
     yield
     _limpar_cache_cliente()
+
+
+@pytest.fixture(autouse=True)
+def sem_earnings_hoje_real(monkeypatch):
+    """Integração Earnings Reviewer -> Morning Call (ligada em
+    2026-12-02, ver docs/auditoria-morning-call-cvm-calendario-20261201.md
+    achado 2.1 e data/earnings/editorial.py:notas_earnings_do_dia).
+
+    Problema do mesmo tipo do fixture sem_credencial_real acima: muitos
+    testes já existentes de jobs/morning_call.py e
+    data/morning_call_editorial.py chamam montar_morning_call()/
+    montar_edicao() de verdade, cada um mockando só as fontes que já
+    existiam na época em que foi escrito (calcular_calendario_cacheado,
+    _noticias_por_regiao, obter_cotacao_indice etc.) - nenhum deles
+    poderia prever esta fonte nova. Sem este fixture, cada um desses
+    testes passaria a bater de verdade em data.cvm.obter_documentos_cvm
+    (rede real da CVM, ~84 tickers) na primeira execução depois desta
+    integração.
+
+    Autouse + default "nenhuma empresa reportou earnings hoje" ([])
+    deixa todo teste no mesmo comportamento de antes desta integração;
+    quem precisa testar o caminho com dado real sobrescreve de novo no
+    próprio teste (patch.object/monkeypatch), como já é o padrão para
+    calcular_calendario_cacheado nesses mesmos arquivos."""
+    monkeypatch.setattr(_morning_call, "notas_earnings_do_dia", lambda *_a, **_k: [], raising=False)
+    monkeypatch.setattr(_morning_call_editorial, "notas_earnings_do_dia", lambda *_a, **_k: [], raising=False)
 
 
 def pytest_report_header(config):
