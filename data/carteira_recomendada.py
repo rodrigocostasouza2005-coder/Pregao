@@ -570,7 +570,21 @@ def salvar_carteira(itens: list, agora=None) -> bool:
     "nunca deletar em massa tabela compartilhada" - cada linha é
     substituída pelo PRÓPRIO ticker, nunca a tabela inteira é limpa
     primeiro). False (sem lançar) se a tabela ainda não existir ou o
-    Supabase estiver indisponível."""
+    Supabase estiver indisponível.
+
+    Depois de upsertar os itens da rodada atual, remove da tabela os
+    tickers que SAÍRAM da seleção (estavam persistidos, não estão mais em
+    `itens`) - sem isso a tabela, documentada como "snapshot vigente",
+    virava uma união cumulativa nunca podada (achado da auditoria
+    docs/auditoria-carteira-usuarios-sistema-20261201.md, item 1). O
+    DELETE é sempre filtrado pela lista EXATA de tickers que saíram
+    (`.delete().in_("ticker", tickers_saida)`) - nunca um `.delete()` sem
+    filtro. Calculado aqui (lendo o que já está persistido) em vez de
+    receber a lista de quem chama, pra não depender de nenhum caller
+    passar o dado certo. Se o DELETE falhar (rede/permissão), os itens
+    novos já foram salvos com sucesso - a função ainda retorna True; a
+    limpeza pendente é apenas logada e será re-tentada na próxima
+    execução (o diff é recalculado a cada chamada, nunca guarda estado)."""
     cliente = _cliente_ou_none()
     if cliente is None or not itens:
         return False
@@ -591,10 +605,25 @@ def salvar_carteira(itens: list, agora=None) -> bool:
                 "origem_analise_id": item.get("origem_analise_id"),
                 "atualizado_em": agora.isoformat(),
             }, on_conflict="ticker").execute()
-        return True
     except Exception as exc:
         print(f"[carteira_recomendada] salvar_carteira falhou (tabela ainda não existe?): {exc!r}")
         return False
+
+    try:
+        tickers_novos = {item["ticker"] for item in itens if item.get("ticker")}
+        resp = cliente.table(TABELA_ITENS).select("ticker").execute()
+        tickers_persistidos = {l["ticker"] for l in (resp.data or []) if l.get("ticker")}
+        tickers_saida = sorted(tickers_persistidos - tickers_novos)
+        if tickers_saida:
+            cliente.table(TABELA_ITENS).delete().in_("ticker", tickers_saida).execute()
+    except Exception as exc:
+        # itens novos já foram salvos (try acima) - falha aqui não corrompe
+        # o save, só deixa tickers saídos pendentes de remoção (recalculado
+        # e re-tentado na próxima chamada, nunca acumula estado).
+        print(f"[carteira_recomendada] salvar_carteira: remoção de tickers saídos falhou "
+              f"(itens novos já salvos; limpeza será re-tentada na próxima rodada): {exc!r}")
+
+    return True
 
 
 def obter_ultima_carteira_persistida() -> list | None:

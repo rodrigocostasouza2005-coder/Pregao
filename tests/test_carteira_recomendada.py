@@ -528,7 +528,35 @@ class _TabelaMemoria:
         self._consulta = self._consulta[:n]
         return self
 
+    def delete(self):
+        self._modo_delete = True
+        self._filtro_delete = None
+        return self
+
+    def in_(self, campo, valores):
+        # só tem sentido depois de delete() (ou select(), não usado aqui) -
+        # nunca aceito sem um delete() pendente, pra não mascarar um
+        # delete-em-massa acidental em nenhum teste que use este fake.
+        assert getattr(self, "_modo_delete", False), (
+            "in_() chamado sem delete() pendente - uso inesperado neste fake"
+        )
+        self._filtro_delete = (campo, set(valores))
+        return self
+
     def execute(self):
+        if getattr(self, "_modo_delete", False):
+            campo, valores = self._filtro_delete or (None, None)
+            assert valores is not None, (
+                "delete() executado SEM filtro (.in_()/.eq()) antes - "
+                "nunca permitido (regra do projeto: nunca deletar em massa "
+                "tabela compartilhada)"
+            )
+            chaves_remover = [k for k, l in self._linhas.items() if l.get(campo) in valores]
+            for k in chaves_remover:
+                del self._linhas[k]
+            self._modo_delete = False
+            self._filtro_delete = None
+            return None
         class _Resp:
             pass
         resp = _Resp()
@@ -578,6 +606,131 @@ def test_snapshot_vigente_e_sobrescrito_a_cada_rodada_nunca_preserva_valor_antig
     assert snapshot_rodada_2[0]["peso_pct"] == 15.0
     pesos_restantes = [l["peso_pct"] for l in snapshot_rodada_2]
     assert 10.0 not in pesos_restantes  # o valor da rodada 1 foi sobrescrito, não preservado
+
+
+def test_salvar_carteira_remove_tickers_que_sairam_da_selecao():
+    """Teste de regressão do achado #1 da auditoria
+    (docs/auditoria-carteira-usuarios-sistema-20261201.md): antes desta
+    correção, salvar_carteira só fazia upsert dos itens da rodada nova -
+    um ticker que SAÍSSE da seleção (ex.: ITUB4/VALE3 rebaixados pelo
+    Comitê) permanecia pra sempre em carteira_recomendada_itens, que é
+    documentada como "snapshot vigente". Fluxo: rodada 1 persiste
+    A+B+C; rodada 2 persiste só A+D (B e C saíram, D entrou) - confirma
+    que o snapshot final tem EXATAMENTE A e D, com os dados da rodada 2
+    (não um resquício da rodada 1), e que B/C não existem mais em
+    nenhum lugar acessível por obter_ultima_carteira_persistida."""
+    cliente = _ClienteMemoria()
+    with patch("data.carteira_recomendada._cliente_ou_none", return_value=cliente):
+        ok1 = cr.salvar_carteira([
+            {"ticker": "AAAA4", "peso_pct": 10.0, "preco_referencia": 10.0},
+            {"ticker": "BBBB3", "peso_pct": 10.0, "preco_referencia": 20.0},
+            {"ticker": "CCCC3", "peso_pct": 10.0, "preco_referencia": 30.0},
+        ], agora=_AGORA)
+        snapshot_rodada_1 = cr.obter_ultima_carteira_persistida()
+
+        ok2 = cr.salvar_carteira([
+            {"ticker": "AAAA4", "peso_pct": 25.0, "preco_referencia": 12.0},
+            {"ticker": "DDDD3", "peso_pct": 25.0, "preco_referencia": 40.0},
+        ], agora=_AGORA + timedelta(days=1))
+        snapshot_rodada_2 = cr.obter_ultima_carteira_persistida()
+
+    assert ok1 is True and ok2 is True
+    assert {l["ticker"] for l in snapshot_rodada_1} == {"AAAA4", "BBBB3", "CCCC3"}
+
+    tickers_finais = {l["ticker"] for l in snapshot_rodada_2}
+    assert tickers_finais == {"AAAA4", "DDDD3"}  # BBBB3 e CCCC3 removidos, nunca sobram
+    assert "BBBB3" not in tickers_finais and "CCCC3" not in tickers_finais
+
+    por_ticker = {l["ticker"]: l for l in snapshot_rodada_2}
+    assert por_ticker["AAAA4"]["peso_pct"] == 25.0  # dado da rodada 2, não resquício da 1
+    assert por_ticker["DDDD3"]["preco_referencia"] == 40.0
+
+
+def test_salvar_carteira_delete_de_tickers_saidos_nunca_roda_sem_filtro():
+    """Garante a regra do projeto ("nunca deletar em massa tabela
+    compartilhada") no caminho específico de remoção de tickers saídos:
+    o fake de tabela abaixo só permite `.execute()` depois de `.delete()`
+    SEGUIDO de `.in_()` com uma lista explícita de tickers - qualquer
+    tentativa de `delete().execute()` sem filtro antes derruba o teste
+    com AssertionError explícito, nunca silenciosamente."""
+    linhas = {
+        "AAAA4": {"ticker": "AAAA4"},
+        "BBBB3": {"ticker": "BBBB3"},
+        "CCCC3": {"ticker": "CCCC3"},
+    }
+    chamadas_delete = []
+
+    class _TabelaFake:
+        def __init__(self):
+            self._modo = None
+            self._filtrado = False
+            self._valores = None
+            self._campo = None
+
+        def upsert(self, payload, on_conflict=None):
+            linhas[payload["ticker"]] = dict(payload)
+            return self
+
+        def select(self, *_a, **_k):
+            self._modo = "select"
+            return self
+
+        def delete(self):
+            self._modo = "delete"
+            self._filtrado = False
+            chamadas_delete.append("delete_chamado")
+            return self
+
+        def in_(self, campo, valores):
+            assert self._modo == "delete", "in_() chamado fora de um delete() pendente"
+            self._filtrado = True
+            self._campo, self._valores = campo, set(valores)
+            chamadas_delete.append(("in_", campo, tuple(sorted(valores))))
+            return self
+
+        def eq(self, campo, valor):
+            assert self._modo == "delete", "eq() chamado fora de um delete() pendente"
+            self._filtrado = True
+            self._campo, self._valores = campo, {valor}
+            return self
+
+        def execute(self):
+            if self._modo == "delete":
+                assert self._filtrado, (
+                    "delete() executado SEM filtro (.in_()/.eq()) antes - "
+                    "NUNCA permitido (regra do projeto: nunca deletar em "
+                    "massa tabela compartilhada)"
+                )
+                for ticker in list(linhas):
+                    if linhas[ticker].get(self._campo) in self._valores:
+                        del linhas[ticker]
+                return None
+            class _Resp:
+                pass
+            resp = _Resp()
+            resp.data = list(linhas.values())
+            return resp
+
+    class _ClienteFake:
+        def table(self, nome):
+            assert nome == cr.TABELA_ITENS
+            return _TabelaFake()
+
+    with patch("data.carteira_recomendada._cliente_ou_none", return_value=_ClienteFake()):
+        ok = cr.salvar_carteira(
+            [{"ticker": "AAAA4", "peso_pct": 25.0, "preco_referencia": 12.0},
+             {"ticker": "DDDD3", "peso_pct": 25.0, "preco_referencia": 40.0}],
+            agora=_AGORA,
+        )
+
+    assert ok is True
+    assert set(linhas.keys()) == {"AAAA4", "DDDD3"}  # BBBB3/CCCC3 removidos, com filtro
+    # delete sempre seguido de in_() com os tickers EXATOS que saíram, nunca uma lista vazia/ausente
+    assert ("delete_chamado" in chamadas_delete)
+    filtros_in_ = [c for c in chamadas_delete if isinstance(c, tuple) and c[0] == "in_"]
+    assert len(filtros_in_) == 1
+    assert filtros_in_[0][1] == "ticker"
+    assert filtros_in_[0][2] == ("BBBB3", "CCCC3")
 
 
 def test_acompanhamento_preserva_checagens_de_datas_diferentes_sem_sobrescrever():
