@@ -138,6 +138,41 @@ def test_2d_tabela_sinaliza_alta_baixa_com_classe_design_system():
     assert "ds-numero baixa" in linha_vale3
 
 
+def test_2e_tabela_usa_cascata_de_nome_quando_fora_do_cadastro_manual():
+    """Achado real (auditoria UI infra 2026-12-01,
+    docs/auditoria-ui-infra-visao-360-geral-20261201.md item 3.2): a
+    tabela pulava direto pro próprio ticker como "nome" pra qualquer
+    papel fora do cadastro manual (config.TICKER_NOME), mostrando ex.
+    "CPLE3 · CPLE3". Mesma cascata TICKER_NOME -> obter_nome_yf -> ticker
+    já usada em outras 3+ telas do app - aqui, CPLE3 (fora do cadastro)
+    mostra o nome real (via yfinance, mockado), enquanto PETR4 (dentro do
+    cadastro) continua vindo do mapa manual, sem chamar yfinance."""
+    prefs = {**_PREFS, "watchlist": ["PETR4", "CPLE3"]}
+    cotacoes = {
+        "PETR4": {"preco": 36.52, "variacao_pct": 3.14, "volume_financeiro": 1_250_000_000.0, "erro": None},
+        "CPLE3": {"preco": 9.50, "variacao_pct": 0.50, "volume_financeiro": 300_000_000.0, "erro": None},
+    }
+    indicadores = {
+        "PETR4": {"pl": 5.2, "pvp": 1.1, "dividend_yield": 12.4},
+        "CPLE3": {"pl": None, "pvp": None, "dividend_yield": None},
+    }
+    htmls = []
+    with patch.object(secoes, "obter_cotacoes_lote", return_value=cotacoes), \
+         patch.object(secoes, "obter_indicadores", side_effect=lambda t: indicadores[t]), \
+         patch.object(secoes, "_teses_research_watchlist", return_value=[]), \
+         patch.object(secoes, "obter_noticias_watchlist", return_value=([], [])), \
+         patch.object(secoes, "obter_nome_yf", return_value="Copel") as mock_yf, \
+         patch.object(secoes.navegacao, "link", return_value=False), \
+         patch.object(secoes.st, "markdown", side_effect=lambda h, **k: htmls.append(h)):
+        secoes.render_watchlist(prefs)
+    tabela = "".join(h for h in htmls if "<table" in h)
+    assert "Copel" in tabela
+    assert "CPLE3</div>" not in tabela  # nome nao e' mais o proprio ticker duplicado
+    assert "Petrobras" in tabela  # PETR4 continua vindo do cadastro manual, comportamento preexistente
+    mock_yf.assert_any_call("CPLE3")
+    assert "PETR4" not in [c.args[0] for c in mock_yf.call_args_list]  # cadastro manual ja resolve, nunca bate yfinance
+
+
 # ============================================================
 # 3. Ticker sem cotação (fonte falhou pra esse papel) nunca derruba a
 #    tela nem esconde os demais - mesma regra de _painel_watchlist_compacta
