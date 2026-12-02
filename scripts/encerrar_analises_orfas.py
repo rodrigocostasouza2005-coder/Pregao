@@ -73,6 +73,20 @@ parte, mesmo com autorização geral de merge da missão - ver
 explícita desta missão. Development/revisão: só rodar sem `--aplicar`
 (modo leitura) é seguro e pode ser feito livremente.
 
+## Relação com o watchdog automático
+
+Desde 2026-12-02, `data/coordenador_central/watchdog_orfas.py` fecha estas
+mesmas linhas automaticamente (sem precisar de `--aplicar` manual) a cada
+ciclo de `jobs/comite_noturno.py`, com um limiar fixo e bem mais curto
+(720s / 12min, ver docstring daquele módulo). Este script continua existindo
+pra 2 usos que o watchdog não cobre: (1) investigação manual pontual com um
+`--limiar-horas` escolhido pelo operador, e (2) encerrar órfãs que
+antecedem a existência do watchdog (linhas já travadas antes desta missão -
+o watchdog só roda daqui pra frente, a cada ciclo do Comitê Noturno; não
+reprocessa o passado numa varredura única). A consulta (`localizar_orfas`)
+e o fechamento (`encerrar_orfas`) abaixo são a MESMA lógica usada pelo
+watchdog - importada de lá, não duplicada.
+
 Uso:
     python scripts/encerrar_analises_orfas.py                                  # dry-run (só mostra)
     python scripts/encerrar_analises_orfas.py --limiar-horas 6                 # dry-run com limiar custom
@@ -122,18 +136,12 @@ def _parse_iso(valor):
 
 def localizar_orfas(cliente, limiar_horas: float):
     """SELECT puro - nunca escreve. Devolve lista de linhas EM_ANDAMENTO
-    com iniciado_em mais antigo que o limiar."""
-    corte = (_agora_utc() - timedelta(hours=limiar_horas)).isoformat()
-    resp = (
-        cliente.table("coordenador_analises").select(
-            "id,ticker,tipo_fluxo,status,iniciado_em,duracao_ms,erro"
-        )
-        .eq("status", "EM_ANDAMENTO")
-        .lt("iniciado_em", corte)
-        .order("iniciado_em", desc=False)
-        .execute()
-    )
-    return resp.data or []
+    com iniciado_em mais antigo que o limiar (em horas, interface deste
+    script). Delega pra data.coordenador_central.watchdog_orfas.localizar_orfas
+    (limiar em segundos ali - mesma lógica usada pelo watchdog automático,
+    não duplicada)."""
+    from data.coordenador_central import watchdog_orfas
+    return watchdog_orfas.localizar_orfas(cliente, limiar_horas * 3600)
 
 
 def main():
@@ -182,16 +190,14 @@ def main():
               "ABORTANDO sem escrever nada, por segurança.")
         return 1
 
-    from data.coordenador_central.persistencia import concluir_analise
+    from data.coordenador_central import watchdog_orfas
 
     quando = agora.isoformat()
-    sucesso, falha = 0, 0
-    for linha in orfas:
-        ok = concluir_analise(
-            linha["id"], status="ERRO",
-            erro=_MOTIVO_FECHAMENTO.format(quando=quando),
-            duracao_ms=None,
-        )
+    resultados = watchdog_orfas.encerrar_orfas(
+        orfas, motivo_builder=lambda linha: _MOTIVO_FECHAMENTO.format(quando=quando),
+    )
+    sucesso = falha = 0
+    for linha, ok in resultados:
         print(f"  id={linha['id']} ticker={linha.get('ticker')} -> {'OK' if ok else 'FALHOU (ver log acima)'}")
         sucesso += 1 if ok else 0
         falha += 0 if ok else 1

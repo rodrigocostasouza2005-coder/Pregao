@@ -20,12 +20,21 @@ real de beta/ROE/payout/curva de juros ANBIMA/Focus IPCA pra cada ticker -
 um ticker sem esses dados reais passa a ficar PARCIAL (não mais CONCLUIDA
 "por design"). Nenhuma mudança de código foi necessária aqui - a mudança
 está inteira em data/coordenador_central/fluxos.py.
+
+Watchdog de análises órfãs (2026-12-02): no início de cada rodada, antes de
+qualquer análise nova, `executar()` chama
+data.coordenador_central.watchdog_orfas.executar_watchdog para fechar
+automaticamente qualquer linha `coordenador_analises` deixada travada em
+EM_ANDAMENTO por uma rodada anterior cujo processo morreu/travou no meio -
+ver docs/auditoria-comite-drift-check-20261201.md (seção 2.1) pro achado e
+data/coordenador_central/watchdog_orfas.py pro critério completo.
 """
 import time
 from datetime import datetime, timedelta, timezone
 
 import config
 from data.coordenador_central.fluxos import analisar_ticker
+from data.coordenador_central.watchdog_orfas import executar_watchdog as executar_watchdog_orfas
 from data.radar_quedas import listar_carteiras, normalizar_ticker
 from data.supabase_client import obter_cliente
 from data.user_prefs import uniao_watchlists_todos_usuarios
@@ -166,6 +175,27 @@ def executar(agora=None, limite=None):
     if cliente is None:
         print("[comite_noturno] Supabase indisponível; execução cancelada.")
         return 1
+
+    # Watchdog de análises órfãs (docs/auditoria-comite-drift-check-20261201.md,
+    # seção 2.1) - fecha automaticamente qualquer linha EM_ANDAMENTO deixada
+    # travada por uma rodada anterior cujo processo morreu/travou no meio
+    # (ver data/coordenador_central/watchdog_orfas.py pro critério completo
+    # de "órfã" e a justificativa do limiar). Roda ANTES de qualquer análise
+    # nova desta rodada, sempre - mas isolado em try/except: uma falha aqui
+    # (ex.: indisponibilidade momentânea do Supabase numa chamada extra)
+    # nunca deve impedir a rodada principal do Comitê, que já é resiliente
+    # a isso por conta própria (mesmo princípio do bloco da carteira
+    # recomendada, mais abaixo).
+    try:
+        resultado_watchdog = executar_watchdog_orfas(cliente)
+        if resultado_watchdog.get("encontradas"):
+            print(
+                f"[comite_noturno] watchdog_orfas: {resultado_watchdog['encontradas']} análise(s) "
+                f"órfã(s) fechada(s) automaticamente antes desta rodada "
+                f"({resultado_watchdog['encerradas']} ok, {resultado_watchdog['falhas']} falha(s))."
+            )
+    except Exception as exc:
+        print(f"[comite_noturno] watchdog_orfas falhou (rodada principal do Comitê não é afetada): {exc!r}")
 
     execucao_id = _iniciar_execucao(cliente)
     limite = LIMITE_TICKERS_RODADA if limite is None else max(0, int(limite))
