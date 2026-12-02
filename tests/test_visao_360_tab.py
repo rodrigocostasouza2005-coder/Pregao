@@ -287,6 +287,46 @@ def test_cabecalho_mostra_status_da_cotacao_e_complementares():
     assert "não o do último negócio" in textos   # honestidade sobre o que a hora significa
 
 
+def test_cabecalho_moeda_us_vs_br_com_dado_real_yfinance():
+    """Regressão do achado 3.1 de
+    docs/auditoria-ui-infra-visao-360-geral-20261201.md: `_render_cabecalho`
+    rotulava PREÇO/MÁX-MÍN DIA/52 SEMANAS/VALOR DE MERCADO de ativos US
+    (NVDA/AAPL/MSFT, config.ATIVOS_CADASTRO_US) com o símbolo "R$" em vez de
+    "US$" - o NÚMERO já estava certo (puro USD, sem conversão), só o símbolo
+    mentia. `config.info_ativo(ticker)["moeda"]` já estava em mãos (usado pro
+    selo de mercado) e nunca era lido pra escolher o prefixo monetário.
+
+    DADO REAL (yfinance via obter_cotacao, sem mock) de propósito: nenhum
+    mock do resto desta suíte usa moeda != "R$"/"BRL" - foi exatamente essa
+    lacuna de cobertura que deixou o bug original passar (ver seção "Por que
+    passou despercebido" do achado). Tolerância: se a rede real não responder
+    nesta execução (mesma limitação declarada em várias auditorias deste
+    repo), o teste pula em vez de falhar por motivo alheio ao bug."""
+    linha_valor_mercado = {"valor_mercado": 3_000_000_000_000.0}
+    for ticker in ("PETR4", "NVDA"):
+        script = f'''
+import sys
+sys.path.insert(0, r"{_RAIZ}")
+import ui.visao_360_tab as v360
+
+v360._render_cabecalho({ticker!r}, {linha_valor_mercado!r}, {{"formato_numerico": "BR"}})
+'''
+        at = AppTest.from_string(script, default_timeout=60).run()
+        assert not at.exception, f"AppTest lançou exceção pra {ticker}: {at.exception}"
+        textos = " ".join(m.value for m in at.markdown)
+        if "indisponível agora" in textos:
+            pytest.skip(
+                f"yfinance não respondeu pra {ticker} nesta execução (rede real) - "
+                "sem dado real pra confirmar o símbolo de moeda"
+            )
+        if ticker == "PETR4":
+            assert "R$" in textos, f"PETR4: esperava símbolo 'R$' no cabeçalho real, textos={textos!r}"
+            assert "US$" not in textos, f"PETR4: símbolo 'US$' inesperado no cabeçalho real: {textos!r}"
+        else:
+            assert "US$" in textos, f"NVDA: esperava símbolo 'US$' no cabeçalho real, textos={textos!r}"
+            assert "R$" not in textos, f"NVDA: símbolo 'R$' (o bug original) ainda aparece no cabeçalho real: {textos!r}"
+
+
 def test_indicadores_saem_agrupados_por_categoria():
     at = _roda(_script())
     textos = _textos(at)

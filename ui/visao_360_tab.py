@@ -399,6 +399,14 @@ def _render_cabecalho(ticker: str, linha: dict | None, prefs: dict):
 
     selos = []
     info = config.info_ativo(ticker) or {}
+    # moeda do ATIVO (não a do usuário/formato) - ativos US (NVDA/AAPL/MSFT
+    # cadastrados em config.ATIVOS_CADASTRO_US) têm moeda="USD" aqui; o
+    # resto do app (B3) cai no default "BRL" já embutido em info_ativo().
+    # `_reais()` quer o SÍMBOLO ("R$"/"US$", mesmo padrão das outras 10
+    # chamadas desta tela na seção VALUATION); `formatar_valor_mercado`
+    # quer o CÓDIGO ("BRL"/"USD" - ver sua assinatura em config.py).
+    moeda_cod = info.get("moeda") or "BRL"
+    moeda_simb = config.PREFIXO_MOEDA.get(moeda_cod, "R$")
     mercado = info.get("mercado") or info.get("pais")
     if mercado:
         selos.append(ds.badge_html(str(mercado), ds.NIVEL_NEUTRO))
@@ -432,17 +440,22 @@ def _render_cabecalho(ticker: str, linha: dict | None, prefs: dict):
     if cot.get("maxima_dia") is not None or cot.get("minima_dia") is not None:
         extras.append((
             "MÁX/MÍN DIA",
-            _reais(cot.get("maxima_dia"), fmt) + " / " + _reais(cot.get("minima_dia"), fmt),
+            _reais(cot.get("maxima_dia"), fmt, moeda=moeda_simb) + " / "
+            + _reais(cot.get("minima_dia"), fmt, moeda=moeda_simb),
         ))
     if cot.get("volume") is not None:
         extras.append(("VOLUME", ds.numero_financeiro_html(cot["volume"], 0, fmt)))
     if cot.get("maxima_52s") is not None or cot.get("minima_52s") is not None:
         extras.append((
             "52 SEMANAS",
-            _reais(cot.get("minima_52s"), fmt) + " / " + _reais(cot.get("maxima_52s"), fmt),
+            _reais(cot.get("minima_52s"), fmt, moeda=moeda_simb) + " / "
+            + _reais(cot.get("maxima_52s"), fmt, moeda=moeda_simb),
         ))
     if (linha or {}).get("valor_mercado") is not None:
-        extras.append(("VALOR DE MERCADO", html.escape(config.formatar_valor_mercado(linha["valor_mercado"], fmt))))
+        extras.append((
+            "VALOR DE MERCADO",
+            html.escape(config.formatar_valor_mercado(linha["valor_mercado"], fmt, moeda=moeda_cod)),
+        ))
 
     variacao_abs = cot.get("variacao")
     bloco_variacao = (
@@ -456,7 +469,7 @@ def _render_cabecalho(ticker: str, linha: dict | None, prefs: dict):
         "<div class='v360-cabecalho'>" + identidade
         + "<div class='v360-cotacao'>"
         + "<div>" + ds.rotulo_html("PREÇO")
-        + f"<div class='v360-preco'>{_reais(cot.get('preco'), fmt)}</div></div>"
+        + f"<div class='v360-preco'>{_reais(cot.get('preco'), fmt, moeda=moeda_simb)}</div></div>"
         + "<div>" + ds.rotulo_html("VARIAÇÃO DO DIA") + bloco_variacao + "</div>"
         # minimo=168: "MÁX/MÍN DIA" e "52 SEMANAS" são valores COMPOSTOS
         # ("R$ 38,94 / R$ 37,80") e o número nunca quebra linha - medido a
