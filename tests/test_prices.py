@@ -1292,3 +1292,139 @@ def test_lucro_yoy_pct_preserva_variacao_extrema_de_base_pequena():
          patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
         resultado = obter_indicadores("TESTE_CRESCIMENTO_EXTREMO")
     assert resultado["lucro_yoy_pct"] == pytest.approx(707.7), f"(resultado={resultado})"
+
+
+# ============================================================
+# RETRY EM obter_cotacao (fast_info) - achado #2 da auditoria 2026-12-01
+# (docs/auditoria-mercado-macro-setores-radar-20261201.md): obter_cotacao
+# nunca tinha o mesmo retry via curl_cffi/impersonate="chrome" ja
+# aplicado em _baixar_lote (data/mercado.py) e _tk_info_com_retry (acima
+# neste arquivo). Testes abaixo cobrem exatamente os mesmos desfechos ja
+# testados pros 2 irmaos: 1a tentativa bloqueada/vazia -> 2a tentativa
+# OK, e as 2 tentativas falhando -> propaga a excecao (obter_cotacao
+# continua tratando e registrando o erro exatamente como antes - ver
+# testes de contrato no final desta secao).
+# ============================================================
+
+def _fake_fast_info_ticker_class(desfechos: list, chamadas: list | None = None):
+    """yf.Ticker falso cuja propriedade fast_info consome 1 item de
+    `desfechos` por instanciacao (1 instancia por tentativa de sessao em
+    _fast_info_com_retry) - item Exception -> fast_info lanca; item dict
+    -> fast_info retorna (mesmo padrao de _fake_ticker_class acima, so'
+    que pra fast_info em vez de .info). Se `chamadas` for passado,
+    registra o kwarg `session` recebido em cada instanciacao - usado pra
+    confirmar que a 1a tentativa usa a sessao curl_cffi/impersonate=
+    "chrome" e a 2a usa a sessao padrao (session=None)."""
+    fila = list(desfechos)
+
+    class _FakeTicker:
+        def __init__(self, *_a, **kwargs):
+            if chamadas is not None:
+                chamadas.append(kwargs.get("session"))
+            self._desfecho = fila.pop(0) if fila else {}
+
+        @property
+        def fast_info(self):
+            if isinstance(self._desfecho, BaseException):
+                raise self._desfecho
+            return self._desfecho
+
+    return _FakeTicker
+
+
+def test_fast_info_com_retry_sucesso_na_primeira_tentativa():
+    FakeTicker = _fake_fast_info_ticker_class([{"lastPrice": 35.0, "previousClose": 34.0}])
+    with patch.object(prices_mod.yf, "Ticker", FakeTicker):
+        fi = prices_mod._fast_info_com_retry("PETR4.SA")
+    assert fi["lastPrice"] == 35.0
+    assert fi["previousClose"] == 34.0
+
+
+def test_fast_info_com_retry_primeira_tentativa_vazia_sem_excecao_cai_pra_segunda():
+    # 1a tentativa responde sem excecao mas sem lastPrice (sinal mais
+    # provavel de bloqueio/rate-limit silencioso, mesmo criterio de
+    # _tk_info_com_retry - "if info:") - a 2a tentativa (sessao padrao)
+    # deve ser usada e o resultado dela deve prevalecer.
+    FakeTicker = _fake_fast_info_ticker_class([{}, {"lastPrice": 22.5, "previousClose": 21.0}])
+    with patch.object(prices_mod.yf, "Ticker", FakeTicker):
+        fi = prices_mod._fast_info_com_retry("VALE3.SA")
+    assert fi["lastPrice"] == 22.5
+    assert fi["previousClose"] == 21.0
+
+
+def test_fast_info_com_retry_primeira_tentativa_bloqueada_por_excecao_cai_pra_segunda():
+    FakeTicker = _fake_fast_info_ticker_class(
+        [ConnectionError("429 Too Many Requests"), {"lastPrice": 10.0, "previousClose": 9.5}]
+    )
+    with patch.object(prices_mod.yf, "Ticker", FakeTicker):
+        fi = prices_mod._fast_info_com_retry("ITUB4.SA")
+    assert fi["lastPrice"] == 10.0
+    assert fi["previousClose"] == 9.5
+
+
+def test_fast_info_com_retry_2_tentativas_falhando_propaga_ultima_excecao():
+    FakeTicker = _fake_fast_info_ticker_class(
+        [TimeoutError("timeout na 1a tentativa"), ConnectionError("conexao recusada na 2a")]
+    )
+    with patch.object(prices_mod.yf, "Ticker", FakeTicker):
+        with pytest.raises(ConnectionError, match="conexao recusada na 2a"):
+            prices_mod._fast_info_com_retry("BPAC11.SA")
+
+
+def test_fast_info_com_retry_2_tentativas_vazias_sem_excecao_retorna_vazio():
+    FakeTicker = _fake_fast_info_ticker_class([{}, {}])
+    with patch.object(prices_mod.yf, "Ticker", FakeTicker):
+        fi = prices_mod._fast_info_com_retry("WEGE3.SA")
+    assert fi == {}
+
+
+def test_fast_info_com_retry_usa_chrome_impersonate_na_1a_e_default_na_2a():
+    chamadas = []
+    FakeTicker = _fake_fast_info_ticker_class(
+        [{}, {"lastPrice": 1.0, "previousClose": 1.0}], chamadas=chamadas
+    )
+    with patch.object(prices_mod.yf, "Ticker", FakeTicker):
+        prices_mod._fast_info_com_retry("TAEE11.SA")
+    assert len(chamadas) == 2
+    primeira_sessao, segunda_sessao = chamadas
+    assert primeira_sessao is not None
+    assert getattr(primeira_sessao, "impersonate", None) == "chrome"
+    assert segunda_sessao is None
+
+
+def test_obter_cotacao_usa_fast_info_com_retry_e_mantem_contrato_de_retorno():
+    """Regressao de contrato (CLAUDE.md regra 5/6): obter_cotacao passou
+    a chamar _fast_info_com_retry, mas o formato de retorno pros
+    consumidores (data/radar_quedas.py, data/radar.py,
+    ui/visao_360_tab.py) tem que continuar EXATAMENTE igual - mesmas
+    chaves, mesmos valores calculados a partir de lastPrice/
+    previousClose."""
+    obter_cotacao.clear()
+    with patch.object(prices_mod, "_fast_info_com_retry",
+                       return_value={"lastPrice": 50.0, "previousClose": 40.0,
+                                     "dayHigh": 51.0, "dayLow": 49.0,
+                                     "lastVolume": 1000.0, "yearHigh": 60.0, "yearLow": 30.0}):
+        resultado = obter_cotacao("TESTE_CONTRATO_FAST_INFO_RETRY")
+    assert set(resultado.keys()) == {
+        "ticker", "preco", "fechamento_anterior", "cotacao_em", "tipo_cotacao",
+        "variacao", "variacao_pct", "maxima_dia", "minima_dia", "volume",
+        "maxima_52s", "minima_52s", "erro",
+    }
+    assert resultado["erro"] is None
+    assert resultado["preco"] == 50.0
+    assert resultado["fechamento_anterior"] == 40.0
+    assert resultado["variacao"] == 10.0
+    assert resultado["variacao_pct"] == 25.0
+
+
+def test_obter_cotacao_quando_fast_info_com_retry_propaga_excecao_retorna_erro_honesto():
+    """Mesmo quando as 2 tentativas do retry falham (simulado aqui
+    direto na excecao propagada por _fast_info_com_retry), obter_cotacao
+    continua devolvendo o erro honesto de sempre - nunca inventa preco,
+    nunca propaga a excecao pra quem chamou."""
+    obter_cotacao.clear()
+    with patch.object(prices_mod, "_fast_info_com_retry",
+                       side_effect=ConnectionError("bloqueio Yahoo nas 2 tentativas")):
+        resultado = obter_cotacao("TESTE_RETRY_PROPAGA_ERRO")
+    assert "preco" not in resultado
+    assert "bloqueio Yahoo nas 2 tentativas" in resultado["erro"]
