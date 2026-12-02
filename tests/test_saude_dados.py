@@ -713,13 +713,27 @@ def test_33_falha_real_do_copom_aparece_como_alerta_mesmo_sendo_sob_demanda():
 def _nomes_registrados_por_ast(caminho_relativo):
     """Generaliza `_nomes_registrados_por_macro` (test_31) pra qualquer
     arquivo-fonte: le' via AST (nunca import/execucao, nada de rede) os
-    literais passados ao 1o argumento de toda chamada a
-    `registrar_tentativa` nele. So' literais - chamada com variavel nao
-    da pra resolver estaticamente, mesma limitacao documentada la'."""
+    nomes passados ao 1o argumento de toda chamada a `registrar_tentativa`
+    nele. Resolve 2 formas: literal direto (`registrar_tentativa("X", ...)`,
+    usado em data/macro.py etc.) e o padrao `_NOME_COLETOR = "X"` no
+    escopo do modulo + `registrar_tentativa(_NOME_COLETOR, ...)` (usado em
+    todo data/earnings/*.py - cvm_dre.py/cvm_dfc.py/cvm_balanco.py/
+    sec_xbrl.py/reviewer.py). Qualquer coisa mais dinamica que isso (ex:
+    variavel vinda de parametro de funcao, loop sobre uma lista de casas -
+    ver data/research/__init__.py:coletar_casa) nao da pra resolver
+    estaticamente - mesma limitacao documentada desde a 1a versao."""
     import ast
 
     caminho = Path(__file__).parent.parent / caminho_relativo
     arvore = ast.parse(caminho.read_text(encoding="utf-8"))
+
+    constantes_modulo = {}
+    for no in arvore.body:
+        if isinstance(no, ast.Assign) and len(no.targets) == 1 and isinstance(no.targets[0], ast.Name):
+            valor = no.value
+            if isinstance(valor, ast.Constant) and isinstance(valor.value, str):
+                constantes_modulo[no.targets[0].id] = valor.value
+
     nomes = set()
     for no in ast.walk(arvore):
         if not isinstance(no, ast.Call):
@@ -730,6 +744,8 @@ def _nomes_registrados_por_ast(caminho_relativo):
         primeiro = no.args[0]
         if isinstance(primeiro, ast.Constant) and isinstance(primeiro.value, str):
             nomes.add(primeiro.value)
+        elif isinstance(primeiro, ast.Name) and primeiro.id in constantes_modulo:
+            nomes.add(constantes_modulo[primeiro.id])
     return nomes
 
 
@@ -785,6 +801,57 @@ def test_35_todo_coletor_de_x_radar_que_registra_tentativa_aparece_no_painel():
     _checar(
         "35c especificamente 'X Radar (Inteligência Social)' esta registrado",
         "X Radar (Inteligência Social)" in nomes_painel,
+    )
+
+
+def test_36_cvm_fluxo_de_caixa_trimestral_aparece_no_painel():
+    """Mesma classe de bug do test_31/34/35, achada na auditoria
+    coletores/saude-dados 2026-12-01 (Fase A): data/earnings/cvm_dfc.py
+    ja' chama registrar_tentativa("CVM (Fluxo de Caixa trimestral)", ...)
+    desde a feature de 2026-11-02 (commit 731cf1b), mas a entrada nunca
+    tinha sido adicionada em REGISTRO_COLETORES - a 7a instancia deste
+    padrao de gap no projeto. Mesma ideia de derivar da FONTE DE VERDADE
+    (a chamada real no arquivo) em vez de so' conferir o nome a mao."""
+    registrados_no_codigo = _nomes_registrados_por_ast("data/earnings/cvm_dfc.py")
+    _checar(
+        "36a a leitura da AST achou a chamada de registrar_tentativa em data/earnings/cvm_dfc.py",
+        len(registrados_no_codigo) >= 1,
+        f"(achou {sorted(registrados_no_codigo)})",
+    )
+    nomes_painel = {c["nome"] for c in saude_mod.REGISTRO_COLETORES}
+    faltando = registrados_no_codigo - nomes_painel
+    _checar(
+        "36b nenhum coletor de data/earnings/cvm_dfc.py falta no inventario do painel",
+        not faltando,
+        f"faltando: {sorted(faltando)}",
+    )
+    _checar(
+        "36c especificamente 'CVM (Fluxo de Caixa trimestral)' esta registrado",
+        "CVM (Fluxo de Caixa trimestral)" in nomes_painel,
+    )
+
+
+def test_37_cvm_balanco_trimestral_aparece_no_painel():
+    """Mesmo gap do test_36, achado no mesmo arquivo-fonte da auditoria
+    2026-12-01: data/earnings/cvm_balanco.py ja' chama registrar_tentativa
+    ("CVM (Balanco trimestral)", ...) desde a mesma feature de
+    2026-11-02, tambem sem entrada correspondente em REGISTRO_COLETORES."""
+    registrados_no_codigo = _nomes_registrados_por_ast("data/earnings/cvm_balanco.py")
+    _checar(
+        "37a a leitura da AST achou a chamada de registrar_tentativa em data/earnings/cvm_balanco.py",
+        len(registrados_no_codigo) >= 1,
+        f"(achou {sorted(registrados_no_codigo)})",
+    )
+    nomes_painel = {c["nome"] for c in saude_mod.REGISTRO_COLETORES}
+    faltando = registrados_no_codigo - nomes_painel
+    _checar(
+        "37b nenhum coletor de data/earnings/cvm_balanco.py falta no inventario do painel",
+        not faltando,
+        f"faltando: {sorted(faltando)}",
+    )
+    _checar(
+        "37c especificamente 'CVM (Balanco trimestral)' esta registrado",
+        "CVM (Balanco trimestral)" in nomes_painel,
     )
 
 

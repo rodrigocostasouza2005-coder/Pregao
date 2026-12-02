@@ -306,6 +306,22 @@
     },
     {
       "categoria": "Earnings",
+      "fonte": "dados.cvm.gov.br (ITR - DFC consolidado)",
+      "frequencia_esperada": "sob demanda (cache 6h)",
+      "idade_maxima_horas": 30,
+      "instrumentado": true,
+      "nome": "CVM (Fluxo de Caixa trimestral)"
+    },
+    {
+      "categoria": "Earnings",
+      "fonte": "dados.cvm.gov.br (ITR - BPA/BPP consolidado)",
+      "frequencia_esperada": "sob demanda (cache 6h)",
+      "idade_maxima_horas": 30,
+      "instrumentado": true,
+      "nome": "CVM (Balanco trimestral)"
+    },
+    {
+      "categoria": "Earnings",
       "fonte": "data.sec.gov (companyconcept, us-gaap)",
       "frequencia_esperada": "sob demanda (cache 6h)",
       "idade_maxima_horas": 30,
