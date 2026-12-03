@@ -478,6 +478,11 @@ def test_cards_earnings_hoje_monta_card_no_formato_do_renderer():
     assert card["corpo"]
     resumo = card["corpo"][0]
     assert "R$53,0 bi" in resumo or "R$53.0 bi" in resumo
+    # Achado de revisão independente da PR #398 (2026-12-03): "data" tem
+    # que ser None, nunca um date puro - a CVM não informa horário de
+    # publicação, e jobs/morning_call_pdf.py:_momento_publicacao vira
+    # meia-noite (fabrica "0h00") se receber qualquer valor não-vazio.
+    assert card["data"] is None
 
 
 def test_cards_earnings_hoje_falha_cai_em_lista_vazia_sem_quebrar():

@@ -77,6 +77,28 @@ TAG_ACOMPANHAR = "ACOMPANHAR"
 # fato primário já calculado pelo Earnings Reviewer (não precisa do
 # ranking por numero-de-fontes/recencia que data/news.py usa pra
 # noticia agregada; ver _cards_earnings_hoje).
+#
+# LIMITAÇÃO CONHECIDA (achado de revisão independente da PR #398,
+# 2026-12-03): isto NÃO garante que o card de earnings sempre abra a
+# editoria no PDF. data/news.py:_calcular_importancia soma
+# n_fontes * 15 (SEM teto) + até 25 de recência + até 20 de veículo
+# confiável + até 20 de tema de mercado - só os 3 últimos componentes
+# têm teto (65 no total); o termo de numero-de-fontes é ilimitado, e
+# uma notícia de empresa bem coberta (4+ veículos, ex: Reuters/Valor/
+# InfoMoney/Estadão) já soma 60+ só nisso, facilmente superando
+# qualquer valor fixo que se escolha aqui. Não existe "teto prático"
+# seguro: subir este número pra 95+ daria uma falsa sensação de
+# garantia (o projeto não fabrica garantia que não pode cumprir). A
+# única forma de garantir earnings sempre no topo seria dar a ele um
+# critério de ordenação PRÓPRIO (uma tier acima de "importância",
+# fora da escala 0-100 compartilhada com notícias) em
+# jobs/morning_call_pdf.py:_editoria - mudança que afeta o sort de
+# TODAS as editorias (Brasil/Mundo/Empresas), não só a de earnings,
+# e que não foi feita aqui por ser fora do escopo (achado de baixa
+# severidade: a ordem pode variar, mas nenhum dado fica errado). A
+# garantia "earnings aparece antes de notícias" do corpo da PR #398
+# vale só pro E-MAIL (que respeita ordem de lista); no PDF, a ordem
+# real é a de _editoria (fonte_confiavel, importancia).
 _IMPORTANCIA_EARNINGS_CVM = 80
 
 _NOTA_STATUS_EVENTO = {
@@ -1021,6 +1043,16 @@ def _cards_earnings_hoje(agora):
     capa nesta integração; isso fica para uma decisão editorial futura,
     não implementada aqui.
 
+    "data" é sempre None (não um date puro): a CVM não informa horário
+    de publicação, só a data - ver comentário no campo "data" abaixo.
+
+    LIMITAÇÃO CONHECIDA: "earnings antes de notícias" é garantido pela
+    ORDEM DE INSERÇÃO desta lista (+ noticias_empresas em montar_edicao)
+    só no E-MAIL. No PDF, jobs/morning_call_pdf.py:_editoria reordena
+    por (fonte_confiavel, importancia) e ignora ordem de inserção - ver
+    o comentário completo em _IMPORTANCIA_EARNINGS_CVM acima sobre por
+    que não dá pra garantir isso só subindo esse número.
+
     [] sem nenhum earnings hoje (caso normal) - nunca quebra a edição."""
     try:
         notas = notas_earnings_do_dia(list(config.IBOVESPA_SETORES.keys()), agora.date())
@@ -1035,7 +1067,17 @@ def _cards_earnings_hoje(agora):
             "fonte_confiavel": True,
             "tag": TAG_FATO,
             "importancia": _IMPORTANCIA_EARNINGS_CVM,
-            "data": agora.date(),
+            # None, nunca agora.date(): a CVM não informa horário de
+            # publicação do resultado, só a data do fato. Um date puro
+            # virava datetime.fromisoformat(...) = meia-noite dentro de
+            # jobs/morning_call_pdf.py:_momento_publicacao, que então
+            # imprimia "0h00" ao lado do veículo CVM no PDF - um horário
+            # FABRICADO que não existe no dado real (achado de revisão
+            # independente da PR #398, 2026-12-03). _momento_publicacao
+            # já trata None/vazio como "" (sem bloco de horário), então
+            # isto resolve sem card perder a informação real que tem: a
+            # data (via título/resumo) e o veículo CVM continuam visíveis.
+            "data": None,
             "tickers": [chamada["ticker"]],
             "corpo": [chamada["resumo"]],
             "imagem": None,
