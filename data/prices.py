@@ -161,6 +161,63 @@ def validar_ticker(ticker: str) -> bool:
         return False
 
 
+def _fast_info_com_retry(symbol: str) -> dict:
+    """fast_info com 2 tentativas: primeiro simulando um Chrome de
+    verdade via curl_cffi, depois a sessao padrao do yfinance - MESMA
+    tecnica (e mesmo motivo) de _tk_info_com_retry abaixo e de
+    data/mercado.py:_yf_download_com_retry. Yahoo Finance bloqueia bem
+    mais requisicoes vindas de IP de datacenter (Streamlit Cloud) que
+    parecem um script generico do que as que parecem um navegador
+    comum - sem isso, uma tentativa isolada bloqueada fazia a cotacao
+    de QUALQUER ticker monitorado pelo RADAR DE QUEDAS falhar junto (o
+    proprio data/radar_quedas.py:processar_monitoramento ja' comenta
+    esse risco - "um provedor de cotacao bloqueado... TODOS os tickers
+    caem... fica indistinguivel de 'nenhuma queda'" - mas a correcao
+    aplicada em 2026-10-13 foi so' de observabilidade/instrumentacao,
+    nunca desta resiliencia real; achado #2 da auditoria 2026-12-01,
+    docs/auditoria-mercado-macro-setores-radar-20261201.md).
+
+    fast_info e' propriedade (sem parametro de timeout exposto) - ver
+    comentario de _TIMEOUT_YF no topo do arquivo - entao cada tentativa
+    roda dentro de _com_timeout_propriedade (mesmo cap de tempo de
+    parede usado no resto do arquivo), exatamente como a chamada unica
+    de antes. "Sucesso" aqui e' deliberadamente so' "lastPrice nao veio
+    None" (mesmo criterio frouxo de _tk_info_com_retry - "if info:") -
+    NAO valida se o preco e' positivo/finito: essa validacao continua
+    so' em obter_cotacao (unica responsavel pela regra de "nunca
+    inventar preco"), pra nao duplicar logica de negocio aqui dentro.
+
+    Propaga a ULTIMA excecao se as 2 tentativas lancarem (ou retorna {}
+    sem excecao se as 2 vierem sem lastPrice) - quem chama
+    (obter_cotacao) decide como registrar o erro em SAUDE DOS DADOS,
+    exatamente como ja fazia antes desta funcao existir (instrumentacao
+    INALTERADA, so' ganhou uma 2a chance de sucesso antes de desistir)."""
+    ultima_excecao = None
+    for sessao in (cffi_requests.Session(impersonate="chrome"), None):
+        try:
+            def _ler(s=sessao):
+                fi_bruto = yf.Ticker(symbol, session=s).fast_info
+                return {
+                    "lastPrice": fi_bruto.get("lastPrice"),
+                    "previousClose": fi_bruto.get("previousClose"),
+                    "dayHigh": fi_bruto.get("dayHigh"),
+                    "dayLow": fi_bruto.get("dayLow"),
+                    "lastVolume": fi_bruto.get("lastVolume"),
+                    "yearHigh": fi_bruto.get("yearHigh"),
+                    "yearLow": fi_bruto.get("yearLow"),
+                }
+
+            fi = _com_timeout_propriedade(_ler, "yfinance (fast_info)")
+            if fi.get("lastPrice") is not None:
+                return fi
+        except Exception as e:
+            ultima_excecao = e
+            continue
+    if ultima_excecao is not None:
+        raise ultima_excecao
+    return {}
+
+
 @st.cache_data(ttl=30, show_spinner=False)
 def obter_cotacao(ticker: str) -> dict:
     """Preço atual, variação do dia, mín/máx dia, volume e mín/máx 52 semanas.
@@ -177,27 +234,16 @@ def obter_cotacao(ticker: str) -> dict:
     vs "NEWS (ticker único)"). So' registra em CACHE MISS (dentro do
     corpo da função, nunca a cada chamada) - mesmo padrão de data/
     mercado.py/data/earnings/cvm_dre.py. Sem persistencia propria (so'
-    cache em memoria) - persistencia_ok fica no default (True)."""
+    cache em memoria) - persistencia_ok fica no default (True).
+
+    Ganhou retry via _fast_info_com_retry (achado #2, auditoria
+    2026-12-01) - antes usava yf.Ticker(symbol).fast_info direto, sem
+    nenhuma chance de 2a tentativa com curl_cffi/impersonate="chrome",
+    assimetria real com _baixar_lote/_tk_info_com_retry (que já tinham
+    essa correção desde a MISSÃO CRÍTICA — COLETORES, 2026-10-13)."""
     symbol = _para_symbol_yf(ticker)
     try:
-        # fast_info e' propriedade (sem parametro de timeout exposto) -
-        # ver comentario de _TIMEOUT_YF no topo do arquivo. Lida dentro
-        # de _com_timeout_propriedade (cap de tempo de parede explicito,
-        # ver comentario de _TIMEOUT_PROPRIEDADE_YF) pra nunca travar o
-        # render alem do limite quando a rede degrada.
-        def _ler_fast_info():
-            fi_bruto = yf.Ticker(symbol).fast_info
-            return {
-                "lastPrice": fi_bruto.get("lastPrice"),
-                "previousClose": fi_bruto.get("previousClose"),
-                "dayHigh": fi_bruto.get("dayHigh"),
-                "dayLow": fi_bruto.get("dayLow"),
-                "lastVolume": fi_bruto.get("lastVolume"),
-                "yearHigh": fi_bruto.get("yearHigh"),
-                "yearLow": fi_bruto.get("yearLow"),
-            }
-
-        fi = _com_timeout_propriedade(_ler_fast_info, "yfinance (fast_info)")
+        fi = _fast_info_com_retry(symbol)
         preco = _numero_finito(fi.get("lastPrice"))
         fechamento_anterior = _numero_finito(fi.get("previousClose"))
         if preco is None or preco <= 0 or fechamento_anterior is None or fechamento_anterior <= 0:
