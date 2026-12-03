@@ -54,10 +54,17 @@ def test_contar_duplicados_ignora_item_sem_link():
 
 class _ClienteFakeCompleto:
     def __init__(self, linhas_existentes: dict = None, efeitos_upsert: list = None, falhar_insert_historico: bool = False,
-                 max_links_por_select: int = None):
+                 max_links_por_select: int = None, erro_insert_historico: Exception = None):
         self._linhas = dict(linhas_existentes or {})  # link -> linha (simula research_itens)
         self._efeitos_upsert = list(efeitos_upsert or [None])  # 1 por chamada de upsert().execute()
         self._falhar_insert_historico = falhar_insert_historico
+        # Excecao ESPECIFICA pro insert em research_itens_historico (ex:
+        # simular PGRST205 "tabela ausente" vs. qualquer outro erro real -
+        # ver _erro_e_tabela_ausente em store.py). Quando None e
+        # falhar_insert_historico=True, usa a mensagem generica de "tabela
+        # nao existe" (comportamento default ja existente antes desta
+        # adicao).
+        self._erro_insert_historico = erro_insert_historico
         # Simula o limite real de tamanho da URL/query string do PostgREST:
         # um `in_` com mais links que isso estoura, igual ao
         # httpx.InvalidURL("query too long") visto na coleta da CVM.
@@ -117,7 +124,15 @@ class _ClienteFakeCompleto:
             return _Resposta(self._payload)
         if self._tabela == "research_itens_historico" and self._op == "insert":
             if self._falhar_insert_historico:
-                raise Exception("relation \"research_itens_historico\" does not exist")
+                # Mensagem real do PostgREST pra tabela ausente (PGRST205),
+                # mesmo formato usado em data/coletores_status.py/ia_cache.py/
+                # posicoes.py - nao a mensagem generica do Postgres puro
+                # ("relation ... does not exist"), que e' o que um erro de
+                # conexao DIRETA levantaria, nunca o supabase-py real.
+                raise self._erro_insert_historico or Exception(
+                    "Could not find the table 'public.research_itens_historico' "
+                    "in the schema cache (PGRST205)"
+                )
             self.historico_inserts.append(self._payload)
             return _Resposta(self._payload)
         return _Resposta([])
@@ -255,8 +270,12 @@ def test_versionamento_sem_linha_anterior_nunca_arquiva_nada():
 
 def test_versionamento_tabela_historico_ausente_nunca_bloqueia_o_upsert_principal():
     """Melhor esforco: se research_itens_historico ainda nao existir
-    (migracao proposta nao aplicada), salvar_itens continua funcionando
-    normalmente - so' nao arquiva nada."""
+    (migracao proposta nao aplicada, erro real PGRST205 do PostgREST),
+    salvar_itens continua funcionando normalmente - so' nao arquiva nada,
+    e esse caso CONHECIDO (migracao pendente) nao escala pra Saude dos
+    Dados (seria ruido repetido em toda coleta, sempre o mesmo motivo) -
+    diferente de uma falha de insert por outro motivo real (ver proximo
+    teste)."""
     cliente = _ClienteFakeCompleto(
         linhas_existentes={
             "https://x/7": {
@@ -273,10 +292,89 @@ def test_versionamento_tabela_historico_ausente_nunca_bloqueia_o_upsert_principa
     }]
     import unittest.mock as mock
     with mock.patch.object(store_mod, "obter_cliente", return_value=cliente):
-        ok, _falha = store_mod.salvar_itens(itens)
+        ok, falha = store_mod.salvar_itens(itens)
     assert ok is True  # upsert principal segue funcionando mesmo com o historico indisponivel
     assert len(cliente.upsert_payloads) == 1
     assert cliente.upsert_payloads[0][0]["titulo"] == "Versão nova"
+    assert falha is None  # migracao pendente e' caso CONHECIDO, nao escala
+
+
+def test_versionamento_insert_falha_por_motivo_real_escala_pro_retorno():
+    """Achado da auditoria 2026-12-01: antes desta correcao, QUALQUER
+    falha no insert em research_itens_historico (nao so' tabela ausente)
+    morria num print generico, nunca chegava a registrar_tentativa/Saude
+    dos Dados. Com a tabela JA existindo (ou por qualquer outro motivo que
+    nao seja 'tabela ausente' - aqui simulado como violacao de RLS), a
+    falha tem que subir pelo retorno de salvar_itens, igual a' falha de
+    LEITURA (ver test_versionamento_falha_em_todos_os_lotes_e_registrada_
+    de_verdade) - e o upsert principal continua intacto."""
+    cliente = _ClienteFakeCompleto(
+        linhas_existentes={
+            "https://x/9": {
+                "link": "https://x/9", "casa": "Nord Research", "titulo": "Versão antiga",
+                "data": "2026-11-10", "autor": "", "tipo": "ACOES", "tickers": ["WEGE3"],
+                "coletado_em": "2026-11-10T09:00:00+00:00",
+            },
+        },
+        falhar_insert_historico=True,
+        erro_insert_historico=Exception("new row violates row-level security policy for table \"research_itens_historico\""),
+    )
+    itens = [{
+        "link": "https://x/9", "casa": "Nord Research", "titulo": "Versão corrigida",
+        "data": "2026-11-10", "autor": "", "tipo": "ACOES", "tickers": ["WEGE3"],
+    }]
+    import unittest.mock as mock
+    with mock.patch.object(store_mod, "obter_cliente", return_value=cliente):
+        ok, falha = store_mod.salvar_itens(itens)
+    assert ok is True  # upsert principal nunca e' afetado por isso
+    assert len(cliente.upsert_payloads) == 1
+    assert cliente.upsert_payloads[0][0]["titulo"] == "Versão corrigida"
+    assert falha is not None
+    assert "VERSIONAMENTO" in falha
+    assert "research_itens_historico" in falha
+
+
+def test_versionamento_arquiva_de_verdade_quando_tabela_existe_simula_republicacao():
+    """Teste de regressao fim-a-fim do cenario real da auditoria: uma casa
+    republica o MESMO link com titulo/data revisados (fonte corrigiu o
+    relatorio) e, com research_itens_historico existindo (fake sem
+    falhar_insert_historico = tabela presente e funcionando), a versao
+    ANTERIOR e' arquivada corretamente - mesmos campos da linha antiga,
+    inclusive resumo/preco_alvo/recomendacao ja' extraidos por IA antes da
+    republicacao, que nunca devem ser perdidos."""
+    cliente = _ClienteFakeCompleto(linhas_existentes={
+        "https://casa.com/relatorio-petr4": {
+            "link": "https://casa.com/relatorio-petr4", "casa": "Genial Analisa",
+            "titulo": "PETR4: mantém recomendação de COMPRA", "data": "2026-12-01",
+            "autor": "Equipe Genial", "tipo": "ACOES", "tickers": ["PETR4"],
+            "resumo": "Resumo gerado por IA antes da republicacao.", "modelo_resumo": "llama-3.1",
+            "preco_alvo": 42.5, "recomendacao": "COMPRA", "coletado_em": "2026-12-01T08:00:00+00:00",
+        },
+    })
+    itens = [{
+        # mesmo link, titulo E data mudaram (fonte republicou corrigido)
+        "link": "https://casa.com/relatorio-petr4", "casa": "Genial Analisa",
+        "titulo": "PETR4: eleva preço-alvo após revisão de guidance", "data": "2026-12-02",
+        "autor": "Equipe Genial", "tipo": "ACOES", "tickers": ["PETR4"],
+    }]
+    import unittest.mock as mock
+    with mock.patch.object(store_mod, "obter_cliente", return_value=cliente):
+        ok, falha = store_mod.salvar_itens(itens)
+
+    assert ok is True
+    assert falha is None
+    # a versao ANTERIOR foi arquivada integralmente, com o resumo/preco-alvo
+    # que ela ja tinha (nunca o texto completo do relatorio original)
+    assert len(cliente.historico_inserts) == 1
+    arquivada = cliente.historico_inserts[0][0]
+    assert arquivada["titulo"] == "PETR4: mantém recomendação de COMPRA"
+    assert arquivada["data"] == "2026-12-01"
+    assert arquivada["resumo"] == "Resumo gerado por IA antes da republicacao."
+    assert arquivada["preco_alvo"] == 42.5
+    assert arquivada["recomendacao"] == "COMPRA"
+    # research_itens (upsert principal) ja reflete a versao NOVA
+    assert cliente.upsert_payloads[0][0]["titulo"] == "PETR4: eleva preço-alvo após revisão de guidance"
+    assert cliente.upsert_payloads[0][0]["data"] == "2026-12-02"
 
 
 def test_versionar_antes_do_upsert_leitura_falha_nunca_propaga():
