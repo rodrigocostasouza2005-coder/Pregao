@@ -344,3 +344,124 @@ def test_mensagem_de_erro_nunca_aparece_na_coluna_de_valor():
              "erro": "SGS 432: erro 500 Internal error"}
     assert pdf_mod._valor_macro(linha) == "indisponível"
     assert pdf_mod._valor_macro({**linha, "valor": 15.0}) == "15,00% a.a."
+
+
+def test_card_de_earnings_renderiza_na_editoria_empresas_e_setores():
+    """Integração Earnings Reviewer -> Morning Call (ligada em 2026-12-02,
+    ver data/earnings/editorial.py:notas_earnings_do_dia e
+    docs/auditoria-morning-call-cvm-calendario-20261201.md achado 2.1): o
+    card que data/morning_call_editorial.py:_cards_earnings_hoje monta
+    precisa renderizar normalmente na editoria Empresas e Setores do PDF
+    REAL (ReportLab), igual a qualquer outro card de notícia.
+
+    "data": None (não edicao["agora"].date()) - reflete o formato REAL
+    que _cards_earnings_hoje produz desde a correção do achado de
+    revisão independente da PR #398 (2026-12-03): a CVM não informa
+    horário de publicação, só a data; ver teste abaixo
+    (test_card_de_earnings_sem_horario_fabricado_no_pdf) pra regressão
+    do "0h00" fabricado que esse campo causava."""
+    import data.morning_call_editorial as ed_mod
+
+    edicao = amostras.edicao_tipica()
+    card_earnings = {
+        "titulo": "VALE S.A. (VALE3): resultado do 2T2026",
+        "link": "https://cvm.example/doc",
+        "veiculo": "CVM",
+        "fonte_confiavel": True,
+        "tag": ed_mod.TAG_FATO,
+        "importancia": 80,
+        "data": None,
+        "tickers": ["VALE3"],
+        "corpo": ["receita líquida de R$53,0 bi (alta de 10,0% a/a); lucro líquido de R$12,0 bi."],
+        "imagem": None,
+        "link_original": None,
+    }
+    edicao["empresas"]["cards"] = [card_earnings] + edicao["empresas"]["cards"]
+    pdf = pdf_mod.gerar_pdf(edicao)
+    assert pdf.startswith(b"%PDF")
+    texto = _plano(_texto(PdfReader(io.BytesIO(pdf))))
+    assert "VALE S.A." in texto
+    assert "resultado do 2T2026" in texto
+    assert "receita líquida de R$53,0 bi" in texto
+
+
+def test_card_de_earnings_sem_horario_fabricado_no_pdf():
+    """Achado 1 da revisão independente da PR #398 (2026-12-03):
+    data/morning_call_editorial.py:_cards_earnings_hoje definia
+    "data": agora.date() (um date puro) no card de earnings. O renderer
+    (jobs/morning_call_pdf.py:_momento_publicacao) tratava qualquer
+    valor não-vazio como timestamp real - datetime.fromisoformat vira
+    meia-noite, e por ser o mesmo dia da edição, imprimia literalmente
+    "0h00" ao lado do veículo CVM: um horário FABRICADO que a CVM nunca
+    forneceu. Com "data": None, _momento_publicacao devolve "" (sem
+    bloco de horário) e o PDF real não deve conter "0h00" perto do
+    card."""
+    edicao = amostras.edicao_tipica()
+    card_earnings = {
+        "titulo": "VALE S.A. (VALE3): resultado do 2T2026",
+        "link": "https://cvm.example/doc",
+        "veiculo": "CVM",
+        "fonte_confiavel": True,
+        "tag": "FATO",
+        "importancia": 80,
+        "data": None,
+        "tickers": ["VALE3"],
+        "corpo": ["receita líquida de R$53,0 bi (alta de 10,0% a/a); lucro líquido de R$12,0 bi."],
+        "imagem": None,
+        "link_original": None,
+    }
+    edicao["empresas"]["cards"] = [card_earnings] + edicao["empresas"]["cards"]
+    pdf = pdf_mod.gerar_pdf(edicao)
+    texto = _texto(PdfReader(io.BytesIO(pdf)))
+    assert "0h00" not in texto
+
+
+def test_noticia_bem_coberta_pode_aparecer_antes_do_card_de_earnings_no_pdf():
+    """Caracteriza a limitação conhecida documentada em
+    data/morning_call_editorial.py (comentário em
+    _IMPORTANCIA_EARNINGS_CVM e docstring de _cards_earnings_hoje):
+    achado 2 da revisão independente da PR #398 (2026-12-03). No
+    e-mail, earnings aparece antes de notícias por ORDEM DE INSERÇÃO.
+    No PDF, jobs/morning_call_pdf.py:_editoria reordena por
+    (fonte_confiavel, importancia) - uma notícia de empresa com
+    importância calculada acima de _IMPORTANCIA_EARNINGS_CVM (80, ex:
+    91 - mesmo valor usado na revisão) tem fonte_confiavel=True igual
+    ao card de earnings e importância maior, então o sort estável a
+    coloca primeiro. Este teste documenta o comportamento atual (não
+    força nenhuma ordem) - se o critério de ordenação mudar algum dia
+    pra dar a earnings uma tier própria, este teste precisa ser
+    atualizado junto."""
+    edicao = amostras.edicao_tipica()
+    card_earnings = {
+        "titulo": "VALE S.A. (VALE3): resultado do 2T2026",
+        "link": "https://cvm.example/doc",
+        "veiculo": "CVM",
+        "fonte_confiavel": True,
+        "tag": "FATO",
+        "importancia": 80,
+        "data": None,
+        "tickers": ["VALE3"],
+        "corpo": ["receita líquida de R$53,0 bi (alta de 10,0% a/a); lucro líquido de R$12,0 bi."],
+        "imagem": None,
+        "link_original": None,
+    }
+    noticia_bem_coberta = {
+        "titulo": "Mercado reage a decisão do Copom sobre a Selic",
+        "link": "https://x/copom",
+        "link_original": "https://x/copom",
+        "veiculo": "Valor Econômico",
+        "fonte_confiavel": True,
+        "tag": "ACOMPANHAR",
+        "importancia": 91,
+        "data": None,
+        "tickers": [],
+        "corpo": ["O Copom manteve a Selic em linha com o esperado pelo mercado, segundo analistas."],
+        "imagem": None,
+    }
+    edicao["empresas"]["cards"] = [card_earnings, noticia_bem_coberta] + edicao["empresas"]["cards"]
+    pdf = pdf_mod.gerar_pdf(edicao)
+    texto = _plano(_texto(PdfReader(io.BytesIO(pdf))))
+    pos_earnings = texto.find(_plano("resultado do 2T2026"))
+    pos_noticia = texto.find(_plano("decisão do Copom sobre a Selic"))
+    assert pos_earnings != -1 and pos_noticia != -1
+    assert pos_noticia < pos_earnings

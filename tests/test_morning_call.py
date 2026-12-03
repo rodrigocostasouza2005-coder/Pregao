@@ -135,6 +135,110 @@ def test_empresas_e_setores_some_fatos_relevantes_quando_sem_noticia_com_ticker(
     assert "sem fatos relevantes confirmados" in secao_empresas
 
 
+# ---------------------------------------------------------------------
+# EARNINGS REVIEWER -> EMPRESAS E SETORES (integração ligada em
+# 2026-12-02, ver data/earnings/editorial.py:notas_earnings_do_dia e
+# docs/auditoria-morning-call-cvm-calendario-20261201.md achado 2.1).
+# Escopo "hoje" (não 24-48h) - decisão documentada na PR.
+# ---------------------------------------------------------------------
+
+_NOTA_EARNINGS_FAKE = {
+    "disponivel": True, "ticker": "VALE3", "empresa": "VALE S.A.", "pais": "BR",
+    "periodo_label": "2T2026", "moeda": "REAL", "escala_moeda": "MILHAO",
+    "metricas": {
+        "receita_liquida": {"atual": 53_000.0, "yoy_variacao_pct": 10.0, "qoq_variacao_pct": None},
+        "lucro_liquido_consolidado": {"atual": 12_000.0, "yoy_variacao_pct": None, "qoq_variacao_pct": None},
+    },
+    "interpretacoes": [], "fontes": [{"url": "https://cvm.example/doc", "nome": "CVM"}],
+}
+
+
+def test_empresas_e_setores_mostra_earnings_do_dia(monkeypatch):
+    """Achado principal da auditoria 20261201 (2.1): número real do
+    Earnings Reviewer (receita/lucro) precisa chegar ao texto do e-mail
+    quando há earnings publicado hoje."""
+    monkeypatch.setattr(mc, "notas_earnings_do_dia", lambda *_a, **_k: [_NOTA_EARNINGS_FAKE])
+    with patch.object(mc, "_obter_cotacao_fmt", side_effect=_COT_INDISPONIVEL), \
+         patch.object(mc, "obter_selic_meta", return_value=None), \
+         patch.object(mc, "obter_cdi", return_value=None), \
+         patch.object(mc, "obter_focus_ipca", return_value=None), \
+         patch.object(mc, "obter_focus_selic", return_value=None), \
+         patch.object(mc, "_noticias_por_regiao", return_value=[]), \
+         patch.object(mc, "calcular_calendario_cacheado", return_value=[]):
+        texto = mc.montar_morning_call(datetime(2026, 10, 14, 7, tzinfo=TZ_SP))
+    secao_empresas = texto.split("5. EMPRESAS E SETORES")[1].split("6. TENDÊNCIAS")[0]
+    assert "VALE S.A. (VALE3): resultado do 2T2026" in secao_empresas
+    assert "R$53,0 bi" in secao_empresas or "R$53.0 bi" in secao_empresas
+    assert "https://cvm.example/doc" in secao_empresas
+    assert "sem fatos relevantes confirmados" not in secao_empresas
+
+
+def test_empresas_e_setores_earnings_e_noticia_aparecem_juntos_earnings_primeiro(monkeypatch):
+    """Earnings (fato primário, CVM) e notícia com ticker (Google News)
+    são fontes independentes - as duas devem aparecer; earnings entra
+    primeiro na seção (prioridade editorial)."""
+    monkeypatch.setattr(mc, "notas_earnings_do_dia", lambda *_a, **_k: [_NOTA_EARNINGS_FAKE])
+    noticias = [{"titulo": "PETR4 anuncia dividendo", "link": "https://x/1",
+                 "data": "2026-10-14T06:30:00-03:00", "regiao": "BR", "tickers": ["PETR4"]}]
+    with patch.object(mc, "_obter_cotacao_fmt", side_effect=_COT_INDISPONIVEL), \
+         patch.object(mc, "obter_selic_meta", return_value=None), \
+         patch.object(mc, "obter_cdi", return_value=None), \
+         patch.object(mc, "obter_focus_ipca", return_value=None), \
+         patch.object(mc, "obter_focus_selic", return_value=None), \
+         patch.object(mc, "_noticias_por_regiao", return_value=noticias), \
+         patch.object(mc, "calcular_calendario_cacheado", return_value=[]):
+        texto = mc.montar_morning_call(datetime(2026, 10, 14, 7, tzinfo=TZ_SP))
+    secao_empresas = texto.split("5. EMPRESAS E SETORES")[1].split("6. TENDÊNCIAS")[0]
+    assert "VALE S.A." in secao_empresas and "PETR4 anuncia dividendo" in secao_empresas
+    assert secao_empresas.index("VALE S.A.") < secao_empresas.index("PETR4 anuncia dividendo")
+
+
+def test_empresas_e_setores_earnings_falha_cai_no_fallback_sem_quebrar_email(monkeypatch):
+    """Mesmo padrão try/except + fallback textual do resto do Morning
+    Call - uma falha na busca de earnings do dia nunca pode quebrar o
+    e-mail inteiro nem vazar o traceback pro assinante."""
+    def _quebra(*_a, **_k):
+        raise RuntimeError("CVM fora do ar")
+
+    monkeypatch.setattr(mc, "notas_earnings_do_dia", _quebra)
+    with patch.object(mc, "_obter_cotacao_fmt", side_effect=_COT_INDISPONIVEL), \
+         patch.object(mc, "obter_selic_meta", return_value=None), \
+         patch.object(mc, "obter_cdi", return_value=None), \
+         patch.object(mc, "obter_focus_ipca", return_value=None), \
+         patch.object(mc, "obter_focus_selic", return_value=None), \
+         patch.object(mc, "_noticias_por_regiao", return_value=[]), \
+         patch.object(mc, "calcular_calendario_cacheado", return_value=[]):
+        texto = mc.montar_morning_call(datetime(2026, 10, 14, 7, tzinfo=TZ_SP))
+    secao_empresas = texto.split("5. EMPRESAS E SETORES")[1].split("6. TENDÊNCIAS")[0]
+    assert "sem fatos relevantes confirmados" in secao_empresas
+    assert "RuntimeError" not in texto and "CVM fora do ar" not in texto
+
+
+def test_empresas_e_setores_chama_earnings_com_universo_curado_e_data_de_hoje(monkeypatch):
+    """Mesmo universo (config.IBOVESPA_SETORES) e mesma data (agora.date())
+    que _eventos_hoje já usa pra AGENDA DE HOJE - escopo "hoje" documentado
+    em data/earnings/editorial.py:notas_earnings_do_dia."""
+    chamados = {}
+
+    def _fake(tickers, hoje):
+        chamados["tickers"] = set(tickers)
+        chamados["hoje"] = hoje
+        return []
+
+    monkeypatch.setattr(mc, "notas_earnings_do_dia", _fake)
+    agora = datetime(2026, 10, 14, 7, tzinfo=TZ_SP)
+    with patch.object(mc, "_obter_cotacao_fmt", side_effect=_COT_INDISPONIVEL), \
+         patch.object(mc, "obter_selic_meta", return_value=None), \
+         patch.object(mc, "obter_cdi", return_value=None), \
+         patch.object(mc, "obter_focus_ipca", return_value=None), \
+         patch.object(mc, "obter_focus_selic", return_value=None), \
+         patch.object(mc, "_noticias_por_regiao", return_value=[]), \
+         patch.object(mc, "calcular_calendario_cacheado", return_value=[]):
+        mc.montar_morning_call(agora)
+    assert chamados["hoje"] == agora.date()
+    assert chamados["tickers"] == set(mc.config.IBOVESPA_SETORES.keys())
+
+
 def test_noticia_duplicada_na_mesma_coleta_nao_repete_na_secao():
     """data/news.py já dedupe/mescla fatos equivalentes antes de devolver
     - montar_morning_call nunca deve reintroduzir duplicata ao

@@ -27,6 +27,11 @@ def _sem_rede(**overrides):
         obter_top_mercado=lambda *_a: [],
         obter_top_mercado_internacional=lambda *_a: [],
         calcular_calendario_cacheado=lambda *_a, **_k: [],
+        # Earnings Reviewer -> PDF (ligado em 2026-12-02, ver
+        # data/earnings/editorial.py:notas_earnings_do_dia) - default sem
+        # nenhuma empresa reportando hoje; testes da seção EARNINGS
+        # sobrescrevem isso de novo.
+        notas_earnings_do_dia=lambda *_a, **_k: [],
         obter_resumos_prontos=lambda *_a, **_k: {},
         # camadas 2 e 3 de _resumos_para_edicao: sem Supabase e sem IA nos
         # testes que não tratam disso
@@ -434,6 +439,70 @@ def test_agenda_hoje_filtra_so_eventos_de_hoje_e_marca_tag_acompanhar():
     assert len(agenda) == 1
     assert agenda[0]["ticker"] == "PETR4"
     assert agenda[0]["tag"] == ed.TAG_ACOMPANHAR
+
+
+# ---------------------------------------------------------------------
+# EARNINGS REVIEWER -> PDF (ligado em 2026-12-02, ver
+# data/earnings/editorial.py:notas_earnings_do_dia e
+# docs/auditoria-morning-call-cvm-calendario-20261201.md achado 2.1).
+# ---------------------------------------------------------------------
+
+_NOTA_EARNINGS_FAKE = {
+    "disponivel": True, "ticker": "VALE3", "empresa": "VALE S.A.", "pais": "BR",
+    "periodo_label": "2T2026", "moeda": "REAL", "escala_moeda": "MILHAO",
+    "metricas": {
+        "receita_liquida": {"atual": 53_000.0, "yoy_variacao_pct": 10.0, "qoq_variacao_pct": None},
+        "lucro_liquido_consolidado": {"atual": 12_000.0, "yoy_variacao_pct": None, "qoq_variacao_pct": None},
+    },
+    "interpretacoes": [], "fontes": [{"url": "https://cvm.example/doc", "nome": "CVM"}],
+}
+
+
+def test_cards_earnings_hoje_vazio_sem_resultado_no_dia():
+    agora = datetime(2026, 10, 14, 7, tzinfo=TZ_SP)
+    with _MultiPatch():
+        assert ed._cards_earnings_hoje(agora) == []
+
+
+def test_cards_earnings_hoje_monta_card_no_formato_do_renderer():
+    agora = datetime(2026, 10, 14, 7, tzinfo=TZ_SP)
+    with _MultiPatch(notas_earnings_do_dia=lambda *_a, **_k: [_NOTA_EARNINGS_FAKE]):
+        cards = ed._cards_earnings_hoje(agora)
+    assert len(cards) == 1
+    card = cards[0]
+    assert card["titulo"] == "VALE S.A. (VALE3): resultado do 2T2026"
+    assert card["tickers"] == ["VALE3"]
+    assert card["tag"] == ed.TAG_FATO
+    assert card["fonte_confiavel"] is True
+    assert card["link"] == "https://cvm.example/doc"
+    assert card["corpo"]
+    resumo = card["corpo"][0]
+    assert "R$53,0 bi" in resumo or "R$53.0 bi" in resumo
+    # Achado de revisão independente da PR #398 (2026-12-03): "data" tem
+    # que ser None, nunca um date puro - a CVM não informa horário de
+    # publicação, e jobs/morning_call_pdf.py:_momento_publicacao vira
+    # meia-noite (fabrica "0h00") se receber qualquer valor não-vazio.
+    assert card["data"] is None
+
+
+def test_cards_earnings_hoje_falha_cai_em_lista_vazia_sem_quebrar():
+    agora = datetime(2026, 10, 14, 7, tzinfo=TZ_SP)
+    with _MultiPatch(notas_earnings_do_dia=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("CVM fora do ar"))):
+        assert ed._cards_earnings_hoje(agora) == []
+
+
+def test_montar_edicao_empresas_inclui_card_de_earnings_antes_das_noticias():
+    agora = datetime(2026, 10, 14, 7, tzinfo=TZ_SP)
+    noticia = {"titulo": "PETR4 anuncia dividendo", "link": "https://x/1", "regiao": "BR", "tickers": ["PETR4"]}
+    with _MultiPatch(**_pools([noticia]), notas_earnings_do_dia=lambda *_a, **_k: [_NOTA_EARNINGS_FAKE]):
+        edicao = ed.montar_edicao(agora)
+    cards = edicao["empresas"]["cards"]
+    titulos = [c["titulo"] for c in cards]
+    assert "VALE S.A. (VALE3): resultado do 2T2026" in titulos
+    assert any("PETR4 anuncia dividendo" in t for t in titulos)
+    assert titulos.index("VALE S.A. (VALE3): resultado do 2T2026") < next(
+        i for i, t in enumerate(titulos) if "PETR4 anuncia dividendo" in t
+    )
 
 
 def test_montar_edicao_estrutura_completa_sem_rede():

@@ -6,6 +6,7 @@ verificar que a chamada editorial sai com numero real, fonte e formato
 de bullet compativel com jobs/morning_call.py."""
 
 import json
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -102,3 +103,91 @@ def test_fmt_variacao_direcao_correta():
     assert "alta" in editorial._fmt_variacao(10.0, "a/a")
     assert "queda" in editorial._fmt_variacao(-10.0, "a/a")
     assert editorial._fmt_variacao(None, "a/a") is None
+
+
+# ---------------------------------------------------------------------
+# notas_earnings_do_dia (integração Earnings Reviewer -> Morning Call,
+# ligada em 2026-12-02 - ver docstring do módulo e
+# docs/auditoria-morning-call-cvm-calendario-20261201.md achado 2.1).
+# ---------------------------------------------------------------------
+
+def _doc_resultado(data_entrega, data_referencia, tipo="RESULTADOS"):
+    return {"tipo": tipo, "data": data_entrega, "data_referencia": data_referencia}
+
+
+def test_trimestre_da_data_referencia_mapeia_fim_de_trimestre():
+    assert editorial._trimestre_da_data_referencia("2026-03-31") == (2026, 1)
+    assert editorial._trimestre_da_data_referencia("2026-06-30") == (2026, 2)
+    assert editorial._trimestre_da_data_referencia("2026-09-30") == (2026, 3)
+    assert editorial._trimestre_da_data_referencia("2026-12-31") == (2026, 4)
+
+
+def test_trimestre_da_data_referencia_none_quando_ausente_ou_ilegivel():
+    assert editorial._trimestre_da_data_referencia(None) is None
+    assert editorial._trimestre_da_data_referencia("") is None
+    assert editorial._trimestre_da_data_referencia("não é uma data") is None
+
+
+def test_notas_earnings_do_dia_acha_quem_protocolou_no_dia_pedido(nota_vale):
+    hoje = date(2026, 11, 13)
+    documentos = {
+        "VALE3": [_doc_resultado("2026-11-13", "2026-06-30")],
+        # protocolou noutro dia - escopo e' "so' hoje", nao entra
+        "PETR4": [_doc_resultado("2026-11-10", "2026-06-30")],
+    }
+    with patch.object(editorial, "obter_documentos_cvm", side_effect=lambda t: documentos.get(t, [])), \
+         patch.object(editorial, "montar_nota_br", return_value=nota_vale) as mock_montar:
+        notas = editorial.notas_earnings_do_dia(["VALE3", "PETR4"], hoje)
+    assert len(notas) == 1
+    assert notas[0]["ticker"] == "VALE3"
+    mock_montar.assert_called_once_with("VALE3", 2026, 2)
+
+
+def test_notas_earnings_do_dia_vazio_quando_nenhum_ticker_protocolou_hoje():
+    with patch.object(editorial, "obter_documentos_cvm", return_value=[]), \
+         patch.object(editorial, "montar_nota_br") as mock_montar:
+        assert editorial.notas_earnings_do_dia(["VALE3"], date(2026, 11, 13)) == []
+    mock_montar.assert_not_called()
+
+
+def test_notas_earnings_do_dia_ignora_documento_de_outro_tipo():
+    documentos = [_doc_resultado("2026-11-13", "2026-06-30", tipo="FATO_RELEVANTE")]
+    with patch.object(editorial, "obter_documentos_cvm", return_value=documentos), \
+         patch.object(editorial, "montar_nota_br") as mock_montar:
+        assert editorial.notas_earnings_do_dia(["VALE3"], date(2026, 11, 13)) == []
+    mock_montar.assert_not_called()
+
+
+def test_notas_earnings_do_dia_ignora_documento_sem_data_referencia_legivel():
+    documentos = [_doc_resultado("2026-11-13", None)]
+    with patch.object(editorial, "obter_documentos_cvm", return_value=documentos), \
+         patch.object(editorial, "montar_nota_br") as mock_montar:
+        assert editorial.notas_earnings_do_dia(["VALE3"], date(2026, 11, 13)) == []
+    mock_montar.assert_not_called()
+
+
+def test_notas_earnings_do_dia_falha_de_1_ticker_nao_derruba_os_outros(nota_vale):
+    """Mesmo espírito do resto do Morning Call: falha de 1 fonte nunca
+    derruba a edição/lista inteira."""
+    def _documentos(ticker):
+        if ticker == "PETR4":
+            raise RuntimeError("CVM fora do ar")
+        return [_doc_resultado("2026-11-13", "2026-06-30")]
+
+    with patch.object(editorial, "obter_documentos_cvm", side_effect=_documentos), \
+         patch.object(editorial, "montar_nota_br", return_value=nota_vale):
+        notas = editorial.notas_earnings_do_dia(["PETR4", "VALE3"], date(2026, 11, 13))
+    assert len(notas) == 1 and notas[0]["ticker"] == "VALE3"
+
+
+def test_notas_earnings_do_dia_falha_ao_montar_nota_nao_derruba_os_outros(nota_vale):
+    def _montar(ticker, ano, trimestre):
+        if ticker == "PETR4":
+            raise RuntimeError("DRE indisponível")
+        return nota_vale
+
+    documentos = [_doc_resultado("2026-11-13", "2026-06-30")]
+    with patch.object(editorial, "obter_documentos_cvm", return_value=documentos), \
+         patch.object(editorial, "montar_nota_br", side_effect=_montar):
+        notas = editorial.notas_earnings_do_dia(["PETR4", "VALE3"], date(2026, 11, 13))
+    assert len(notas) == 1 and notas[0]["ticker"] == "VALE3"
