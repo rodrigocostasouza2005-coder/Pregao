@@ -64,6 +64,46 @@ def test_indicadores_renderiza_sem_excecao():
         vg._painel_indicadores(_PREFS)
 
 
+def test_desempenho_tabela_usa_cascata_de_nome_quando_fora_do_cadastro_manual():
+    """Achado real (auditoria UI infra 2026-12-01,
+    docs/auditoria-ui-infra-visao-360-geral-20261201.md item 3.2): o
+    painel pulava direto pro próprio ticker como "nome" pra qualquer
+    papel fora do cadastro manual (config.TICKER_NOME), mostrando ex.
+    "CPLE3 · CPLE3". Mesma cascata TICKER_NOME -> obter_nome_yf -> ticker
+    já usada em app.py/ui/coordenador_tab.py/ui/radar_tab.py - aqui
+    confirma que o nome real (via yfinance, mockado) aparece em vez do
+    ticker duplicado."""
+    negociado_fora_do_cadastro = [
+        {"ticker": "CPLE3", "preco": 10.0, "variacao_pct": 1.0, "setor": "Energia", "volume_financeiro": 1.0e9},
+    ]
+    htmls = []
+    with patch.object(vg, "obter_mais_negociados", return_value=negociado_fora_do_cadastro), \
+         patch.object(vg, "obter_nome_yf", return_value="Copel"), \
+         patch.object(vg.st, "markdown", side_effect=lambda h, **k: htmls.append(h)):
+        vg._painel_desempenho_tabela(_PREFS)
+    tabela = "".join(h for h in htmls if "<table" in h)
+    # nome vem do yfinance mockado (span cinza), nunca repete o proprio
+    # ticker como "nome" (bug original: span cinza mostrava "CPLE3").
+    assert "style='font-size:0.64rem;'>Copel</span>" in tabela
+    assert "style='font-size:0.64rem;'>CPLE3</span>" not in tabela
+
+
+def test_desempenho_tabela_cai_pro_ticker_quando_yfinance_tambem_nao_tem_nome():
+    """Último nível do fallback (cascata TICKER_NOME -> obter_nome_yf ->
+    ticker): se nem o cadastro manual nem o yfinance têm nome, continua
+    mostrando o ticker - nunca quebra, nunca inventa nome."""
+    negociado_sem_nome_em_lugar_nenhum = [
+        {"ticker": "XXXX3", "preco": 1.0, "variacao_pct": 0.1, "setor": "—", "volume_financeiro": 1.0e6},
+    ]
+    htmls = []
+    with patch.object(vg, "obter_mais_negociados", return_value=negociado_sem_nome_em_lugar_nenhum), \
+         patch.object(vg, "obter_nome_yf", return_value=""), \
+         patch.object(vg.st, "markdown", side_effect=lambda h, **k: htmls.append(h)):
+        vg._painel_desempenho_tabela(_PREFS)
+    tabela = "".join(h for h in htmls if "<table" in h)
+    assert "XXXX3" in tabela
+
+
 def test_paineis_vazios_nao_quebram():
     with patch.object(vg, "obter_altas_baixas", return_value=([], [])):
         vg._painel_altas_baixas_resumo(_PREFS)

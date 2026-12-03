@@ -35,7 +35,7 @@ from data.mercado import (
     obter_mercados_globais,
 )
 from data.news import obter_top_mercado_tudo
-from data.prices import obter_cotacao, obter_cotacao_indice, rotulo_cotacao_em_cache
+from data.prices import obter_cotacao, obter_cotacao_indice, obter_nome_yf, rotulo_cotacao_em_cache
 from data.research import preparar_leitura
 from data.sintese_mercado import obter_sintese_mercado
 from ui import design_system, graficos
@@ -522,7 +522,14 @@ def _painel_desempenho_tabela(prefs):
     # PREÇO/VAR. %/VOL., cor de sinal via classe_sinal em vez do ternário
     # "alta" if ... else "baixa" reimplementado na mão.
     for p in papeis:
-        nome = config.TICKER_NOME.get(p["ticker"], p["ticker"])
+        # Mesma cascata TICKER_NOME -> obter_nome_yf -> ticker já usada em
+        # app.py/ui/coordenador_tab.py/ui/radar_tab.py (achado real,
+        # auditoria 2026-12-01: este painel pulava direto pro ticker como
+        # "nome", mostrando ex. "CPLE3 · CPLE3" pra qualquer papel fora do
+        # cadastro manual). obter_nome_yf é cacheado 24h (data/prices.py)
+        # e o universo aqui é fixo em 6 tickers (obter_mais_negociados(6)
+        # acima) - custo de rede extra desprezível, mesmo em cache miss.
+        nome = config.TICKER_NOME.get(p["ticker"]) or obter_nome_yf(p["ticker"]) or p["ticker"]
         link_ticker = html.escape(p["ticker"], quote=True)
         linhas.append(
             f"<tr style='font-size:0.76rem;'>"

@@ -12,7 +12,7 @@ import streamlit as st
 import config
 from data.mercado import obter_cotacoes_lote
 from data.news import obter_noticias_watchlist
-from data.prices import obter_indicadores
+from data.prices import obter_indicadores, obter_nome_yf
 from ui import design_system as ds
 from ui import navegacao
 from ui.calendario_tab import render_calendario
@@ -151,6 +151,18 @@ def _tabela_watchlist_comparativa(prefs, watchlist: list):
     tickers_validos = [t for t in watchlist if not cotacoes.get(t, {"erro": "sem dado"}).get("erro")]
     with ThreadPoolExecutor(max_workers=max(len(tickers_validos), 1)) as executor:
         indicadores_por_ticker = dict(zip(tickers_validos, executor.map(obter_indicadores, tickers_validos)))
+    # Mesma cascata TICKER_NOME -> obter_nome_yf -> ticker já usada em
+    # app.py/ui/coordenador_tab.py/ui/radar_tab.py (achado real, auditoria
+    # 2026-12-01: esta tabela pulava direto pro ticker como "nome",
+    # mostrando ex. "CPLE3 · CPLE3" pra qualquer papel fora do cadastro
+    # manual). obter_nome_yf é cacheado 24h (data/prices.py); em paralelo
+    # pela watchlist inteira (mesmo padrão/motivo já aplicado acima pros
+    # indicadores - 1 round-trip por ticker em cache miss, não vale fazer
+    # em sequência numa watchlist com vários papéis).
+    with ThreadPoolExecutor(max_workers=max(len(watchlist), 1)) as executor:
+        nomes_por_ticker = dict(
+            zip(watchlist, executor.map(lambda t: config.TICKER_NOME.get(t) or obter_nome_yf(t) or t, watchlist))
+        )
 
     cabecalho = (
         "<tr style='font-size:0.6rem; color:var(--cinza);'>"
@@ -167,7 +179,7 @@ def _tabela_watchlist_comparativa(prefs, watchlist: list):
     for t in watchlist:
         cot = cotacoes.get(t, {"erro": "sem dado"})
         link_ticker = html.escape(t, quote=True)
-        nome_curto = html.escape(config.TICKER_NOME.get(t, t))
+        nome_curto = html.escape(nomes_por_ticker.get(t, t))
         ativo_html = (
             f"<a href='?ticker={link_ticker}' class='vg-ticker-link' style='font-weight:700;'>{html.escape(t)}</a>"
             f"<div class='cinza' style='font-size:0.6rem;'>{nome_curto}</div>"
