@@ -269,10 +269,12 @@ def _leitor_hibrido(nome: str, leitor_fallback):
 #   jobs/radar_quedas.py usa uma FONTE DIFERENTE pro mesmo tipo de dado
 #   (data/macro.py:obter_cenario_global, linha separada "MACRO (Cenário
 #   Global)" no registro abaixo, que por isso tambem fica de fora).
-# - "CVM (DRE trimestral)"/"SEC EDGAR (XBRL)"/"EARNINGS REVIEWER
+# - "CVM (DRE trimestral)"/"CVM (Fluxo de Caixa trimestral)"/"CVM
+#   (Balanco trimestral)"/"SEC EDGAR (XBRL)"/"EARNINGS REVIEWER
 #   (persistencia)": so' rodam quando um usuario abre uma nota de
 #   resultado (earnings review) - nenhum jobs/*.py ou coletor_local.py
-#   importa data/earnings/cvm_dre.py, data/earnings/sec_xbrl.py nem
+#   importa data/earnings/cvm_dre.py, data/earnings/cvm_dfc.py,
+#   data/earnings/cvm_balanco.py, data/earnings/sec_xbrl.py nem
 #   data/earnings/reviewer.py.
 # - "EQUITY (Fundamentos)" (data/prices.py:obter_indicadores, tk.info):
 #   so' ui/analises_tab.py (aba Fundamentos) - nenhum jobs/*.py ou
@@ -304,6 +306,8 @@ _COLETORES_SOB_DEMANDA_SEM_CRON = frozenset({
     "MERCADO",
     "MERCADO (Globais)",
     "CVM (DRE trimestral)",
+    "CVM (Fluxo de Caixa trimestral)",
+    "CVM (Balanco trimestral)",
     "SEC EDGAR (XBRL)",
     "EARNINGS REVIEWER (persistencia)",
     "EQUITY (Fundamentos)",
@@ -697,6 +701,33 @@ REGISTRO_COLETORES = [
         # instrumentadas, nao hibridas: sem coletor_local envolvido, roda
         # sob demanda quando alguem abre uma nota de resultado BR).
         "nome": "CVM (DRE trimestral)", "fonte": "dados.cvm.gov.br (ITR - DRE consolidada)",
+        "categoria": "Earnings", "frequencia_esperada": "sob demanda (cache 6h)",
+        "idade_maxima_horas": 30, "instrumentado": True,
+    },
+    {
+        # linha nova (auditoria coletores/saude-dados 2026-12-01, Fase A):
+        # data/earnings/cvm_dfc.py ja' chama registrar_tentativa("CVM
+        # (Fluxo de Caixa trimestral)", ...) desde a feature de
+        # 2026-11-02 (commit 731cf1b, Balanco Patrimonial e Fluxo de
+        # Caixa da CVM - ROIC/divida liquida/EBITDA/FCO/FCF/CAPEX/
+        # dividendos), mas essa entrada nunca foi adicionada aqui - mesmo
+        # gap de classe do Selic Copom/NEWS (resumos)/X Radar acima: dado
+        # real gravado em coletores_status, zero representacao no
+        # painel. So' consumido por data/earnings/reviewer.py (mesmo
+        # padrao de "CVM (DRE trimestral)" abaixo) - nenhum jobs/*.py ou
+        # coletor_local.py importa este modulo.
+        "nome": "CVM (Fluxo de Caixa trimestral)", "fonte": "dados.cvm.gov.br (ITR - DFC consolidado)",
+        "categoria": "Earnings", "frequencia_esperada": "sob demanda (cache 6h)",
+        "idade_maxima_horas": 30, "instrumentado": True,
+    },
+    {
+        # linha nova (auditoria coletores/saude-dados 2026-12-01, Fase A):
+        # mesmo gap acima pra data/earnings/cvm_balanco.py, que ja' chama
+        # registrar_tentativa("CVM (Balanco trimestral)", ...) desde a
+        # mesma feature de 2026-11-02. So' consumido por
+        # data/earnings/reviewer.py, mesmo padrao de "CVM (DRE
+        # trimestral)"/"CVM (Fluxo de Caixa trimestral)" acima.
+        "nome": "CVM (Balanco trimestral)", "fonte": "dados.cvm.gov.br (ITR - BPA/BPP consolidado)",
         "categoria": "Earnings", "frequencia_esperada": "sob demanda (cache 6h)",
         "idade_maxima_horas": 30, "instrumentado": True,
     },
