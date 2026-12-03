@@ -38,21 +38,33 @@ abaixo - alinhado com `data.coordenador_central.fluxos._TIMEOUT_GRUPO_PRINCIPAL_
 especialistas) multiplicado por `MARGEM_MULTIPLICADOR_TIMEOUT` (3x) = 720s
 (12min) de margem de segurança:
 
-- Pior caso teórico sequencial documentado em
-  `scripts/encerrar_analises_orfas.py` (todos os sub-timeouts de 30s somados
-  + o grupo principal de 240s): ~150s (2.5min) - 720s é ~4.8x esse pior caso
-  TEÓRICO (nunca observado na prática).
+- Pior caso teórico sequencial em `data.coordenador_central.fluxos.analisar_ticker`
+  (threshold de 720s não muda - só a conta abaixo foi recalculada; o número
+  antigo de ~150s era resquício de um comentário em
+  `scripts/encerrar_analises_orfas.py` de quando o grupo principal tinha
+  timeout de 30s, antes da PR #314 mudar pra 240s, e foi copiado pra lá sem
+  recalcular):
+  - Sem síntese IA (`sintese_ia=False`, caminho real de produção hoje -
+    `comite_noturno.py` nunca passa `sintese_ia=True`): model_builder (30s,
+    timeout padrão do executor) + valuation_reviewer (30s) + grupo
+    principal (240s) = ~300s (5min) no pior caso. 720s é ~2.4x esse pior
+    caso TEÓRICO (nunca observado na prática).
+  - Com síntese IA (cenário futuro, se `sintese_ia=True` vier a ser
+    ativado): os ~300s acima + até ~120s de `_anexar_sintese_ia` (2
+    chamadas Groq com fallback) = ~420s (7min) no pior caso. 720s é ~1.7x
+    esse pior caso TEÓRICO.
 - Amostra real de 100 análises `CONCLUIDA` (ver
   `docs/auditoria-coordenador-analises-orfas-20261113.md`): `duracao_ms`
   entre 3842ms e 21047ms (média ~10.1s) - 720s é ~34x a execução real mais
-  lenta já observada.
+  lenta já observada (essa margem empírica não muda).
 - Deliberadamente menor que o `--limiar-horas` default do script manual
   (2h): aquele script é operado por humano, sob demanda, sem pressa; este
   watchdog roda automaticamente e sem revisão por execução - fechar a órfã
-  mais rápido (ainda com margem de ~5x o pior caso teórico e ~34x o pior
-  caso real observado) reduz o tempo em que o painel mostra uma análise
-  "presa" sem necessidade, sem introduzir risco real de fechar uma análise
-  genuinamente em andamento (nenhuma execução real já medida passou de 21s).
+  mais rápido (ainda com margem de ~2.4x o pior caso teórico sem síntese IA
+  e ~34x o pior caso real observado) reduz o tempo em que o painel mostra
+  uma análise "presa" sem necessidade, sem introduzir risco real de fechar
+  uma análise genuinamente em andamento (nenhuma execução real já medida
+  passou de 21s).
 
 Nunca um status novo (`EXPIRADA` etc.) - usa `ERRO`, já existente no
 contrato de status (ver `sql/coordenador_central.sql`), com o motivo

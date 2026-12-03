@@ -103,15 +103,18 @@ sys.path.insert(0, str(RAIZ))
 _LIMIAR_HORAS_DEFAULT = 2.0
 # Piso de segurança contra falso positivo por erro de operador: a
 # duração real mais longa plausível de um fluxo (ver data/
-# coordenador_central/fluxos.py:analisar_ticker - pior caso sequencial
-# com todos os timeouts de 30s somados: executar_varios + model_builder
-# + valuation_reviewer + sintese_ia, 2 chamadas) fica em torno de 150s
-# (2.5min). Qualquer --limiar-horas abaixo deste piso arrisca classificar
-# como "órfã" uma análise que está genuinamente em andamento (falso
-# positivo) - bloqueado ANTES de qualquer SELECT/escrita, nunca só um
-# aviso (revisão de PR #305/#309, achado: nada impedia `--limiar-horas 0`
-# ou negativo, que teria tratado qualquer linha EM_ANDAMENTO, mesmo uma
-# iniciada há 1 segundo, como órfã).
+# coordenador_central/fluxos.py:analisar_ticker - pior caso sequencial:
+# model_builder (30s) + valuation_reviewer (30s) + grupo principal
+# (240s) = ~300s/5min sem síntese IA, caminho real hoje; com síntese IA
+# - se ativada no futuro, +120s de 2 chamadas Groq com fallback - seria
+# ~420s/7min; ver docstring completa em
+# data/coordenador_central/watchdog_orfas.py) fica bem abaixo deste piso
+# de 0.5h/1800s. Qualquer --limiar-horas abaixo deste piso arrisca
+# classificar como "órfã" uma análise que está genuinamente em andamento
+# (falso positivo) - bloqueado ANTES de qualquer SELECT/escrita, nunca só
+# um aviso (revisão de PR #305/#309, achado: nada impedia
+# `--limiar-horas 0` ou negativo, que teria tratado qualquer linha
+# EM_ANDAMENTO, mesmo uma iniciada há 1 segundo, como órfã).
 _LIMIAR_HORAS_MINIMO_SEGURO = 0.5
 _FRASE_CONFIRMACAO = "EXECUTAR-EM-PRODUCAO"
 _MOTIVO_FECHAMENTO = (
