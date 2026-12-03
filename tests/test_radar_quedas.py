@@ -51,7 +51,7 @@ def test_monitoramento_nao_usa_carteiras_antigas_quando_todas_fontes_falham():
          patch.object(radar, "coletar_carteiras_safra", return_value=None), \
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "listar_carteiras", return_value=[{"ticker": "PETR4"}]), \
-         patch.object(radar, "obter_cotacao") as cotacao:
+         patch.object(radar, "obter_cotacoes_lote") as cotacao:
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is False
     assert resultado["alertas_novos"] == []
@@ -69,7 +69,7 @@ def test_monitoramento_propaga_aviso_de_desativacao_no_status_da_casa():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, "desativação falhou: timeout")), \
          patch.object(radar, "listar_carteiras", return_value=[item]), \
-         patch.object(radar, "obter_cotacao", return_value={"erro": "indisponível"}):
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": {"erro": "indisponível"}}):
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
     status = resultado["fontes"]["Safra Corretora"]
@@ -88,13 +88,13 @@ def test_monitoramento_continua_quando_so_uma_fonte_falha():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)) as salvar, \
          patch.object(radar, "listar_carteiras", return_value=[item_safra]), \
-         patch.object(radar, "obter_cotacao", return_value={"erro": "indisponível"}) as cotacao:
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": {"erro": "indisponível"}}) as cotacao:
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
     assert resultado["fontes"]["Genial Analisa"] == "fonte indisponível"
     assert resultado["fontes"]["Safra Corretora"].startswith("ok")
     salvar.assert_called_once_with("Safra Corretora", [item_safra])
-    cotacao.assert_called_once_with("PETR4")
+    cotacao.assert_called_once_with(("PETR4",))
 
 
 def test_monitoramento_para_persistir_uma_fonte_nao_bloqueia_a_outra():
@@ -113,7 +113,7 @@ def test_monitoramento_para_persistir_uma_fonte_nao_bloqueia_a_outra():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", side_effect=_salvar), \
          patch.object(radar, "listar_carteiras", return_value=[item_safra]), \
-         patch.object(radar, "obter_cotacao", return_value={"erro": "indisponível"}):
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": {"erro": "indisponível"}}):
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
     assert "falha ao persistir" in resultado["fontes"]["Genial Analisa"]
@@ -170,7 +170,7 @@ def test_monitoramento_rejeita_snapshot_vazio_e_preserva_carteiras_dessa_casa():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras") as salvar, \
          patch.object(radar, "listar_carteiras") as listar, \
-         patch.object(radar, "obter_cotacao") as cotacao:
+         patch.object(radar, "obter_cotacoes_lote") as cotacao:
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is False
     assert resultado["alertas_novos"] == []
@@ -641,7 +641,7 @@ def test_monitoramento_sem_queda_elegivel_e_execucao_valida():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)), \
          patch.object(radar, "listar_carteiras", return_value=[item]), \
-         patch.object(radar, "obter_cotacao", return_value=cotacao_sem_queda), \
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": cotacao_sem_queda}), \
          patch.object(radar, "registrar_alerta") as registrar:
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
@@ -665,7 +665,7 @@ def test_monitoramento_todas_cotacoes_falham_fica_visivel_no_erro():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)), \
          patch.object(radar, "listar_carteiras", return_value=[item]), \
-         patch.object(radar, "obter_cotacao", return_value={"erro": "indisponível"}):
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": {"erro": "indisponível"}}):
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
     assert resultado["cotacoes_falhas"] == 1
@@ -691,7 +691,7 @@ def test_monitoramento_cotacao_falha_parcial_nao_conta_ticker_ok():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)), \
          patch.object(radar, "listar_carteiras", return_value=itens), \
-         patch.object(radar, "obter_cotacao", side_effect=lambda t: respostas[t]):
+         patch.object(radar, "obter_cotacoes_lote", return_value=respostas):
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
     assert resultado["cotacoes_falhas"] == 1
@@ -712,7 +712,7 @@ def test_monitoramento_sem_falha_de_cotacao_nao_gera_erro_espurio():
          patch.object(radar, "coletar_carteiras_itau", return_value=[item_itau]), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)), \
          patch.object(radar, "listar_carteiras", return_value=[item]), \
-         patch.object(radar, "obter_cotacao", return_value=cotacao_ok):
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": cotacao_ok}):
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
     assert resultado["cotacoes_falhas"] == 0
@@ -735,7 +735,7 @@ def test_monitoramento_falha_ao_persistir_alerta_fica_visivel_e_nao_e_novidade()
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)), \
          patch.object(radar, "listar_carteiras", return_value=[item]), \
-         patch.object(radar, "obter_cotacao", return_value=cotacao_com_queda), \
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": cotacao_com_queda}), \
          patch.object(radar, "registrar_alerta", return_value=(False, None)):
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
@@ -756,7 +756,7 @@ def test_monitoramento_alerta_persistido_com_sucesso_nao_conta_falha():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)), \
          patch.object(radar, "listar_carteiras", return_value=[item]), \
-         patch.object(radar, "obter_cotacao", return_value=cotacao_com_queda), \
+         patch.object(radar, "obter_cotacoes_lote", return_value={"PETR4": cotacao_com_queda}), \
          patch.object(radar, "registrar_alerta", return_value=(True, 123)):
         resultado = radar.processar_monitoramento()
     assert resultado["coleta_ok"] is True
@@ -797,7 +797,8 @@ def test_processar_monitoramento_usa_data_do_ultimo_pregao_do_provedor():
          patch.object(radar, "coletar_carteiras_itau", return_value=None), \
          patch.object(radar, "salvar_carteiras", return_value=(True, None, None)), \
          patch.object(radar, "listar_carteiras", return_value=recs), \
-         patch.object(radar, "obter_cotacao", return_value={"preco": 36.0, "fechamento_anterior": 38.0, "erro": None}), \
+         patch.object(radar, "obter_cotacoes_lote",
+                      return_value={"PETR4": {"preco": 36.0, "fechamento_anterior": 38.0, "erro": None}}), \
          patch.object(radar, "obter_data_ultimo_pregao", return_value=date(2026, 11, 19)), \
          patch.object(radar, "registrar_alerta", side_effect=lambda a: (registrados.append(a), (True, 1))[1]):
         resultado = radar.processar_monitoramento()
