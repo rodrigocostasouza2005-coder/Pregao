@@ -55,6 +55,15 @@ googlenewsdecoder>=0.2
 # depender de qual versao o resolvedor de dependencias do pip escolher.
 selectolax<1.0
 youtube-transcript-api>=1.2
+# openpyxl: já estava instalado neste ambiente (3.1.5) e em uso real por
+# nenhum módulo ainda - achado real da auditoria de viabilidade de
+# exportação Excel (2026-12-03, docs/auditoria-exportacao-excel-
+# viabilidade-20261203.md): mesma classe de risco já vista no
+# selectolax/googlenewsdecoder (pin ausente -> redeploy do zero no
+# Streamlit Community Cloud, que reinstala requirements.txt, não
+# instalaria esta lib). Declarado agora, antes de qualquer código
+# passar a depender dela (Fase 5 - exportação Excel).
+openpyxl>=3.1
 # playwright fica de fora por enquanto: precisa de binario de navegador
 # no servidor (Fase de research do BTG). Ver nota no relatorio sobre
 # como instalar isso no Streamlit Community Cloud quando chegar a hora.
