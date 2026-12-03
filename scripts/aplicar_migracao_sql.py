@@ -56,11 +56,22 @@ funcionaria de verdade.
 - Roda o arquivo inteiro numa UNICA transacao (BEGIN...COMMIT via
   `with conexao:`) - se qualquer comando do arquivo falhar, nada fica
   aplicado pela metade (ROLLBACK automatico do psycopg2).
-- Recusa arquivos que contenham DROP TABLE/TRUNCATE/DELETE a menos que o
-  arquivo tenha a marca literal `-- permite-destrutivo` no topo. Nenhuma
+- Recusa arquivos que contenham DROP TABLE/DROP COLUMN (via ALTER TABLE)/
+  DROP INDEX/DROP SCHEMA/DROP VIEW/DROP FUNCTION/TRUNCATE/DELETE FROM a menos
+  que o arquivo tenha a marca literal `-- permite-destrutivo`. Nenhuma
   migration deste projeto hoje precisa disso (todas sao aditivas) - o guard
   fica aqui so' pra este script nunca virar, por acidente, um vetor de
-  apagar dado real por um `sql/*.sql` futuro mal revisado.
+  apagar dado real por um `sql/*.sql` futuro mal revisado. A deteccao usa
+  regex tolerante a espaco/quebra de linha entre as palavras (ex.:
+  `DROP\n  TABLE` cai no guard igual a `DROP TABLE`) e ignora comentario SQL
+  (`-- ...`) - um `-- drop table if exists ...` documentado como referencia
+  futura (varias migrations deste projeto tem isso de proposito) nao e' um
+  DROP TABLE que vai executar de verdade. Nao usa um padrao generico
+  "DROP qualquer-coisa": `DROP TRIGGER ... ; CREATE TRIGGER ...` e' um
+  padrao idiomatico real e idempotente (Postgres nao tem "CREATE TRIGGER IF
+  NOT EXISTS") ja usado em `sql/schema.sql`/`sql/coletores_status.sql` pra
+  recriar trigger sem perder dado nenhum - um catch-all quebraria essas
+  migrations aditivas reais.
 - `--dry-run` so' imprime o SQL que seria executado e sai, sem importar
   psycopg2 nem tentar nenhuma conexao.
 
@@ -73,6 +84,7 @@ historico.sql` continua PROPOSTA, nao aplicada. Ver a PR desta mudanca pro
 que falta pra aplicar de verdade.
 """
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -86,8 +98,48 @@ except Exception:
 RAIZ = Path(__file__).resolve().parent.parent
 PASTA_SQL = RAIZ / "sql"
 
-_COMANDOS_DESTRUTIVOS = ("drop table", "truncate", "delete from")
+# Achado da revisao independente da PR #396 (2026-12-01): a checagem antiga
+# usava substring literal ("drop table" in texto_lower), o que deixava
+# passar "ALTER TABLE foo DROP COLUMN bar" (nao tem a substring "drop
+# table"), "DROP INDEX idx_foo" (idem) e "DROP\n  TABLE foo" (quebra de
+# linha entre as palavras quebra a substring literal). Os padroes abaixo
+# usam regex com \s+ entre as palavras pra nao depender de espaco simples.
+#
+# De proposito NAO inclui um padrao generico "drop\s+\w+" pra pegar
+# qualquer DROP: testado contra as migrations reais deste projeto
+# (sql/*.sql), "DROP TRIGGER IF EXISTS ... ; CREATE TRIGGER ..." e' um
+# padrao idiomatico real e idempotente (Postgres nao tem "CREATE TRIGGER IF
+# NOT EXISTS") usado em sql/schema.sql e sql/coletores_status.sql pra
+# recriar trigger sem apagar nenhum dado - um catch-all pegaria esse caso
+# legitimo e quebraria migrations aditivas reais por engano. A lista
+# explicita abaixo cobre as formas de perda de dado/schema que de fato
+# importam.
+_PADROES_DESTRUTIVOS = (
+    r"drop\s+table",
+    r"drop\s+column",  # via ALTER TABLE ... DROP COLUMN
+    r"drop\s+index",
+    r"drop\s+schema",
+    r"drop\s+view",
+    r"drop\s+function",
+    r"truncate",
+    r"delete\s+from",
+)
 _MARCA_PERMITE_DESTRUTIVO = "-- permite-destrutivo"
+
+_RE_COMENTARIO_BLOCO_SQL = re.compile(r"/\*.*?\*/", re.DOTALL)
+_RE_COMENTARIO_LINHA_SQL = re.compile(r"--.*")
+
+
+def _sem_comentarios_sql(texto_lower: str) -> str:
+    """Remove comentario SQL (`-- resto da linha` e `/* bloco */`) do texto
+    (ja em lowercase) antes de procurar comando destrutivo - varias
+    migrations deste projeto documentam um DROP TABLE/DELETE FROM comentado
+    como referencia futura (ex.: sql/research.sql, sql/carteira_recomendada.sql);
+    isso nao e' SQL que vai executar de verdade, entao nao deve acionar o
+    guard. A marca `-- permite-destrutivo` continua sendo procurada no texto
+    ORIGINAL (com comentario), nao neste texto filtrado."""
+    sem_bloco = _RE_COMENTARIO_BLOCO_SQL.sub(" ", texto_lower)
+    return _RE_COMENTARIO_LINHA_SQL.sub("", sem_bloco)
 
 
 def _ler_migracao(caminho: Path) -> str:
@@ -106,14 +158,17 @@ def _ler_migracao(caminho: Path) -> str:
         raise SystemExit(f"Arquivo nao encontrado: {caminho_absoluto}")
     texto = caminho_absoluto.read_text(encoding="utf-8")
     texto_lower = texto.lower()
-    if _MARCA_PERMITE_DESTRUTIVO not in texto_lower and any(
-        comando in texto_lower for comando in _COMANDOS_DESTRUTIVOS
+    tem_marca = _MARCA_PERMITE_DESTRUTIVO in texto_lower
+    texto_executavel = _sem_comentarios_sql(texto_lower)
+    if not tem_marca and any(
+        re.search(padrao, texto_executavel) for padrao in _PADROES_DESTRUTIVOS
     ):
         raise SystemExit(
-            f"Recusado: {caminho} contem DROP TABLE/TRUNCATE/DELETE e nao tem a marca "
-            f"'{_MARCA_PERMITE_DESTRUTIVO}' no arquivo - revise manualmente antes de "
-            "adicionar essa marca de proposito. Nenhuma migration deste projeto hoje "
-            "precisa disso (todas sao aditivas)."
+            f"Recusado: {caminho} contem um comando destrutivo (DROP TABLE/DROP COLUMN/"
+            "DROP INDEX/DROP SCHEMA/DROP VIEW/DROP FUNCTION/TRUNCATE/DELETE FROM) fora de "
+            f"comentario e nao tem a marca '{_MARCA_PERMITE_DESTRUTIVO}' no arquivo - "
+            "revise manualmente antes de adicionar essa marca de proposito. Nenhuma "
+            "migration deste projeto hoje precisa disso (todas sao aditivas)."
         )
     return texto
 
