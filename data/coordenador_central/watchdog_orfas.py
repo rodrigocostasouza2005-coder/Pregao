@@ -35,33 +35,42 @@ fechar) pra um lugar reaproveitável por dois chamadores:
 `EM_ANDAMENTO` com `iniciado_em` mais antigo que `TIMEOUT_WATCHDOG_ORFAS_SEG`
 abaixo - alinhado com `data.coordenador_central.fluxos._TIMEOUT_GRUPO_PRINCIPAL_SEG`
 (240s, o timeout real usado por `analisar_ticker` pro grupo principal de
-especialistas) multiplicado por `MARGEM_MULTIPLICADOR_TIMEOUT` (3x) = 720s
-(12min) de margem de segurança:
+especialistas) multiplicado por `MARGEM_MULTIPLICADOR_TIMEOUT` (4x) = 960s
+(16min) de margem de segurança:
 
 - Pior caso teórico sequencial em `data.coordenador_central.fluxos.analisar_ticker`
-  (threshold de 720s não muda - só a conta abaixo foi recalculada; o número
-  antigo de ~150s era resquício de um comentário em
+  (threshold revisado pra 960s em 2026-12-03, junto da ativação de
+  `SINTESE_IA_COMITE_ATIVA=true` no `comite-noturno.yml` - era 720s/3x
+  quando só o caminho sem IA era real em produção; o número antigo de
+  ~150s, anterior a isso, era resquício de um comentário em
   `scripts/encerrar_analises_orfas.py` de quando o grupo principal tinha
   timeout de 30s, antes da PR #314 mudar pra 240s, e foi copiado pra lá sem
   recalcular):
-  - Sem síntese IA (`sintese_ia=False`, caminho real de produção hoje -
-    `comite_noturno.py` nunca passa `sintese_ia=True`): model_builder (30s,
-    timeout padrão do executor) + valuation_reviewer (30s) + grupo
-    principal (240s) = ~300s (5min) no pior caso. 720s é ~2.4x esse pior
-    caso TEÓRICO (nunca observado na prática).
-  - Com síntese IA (cenário futuro, se `sintese_ia=True` vier a ser
-    ativado): os ~300s acima + até ~120s de `_anexar_sintese_ia` (2
-    chamadas Groq com fallback) = ~420s (7min) no pior caso. 720s é ~1.7x
-    esse pior caso TEÓRICO.
-- Amostra real de 100 análises `CONCLUIDA` (ver
+  - Sem síntese IA: model_builder (30s, timeout padrão do executor) +
+    valuation_reviewer (30s) + grupo principal (240s) = ~300s (5min) no
+    pior caso. 960s é ~3.2x esse pior caso TEÓRICO (nunca observado na
+    prática).
+  - Com síntese IA (`sintese_ia=True`, caminho real de produção a partir de
+    2026-12-03): os ~300s acima + até ~120s de `_anexar_sintese_ia` (2
+    chamadas Groq com fallback) = ~420s (7min) no pior caso. 960s é ~2.3x
+    esse pior caso TEÓRICO - margem deliberadamente maior que a conta
+    recalculada em 2026-12-02 (que dava ~1.7x com 720s) porque, na data
+    desta revisão, o caminho com IA real em produção ainda não tinha
+    nenhuma execução medida (amostra de 100 análises abaixo é toda
+    `sintese_ia=False`) - sem dado real de duração com IA, a margem teórica
+    foi alargada em vez de mantida apertada.
+- Amostra real de 100 análises `CONCLUIDA`, todas sem síntese IA (ver
   `docs/auditoria-coordenador-analises-orfas-20261113.md`): `duracao_ms`
-  entre 3842ms e 21047ms (média ~10.1s) - 720s é ~34x a execução real mais
-  lenta já observada (essa margem empírica não muda).
+  entre 3842ms e 21047ms (média ~10.1s) - 960s é ~46x a execução real mais
+  lenta já observada (essa margem empírica só cresceu com o aumento do
+  threshold). Ainda não há amostra real de duração com síntese IA ativa -
+  revisitar este número depois que `jobs/comite_noturno.py` acumular
+  algumas rodadas reais com `sintese_ia=True`.
 - Deliberadamente menor que o `--limiar-horas` default do script manual
   (2h): aquele script é operado por humano, sob demanda, sem pressa; este
   watchdog roda automaticamente e sem revisão por execução - fechar a órfã
-  mais rápido (ainda com margem de ~2.4x o pior caso teórico sem síntese IA
-  e ~34x o pior caso real observado) reduz o tempo em que o painel mostra
+  mais rápido (ainda com margem de ~2.3x o pior caso teórico com síntese IA
+  e ~46x o pior caso real observado) reduz o tempo em que o painel mostra
   uma análise "presa" sem necessidade, sem introduzir risco real de fechar
   uma análise genuinamente em andamento (nenhuma execução real já medida
   passou de 21s).
@@ -82,8 +91,8 @@ from data.supabase_client import obter_cliente
 
 _TABELA_ANALISES = "coordenador_analises"
 
-MARGEM_MULTIPLICADOR_TIMEOUT = 3
-TIMEOUT_WATCHDOG_ORFAS_SEG = _TIMEOUT_GRUPO_PRINCIPAL_SEG * MARGEM_MULTIPLICADOR_TIMEOUT  # 720s (12min)
+MARGEM_MULTIPLICADOR_TIMEOUT = 4
+TIMEOUT_WATCHDOG_ORFAS_SEG = _TIMEOUT_GRUPO_PRINCIPAL_SEG * MARGEM_MULTIPLICADOR_TIMEOUT  # 960s (16min)
 
 _MOTIVO_FECHAMENTO_WATCHDOG = (
     "FECHAMENTO_AUTOMATICO_WATCHDOG: linha travada em EM_ANDAMENTO além de "

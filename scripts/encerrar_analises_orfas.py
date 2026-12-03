@@ -78,7 +78,7 @@ explícita desta missão. Development/revisão: só rodar sem `--aplicar`
 Desde 2026-12-02, `data/coordenador_central/watchdog_orfas.py` fecha estas
 mesmas linhas automaticamente (sem precisar de `--aplicar` manual) a cada
 ciclo de `jobs/comite_noturno.py`, com um limiar fixo e bem mais curto
-(720s / 12min, ver docstring daquele módulo). Este script continua existindo
+(960s / 16min, ver docstring daquele módulo). Este script continua existindo
 pra 2 usos que o watchdog não cobre: (1) investigação manual pontual com um
 `--limiar-horas` escolhido pelo operador, e (2) encerrar órfãs que
 antecedem a existência do watchdog (linhas já travadas antes desta missão -
