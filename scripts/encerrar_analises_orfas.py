@@ -73,6 +73,20 @@ parte, mesmo com autorização geral de merge da missão - ver
 explícita desta missão. Development/revisão: só rodar sem `--aplicar`
 (modo leitura) é seguro e pode ser feito livremente.
 
+## Relação com o watchdog automático
+
+Desde 2026-12-02, `data/coordenador_central/watchdog_orfas.py` fecha estas
+mesmas linhas automaticamente (sem precisar de `--aplicar` manual) a cada
+ciclo de `jobs/comite_noturno.py`, com um limiar fixo e bem mais curto
+(720s / 12min, ver docstring daquele módulo). Este script continua existindo
+pra 2 usos que o watchdog não cobre: (1) investigação manual pontual com um
+`--limiar-horas` escolhido pelo operador, e (2) encerrar órfãs que
+antecedem a existência do watchdog (linhas já travadas antes desta missão -
+o watchdog só roda daqui pra frente, a cada ciclo do Comitê Noturno; não
+reprocessa o passado numa varredura única). A consulta (`localizar_orfas`)
+e o fechamento (`encerrar_orfas`) abaixo são a MESMA lógica usada pelo
+watchdog - importada de lá, não duplicada.
+
 Uso:
     python scripts/encerrar_analises_orfas.py                                  # dry-run (só mostra)
     python scripts/encerrar_analises_orfas.py --limiar-horas 6                 # dry-run com limiar custom
@@ -89,15 +103,18 @@ sys.path.insert(0, str(RAIZ))
 _LIMIAR_HORAS_DEFAULT = 2.0
 # Piso de segurança contra falso positivo por erro de operador: a
 # duração real mais longa plausível de um fluxo (ver data/
-# coordenador_central/fluxos.py:analisar_ticker - pior caso sequencial
-# com todos os timeouts de 30s somados: executar_varios + model_builder
-# + valuation_reviewer + sintese_ia, 2 chamadas) fica em torno de 150s
-# (2.5min). Qualquer --limiar-horas abaixo deste piso arrisca classificar
-# como "órfã" uma análise que está genuinamente em andamento (falso
-# positivo) - bloqueado ANTES de qualquer SELECT/escrita, nunca só um
-# aviso (revisão de PR #305/#309, achado: nada impedia `--limiar-horas 0`
-# ou negativo, que teria tratado qualquer linha EM_ANDAMENTO, mesmo uma
-# iniciada há 1 segundo, como órfã).
+# coordenador_central/fluxos.py:analisar_ticker - pior caso sequencial:
+# model_builder (30s) + valuation_reviewer (30s) + grupo principal
+# (240s) = ~300s/5min sem síntese IA, caminho real hoje; com síntese IA
+# - se ativada no futuro, +120s de 2 chamadas Groq com fallback - seria
+# ~420s/7min; ver docstring completa em
+# data/coordenador_central/watchdog_orfas.py) fica bem abaixo deste piso
+# de 0.5h/1800s. Qualquer --limiar-horas abaixo deste piso arrisca
+# classificar como "órfã" uma análise que está genuinamente em andamento
+# (falso positivo) - bloqueado ANTES de qualquer SELECT/escrita, nunca só
+# um aviso (revisão de PR #305/#309, achado: nada impedia
+# `--limiar-horas 0` ou negativo, que teria tratado qualquer linha
+# EM_ANDAMENTO, mesmo uma iniciada há 1 segundo, como órfã).
 _LIMIAR_HORAS_MINIMO_SEGURO = 0.5
 _FRASE_CONFIRMACAO = "EXECUTAR-EM-PRODUCAO"
 _MOTIVO_FECHAMENTO = (
@@ -122,18 +139,12 @@ def _parse_iso(valor):
 
 def localizar_orfas(cliente, limiar_horas: float):
     """SELECT puro - nunca escreve. Devolve lista de linhas EM_ANDAMENTO
-    com iniciado_em mais antigo que o limiar."""
-    corte = (_agora_utc() - timedelta(hours=limiar_horas)).isoformat()
-    resp = (
-        cliente.table("coordenador_analises").select(
-            "id,ticker,tipo_fluxo,status,iniciado_em,duracao_ms,erro"
-        )
-        .eq("status", "EM_ANDAMENTO")
-        .lt("iniciado_em", corte)
-        .order("iniciado_em", desc=False)
-        .execute()
-    )
-    return resp.data or []
+    com iniciado_em mais antigo que o limiar (em horas, interface deste
+    script). Delega pra data.coordenador_central.watchdog_orfas.localizar_orfas
+    (limiar em segundos ali - mesma lógica usada pelo watchdog automático,
+    não duplicada)."""
+    from data.coordenador_central import watchdog_orfas
+    return watchdog_orfas.localizar_orfas(cliente, limiar_horas * 3600)
 
 
 def main():
@@ -182,16 +193,14 @@ def main():
               "ABORTANDO sem escrever nada, por segurança.")
         return 1
 
-    from data.coordenador_central.persistencia import concluir_analise
+    from data.coordenador_central import watchdog_orfas
 
     quando = agora.isoformat()
-    sucesso, falha = 0, 0
-    for linha in orfas:
-        ok = concluir_analise(
-            linha["id"], status="ERRO",
-            erro=_MOTIVO_FECHAMENTO.format(quando=quando),
-            duracao_ms=None,
-        )
+    resultados = watchdog_orfas.encerrar_orfas(
+        orfas, motivo_builder=lambda linha: _MOTIVO_FECHAMENTO.format(quando=quando),
+    )
+    sucesso = falha = 0
+    for linha, ok in resultados:
         print(f"  id={linha['id']} ticker={linha.get('ticker')} -> {'OK' if ok else 'FALHOU (ver log acima)'}")
         sucesso += 1 if ok else 0
         falha += 0 if ok else 1
