@@ -133,11 +133,15 @@ def test_timeout_watchdog_e_multiplo_do_timeout_do_grupo_principal():
     assert watchdog_orfas.TIMEOUT_WATCHDOG_ORFAS_SEG == (
         fluxos._TIMEOUT_GRUPO_PRINCIPAL_SEG * watchdog_orfas.MARGEM_MULTIPLICADOR_TIMEOUT
     )
-    # Margem de 2-3x pedida explicitamente pela missão.
-    assert 2 <= watchdog_orfas.MARGEM_MULTIPLICADOR_TIMEOUT <= 3
-    # Bem acima do pior caso teórico (~150s, ver docstring do módulo) e do
-    # pior caso real já observado (~21s) - nunca classificaria uma análise
-    # genuinamente em andamento como órfã.
+    # Margem de 2-4x: 2-3x era a faixa original da missão (só caminho sem
+    # IA real em produção); ampliada pra 4x em 2026-12-03 junto da ativação
+    # de SINTESE_IA_COMITE_ATIVA=true (ver docstring do módulo) - ainda sem
+    # amostra real de duração com IA, a margem teórica foi alargada em vez
+    # de mantida apertada.
+    assert 2 <= watchdog_orfas.MARGEM_MULTIPLICADOR_TIMEOUT <= 4
+    # Bem acima do pior caso teórico (~420s com síntese IA, ver docstring
+    # do módulo) e do pior caso real já observado (~21s, sem IA) - nunca
+    # classificaria uma análise genuinamente em andamento como órfã.
     assert watchdog_orfas.TIMEOUT_WATCHDOG_ORFAS_SEG >= 600
 
 

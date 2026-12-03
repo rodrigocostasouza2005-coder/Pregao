@@ -66,6 +66,14 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Ativado por decisão explícita do Rodrigo em 2026-12-03 (missão
+          # "auditoria geral + resolução de pendências" - ver
+          # docs/auditoria-morning-call-cvm-calendario-20261201.md e
+          # config.py:SINTESE_IA_COMITE_ATIVA_PADRAO). Gasta cota real da
+          # Groq (GROQ_API_KEY ja' configurada desde 2026-11-14), até 20
+          # tickers/noite (config.MAX_SINTESES_IA_COMITE_POR_NOITE_PADRAO),
+          # 5 noites/semana, até 2 chamadas por ticker.
+          SINTESE_IA_COMITE_ATIVA: "true"
           STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
           PYTHONUNBUFFERED: "1"
         run: python -m jobs.comite_noturno
