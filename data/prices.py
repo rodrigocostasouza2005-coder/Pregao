@@ -38,6 +38,14 @@ _TIMEOUT_YF = 15
 # latencia real de producao (nao validada; ver _com_timeout_propriedade).
 _TIMEOUT_PROPRIEDADE_YF = _TIMEOUT_YF
 
+# texto de "tipo_cotacao" devolvido por obter_cotacao (cotação individual,
+# fast_info) - extraído pra constante (2026-12-03, achado #3 da auditoria
+# 2026-12-01) pra data/mercado.py:obter_cotacoes_lote poder devolver
+# EXATAMENTE o mesmo texto quando migrar data/radar_quedas.py pro lote, em
+# vez de duplicar a string em 2 arquivos (risco real de ela divergir numa
+# edição futura de só um dos dois lugares).
+TIPO_COTACAO_ATRASADA = "ATRASADA (Yahoo Finance; atraso pode variar)"
+
 
 def _com_timeout_propriedade(obter_valor, descricao: str, timeout_segundos: float | None = None) -> object:
     """Roda 'obter_valor' (callable sem argumento) numa thread separada e
@@ -268,7 +276,7 @@ def obter_cotacao(ticker: str) -> dict:
             "preco": preco,
             "fechamento_anterior": fechamento_anterior,
             "cotacao_em": datetime.now(timezone.utc).isoformat(),
-            "tipo_cotacao": "ATRASADA (Yahoo Finance; atraso pode variar)",
+            "tipo_cotacao": TIPO_COTACAO_ATRASADA,
             "variacao": variacao,
             "variacao_pct": variacao_pct,
             "maxima_dia": maxima_dia,

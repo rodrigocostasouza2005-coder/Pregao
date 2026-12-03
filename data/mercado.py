@@ -35,7 +35,7 @@ _TIMEOUT_YF = 15
 from config import IBOVESPA_SETORES, INDICES_GLOBAIS
 from data.coletores_status import registrar_tentativa
 from data.ibovespa import obter_composicao_oficial
-from data.prices import _para_symbol_yf
+from data.prices import TIPO_COTACAO_ATRASADA, _para_symbol_yf
 
 _TTL_LOTE = 90  # segundos - batch pesado, nao vale reconsultar a cada poucos segundos
 
@@ -120,7 +120,12 @@ def _linha_papel(df: pd.DataFrame, ticker: str, symbol: str) -> dict | None:
     (recem-listado, sem negocio, ou o yfinance nao retornou esse symbol).
     variacao_semana_pct/variacao_mes_pct ficam None (nao inventa dado) se
     nao houver candle disponivel na janela pedida (ex: papel listado ha
-    menos de 30 dias)."""
+    menos de 30 dias).
+
+    `fechamento_anterior` (2026-12-03, achado #3 da auditoria 2026-12-01)
+    exposto pra obter_cotacoes_lote poder repassar esse campo adiante -
+    ja era calculado aqui internamente (base da variacao_pct), so' nunca
+    tinha sido devolvido no dict."""
     try:
         sub = df[symbol] if isinstance(df.columns, pd.MultiIndex) else df
         # Yahoo pode retornar NaN/inf em candles: eles não podem entrar
@@ -150,6 +155,7 @@ def _linha_papel(df: pd.DataFrame, ticker: str, symbol: str) -> dict | None:
         resultado = {
             "ticker": ticker,
             "preco": preco,
+            "fechamento_anterior": fechamento_anterior,
             "variacao_pct": variacao_pct,
             "volume": volume_hoje,
             "volume_financeiro": preco * volume_hoje,
@@ -168,21 +174,41 @@ def _linha_papel(df: pd.DataFrame, ticker: str, symbol: str) -> dict | None:
 
 
 def obter_cotacoes_lote(tickers: tuple) -> dict:
-    """{ticker: {"preco", "variacao_pct", "erro"}} pra VARIOS tickers de
-    uma vez, via UMA UNICA requisicao em lote (_baixar_lote, mesmo
-    mecanismo de obter_panorama_ibovespa) - pensado pra telas que mostram
-    a watchlist inteira (ex: VISÃO GERAL, ticker tape do header). N+1
-    real corrigido (2026-10-08): essas telas chamavam
-    data/prices.py:obter_cotacao (1 yf.Ticker().fast_info por papel) num
-    loop - com watchlist de 10+ tickers e cache (30s) expirado, a
-    renderização ficava bloqueada numa sequência de round-trips
-    sequenciais ao Yahoo. Ticker que o lote não trouxe (symbol não
-    respondeu/recém-listado) cai com erro, nunca quebra o resto."""
+    """{ticker: {"preco", "variacao_pct", "volume_financeiro",
+    "fechamento_anterior", "cotacao_em", "tipo_cotacao", "erro"}} pra
+    VARIOS tickers de uma vez, via UMA UNICA requisicao em lote
+    (_baixar_lote, mesmo mecanismo de obter_panorama_ibovespa) - pensado
+    pra telas que mostram a watchlist inteira (ex: VISÃO GERAL, ticker
+    tape do header). N+1 real corrigido (2026-10-08): essas telas
+    chamavam data/prices.py:obter_cotacao (1 yf.Ticker().fast_info por
+    papel) num loop - com watchlist de 10+ tickers e cache (30s)
+    expirado, a renderização ficava bloqueada numa sequência de
+    round-trips sequenciais ao Yahoo. Ticker que o lote não trouxe
+    (symbol não respondeu/recém-listado) cai com erro, nunca quebra o
+    resto.
+
+    `fechamento_anterior`/`cotacao_em`/`tipo_cotacao` (2026-12-03, achado
+    #3 da auditoria 2026-12-01) são ADITIVOS - os 4 campos originais
+    (preco/variacao_pct/volume_financeiro/erro) continuam exatamente
+    iguais, nenhum consumidor existente (ui/secoes.py, ui/setores_tab.py,
+    ui/visao_geral.py, app.py, data/radar.py:_posicoes_com_cotacao) foi
+    tocado. Campos novos existem pra permitir migrar
+    data/radar_quedas.py:painel_monitorados/processar_monitoramento do
+    loop de obter_cotacao pro lote (ver docstring de avaliar_ticker/
+    linhas_monitorados, que leem exatamente esses 3 campos).
+    `fechamento_anterior` vem do mesmo candle já usado pra calcular
+    variacao_pct (ver _linha_papel) - MESMO valor que obter_cotacao
+    devolveria pro mesmo ticker, não uma estimativa nova. `cotacao_em`/
+    `tipo_cotacao` não vêm do yfinance (fast_info/download não expõem
+    timestamp de negociação) - são o horário da CONSULTA e o mesmo texto
+    fixo que obter_cotacao usa (TIPO_COTACAO_ATRASADA, importado de
+    data/prices.py pra nunca divergir entre os dois caminhos)."""
     if not tickers:
         return {}
     df = _baixar_lote(tuple(tickers))
     if df is None:
         return {t: {"erro": "fonte de cotação indisponível"} for t in tickers}
+    cotacao_em = datetime.now(timezone.utc).isoformat()
     resultado = {}
     for t in tickers:
         linha = _linha_papel(df, t, _para_symbol_yf(t))
@@ -191,7 +217,10 @@ def obter_cotacoes_lote(tickers: tuple) -> dict:
         else:
             resultado[t] = {
                 "preco": linha["preco"], "variacao_pct": linha["variacao_pct"],
-                "volume_financeiro": linha["volume_financeiro"], "erro": None,
+                "volume_financeiro": linha["volume_financeiro"],
+                "fechamento_anterior": linha["fechamento_anterior"],
+                "cotacao_em": cotacao_em, "tipo_cotacao": TIPO_COTACAO_ATRASADA,
+                "erro": None,
             }
     return resultado
 

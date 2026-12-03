@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-from data.prices import obter_cotacao, obter_data_ultimo_pregao
+from data.mercado import obter_cotacoes_lote
+from data.prices import obter_data_ultimo_pregao
 from data.research.genial_carteiras import coletar_carteiras as _coletar_genial
 from data.research.itau_carteiras import coletar_carteiras as _coletar_itau
 from data.research.safra_carteiras import coletar_carteiras as _coletar_safra
@@ -398,8 +399,17 @@ def processar_monitoramento():
     novos = []
     falhas_cotacao = 0
     falhas_persistencia_alertas = 0
+    # obter_cotacoes_lote (N+1 corrigido, achado #3 da auditoria
+    # 2026-12-01): 1 UNICA requisicao em lote pra todos os tickers
+    # monitorados, em vez de 1 obter_cotacao (yf.Ticker().fast_info) POR
+    # TICKER em sequencia - mesmo mecanismo ja usado em VISAO GERAL/
+    # ticker tape/RADAR (data/mercado.py:obter_cotacoes_lote). Ticker que
+    # o lote nao trouxe degrada com erro SO' pra ele (ver
+    # data/mercado.py:obter_cotacoes_lote), nunca derruba os outros -
+    # mesmo comportamento de falha isolada que o loop anterior tinha.
+    cotacoes = obter_cotacoes_lote(tuple(tickers))
     for ticker in tickers:
-        cotacao = obter_cotacao(ticker)
+        cotacao = cotacoes.get(ticker, {"erro": "sem dado"})
         if isinstance(cotacao, dict) and not cotacao.get("erro"):
             pregao = obter_data_ultimo_pregao(ticker)
             if pregao is not None:
@@ -440,7 +450,7 @@ def processar_monitoramento():
     if falhas_cotacao:
         mensagens.append(
             f"Cotação indisponível para {falhas_cotacao}/{len(tickers)} ticker(s) monitorado(s) "
-            "(provedor de cotação - ver data/prices.py:obter_cotacao)"
+            "(provedor de cotação - ver data/mercado.py:obter_cotacoes_lote)"
         )
     if falhas_persistencia_alertas:
         mensagens.append(
@@ -492,7 +502,9 @@ def linhas_monitorados(recomendacoes, cotacoes):
     """Uma linha por TICKER monitorado (consolida casas/carteiras), com a
     variacao do dia calculada pela MESMA regra do monitor (calcular_queda
     sobre preco/fechamento anterior). Pura (sem rede) - recomendacoes vem
-    de listar_carteiras(), cotacoes de obter_cotacao() por ticker.
+    de listar_carteiras(), cotacoes de obter_cotacoes_lote() (dict
+    ticker -> cotacao, mesmo formato que obter_cotacao() por ticker
+    devolvia antes da migração pro lote - achado #3, auditoria 2026-12-01).
     Ordenada da maior queda pra maior alta; sem cotacao vai pro fim."""
     por_ticker = {}
     for r in recomendacoes or []:
@@ -528,13 +540,16 @@ def linhas_monitorados(recomendacoes, cotacoes):
 @st.cache_data(ttl=60, show_spinner=False)
 def painel_monitorados():
     """linhas_monitorados() sobre as carteiras vigentes + cotacao atual de
-    cada ticker (obter_cotacao, cache proprio de 30s). None se o Supabase
-    estiver indisponivel; [] se nenhuma carteira vigente."""
+    cada ticker, via UMA UNICA requisicao em lote (obter_cotacoes_lote -
+    N+1 corrigido, achado #3 da auditoria 2026-12-01; antes era 1
+    obter_cotacao por ticker em sequencia, mesmo padrao ja corrigido em
+    VISAO GERAL/ticker tape em 2026-10-08). None se o Supabase estiver
+    indisponivel; [] se nenhuma carteira vigente."""
     recomendacoes = listar_carteiras()
     if recomendacoes is None:
         return None
     tickers = sorted({normalizar_ticker(r.get("ticker")) for r in recomendacoes} - {""})
-    cotacoes = {t: obter_cotacao(t) for t in tickers}
+    cotacoes = obter_cotacoes_lote(tuple(tickers))
     return linhas_monitorados(recomendacoes, cotacoes)
 
 
