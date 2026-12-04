@@ -322,6 +322,12 @@ def _montar_balanco_fluxo_caixa(ticker: str, ano: int, trimestre: int, metricas:
         "metodo_dfc": None,
         "ebitda_ytd": None, "ebitda_ytd_ano_anterior": None, "ebitda_ytd_yoy_variacao_pct": None,
         "roic_pct": None, "aliquota_efetiva_pct": None,
+        # conversao_ebitda_caixa_pct (2026-12-04, Fase 3 da missão
+        # "indicadores fundamentalistas" - item classificado "trivial" na
+        # auditoria docs/auditoria-indicadores-fundamentalistas-20261203.md:
+        # fco_ytd e ebitda_ytd já existem neste MESMO bloco, só falta a
+        # razão). Ver cálculo abaixo, depois que os dois já foram apurados.
+        "conversao_ebitda_caixa_pct": None,
     }
 
     try:
@@ -433,6 +439,17 @@ def _montar_balanco_fluxo_caixa(ticker: str, ano: int, trimestre: int, metricas:
                 bloco["ebitda_ytd_ano_anterior"] = ebit_ytd_ant_abs + depreciacao_ytd_ant_abs
 
         bloco["ebitda_ytd_yoy_variacao_pct"] = _variacao_pct(bloco["ebitda_ytd"], bloco["ebitda_ytd_ano_anterior"])
+
+        # conversao_ebitda_caixa_pct = FCO/EBITDA (ambos YTD) - os dois
+        # números já existem neste mesmo bloco (fco_ytd/ebitda_ytd), zero
+        # requisição nova. None quando falta qualquer um dos dois OU
+        # EBITDA <= 0 - mesmo motivo de divida_liquida_ebitda
+        # (data/prices.py) e _ev_ebitda (data/radar.py): EBITDA negativo
+        # faria a razão PARECER "conversão alta" justamente no caso mais
+        # grave (empresa com EBITDA negativo) - leitura invertida e
+        # perigosa, nunca calculada por aproximação.
+        if bloco["fco_ytd"] is not None and bloco["ebitda_ytd"] is not None and bloco["ebitda_ytd"] > 0:
+            bloco["conversao_ebitda_caixa_pct"] = bloco["fco_ytd"] / bloco["ebitda_ytd"] * 100
 
     return bloco, limitacoes
 
@@ -804,7 +821,8 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
     recuperação - ver comentário no corpo da função) e, sempre em base
     ACUMULADA NO ANO/YTD (nunca trimestre isolado - a CVM não desagrega
     DFC, ver cvm_dfc.py): EBITDA, FCO, FCF, CAPEX e dividendos pagos
-    (variação YoY). Pra CAPEX/dividendos, 'RECUPERACAO'/'DETERIORACAO' é
+    (variação YoY) e conversão EBITDA→caixa (FCO/EBITDA, nível % - não
+    variação, mesma convenção de margem bruta/ROIC acima). Pra CAPEX/dividendos, 'RECUPERACAO'/'DETERIORACAO' é
     só a DIREÇÃO do indicador (cresceu/caiu), não um julgamento de bom ou
     ruim - CAPEX maior pode ser investimento saudável ou gasto forçado,
     dividendo maior pode ser força de caixa ou falta de oportunidade de
@@ -879,6 +897,10 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
     fcf_yoy = _serie(lambda n: bfc(n).get("fcf_ytd_yoy_variacao_pct"))
     capex_yoy = _serie(lambda n: bfc(n).get("capex_ytd_yoy_variacao_pct"))
     dividendos_yoy = _serie(lambda n: bfc(n).get("dividendos_pagos_ytd_yoy_variacao_pct"))
+    # conversao_ebitda_caixa_pct (2026-12-04): nível (FCO/EBITDA, ambos
+    # YTD), não variação - mesma convenção de margem_bruta_pct/roic_pct
+    # acima (serie + tendência de NÍVEL, não de yoy_pct_serie).
+    conversao_ebitda_caixa_niveis = _serie(lambda n: bfc(n).get("conversao_ebitda_caixa_pct"))
 
     return {
         "disponivel": True,
@@ -897,5 +919,8 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
         "fcf_ytd": {"yoy_pct_serie": fcf_yoy, "tendencia": _tendencia(fcf_yoy)},
         "capex_ytd": {"yoy_pct_serie": capex_yoy, "tendencia": _tendencia(capex_yoy)},
         "dividendos_pagos_ytd": {"yoy_pct_serie": dividendos_yoy, "tendencia": _tendencia(dividendos_yoy)},
+        "conversao_ebitda_caixa_pct": {
+            "serie": conversao_ebitda_caixa_niveis, "tendencia": _tendencia(conversao_ebitda_caixa_niveis),
+        },
         "ultima_nota": notas[-1],
     }

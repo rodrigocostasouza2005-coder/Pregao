@@ -1428,3 +1428,223 @@ def test_obter_cotacao_quando_fast_info_com_retry_propaga_excecao_retorna_erro_h
         resultado = obter_cotacao("TESTE_RETRY_PROPAGA_ERRO")
     assert "preco" not in resultado
     assert "bloqueio Yahoo nas 2 tentativas" in resultado["erro"]
+
+
+# ============================================================
+# Indicadores "trivial" (2026-12-04, Fase 3 da missão "indicadores
+# fundamentalistas" - docs/auditoria-indicadores-fundamentalistas-
+# 20261203.md): roa/margem_bruta/divida_bruta/liquidez_corrente/p_fcf,
+# todos já lidos do MESMO tk.info de obter_indicadores, zero requisição
+# nova. Validado com rede real (não mock) contra PETR4/WEGE3/ITUB4 antes
+# de escrever estes testes mockados - confirmado: margem_bruta e'
+# None pra ITUB4 (guard _setor_financeiro); liquidez_corrente/p_fcf vem
+# None pra ITUB4 por ausência natural do campo no tk.info (sem guard
+# explícito, bancos não reportam currentRatio/freeCashflow do mesmo
+# jeito que não-financeiras).
+# ============================================================
+
+def test_setor_financeiro_identifica_bancos_e_seguradoras_mesmo_guard_do_reviewer():
+    from data.earnings.reviewer import SETORES_PLANO_CONTAS_INCOMPATIVEL
+    assert prices_mod._setor_financeiro("ITUB4") is True
+    assert prices_mod._setor_financeiro("itub4") is True  # case-insensitive
+    assert prices_mod._setor_financeiro("PETR4") is False
+    assert prices_mod._setor_financeiro("WEGE3") is False
+    # garante que o guard usado aqui e' LITERALMENTE o mesmo conjunto do
+    # reviewer (nunca um guard paralelo com lista propria divergente).
+    assert config.IBOVESPA_SETORES.get("ITUB4") in SETORES_PLANO_CONTAS_INCOMPATIVEL
+
+
+def test_p_fcf_calcula_razao_valor_mercado_sobre_fcf():
+    assert prices_mod._p_fcf(1000.0, 200.0) == pytest.approx(5.0)
+
+
+def test_p_fcf_none_quando_fcf_zero_ou_negativo():
+    """Mesmo motivo de divida_liquida_ebitda/_ev_ebitda: FCF <= 0 faria o
+    múltiplo parecer "barato" justamente no caso mais grave (empresa
+    queimando caixa) - nunca calculado por aproximação."""
+    assert prices_mod._p_fcf(1000.0, 0.0) is None
+    assert prices_mod._p_fcf(1000.0, -50.0) is None
+
+
+def test_p_fcf_none_quando_falta_qualquer_entrada():
+    assert prices_mod._p_fcf(None, 200.0) is None
+    assert prices_mod._p_fcf(1000.0, None) is None
+
+
+def test_obter_indicadores_expoe_roa_margem_bruta_divida_bruta_liquidez_corrente_p_fcf():
+    obter_indicadores.clear()
+    info_fake = {
+        "returnOnAssets": 0.11068, "grossMargins": 0.52088,
+        "totalDebt": 362505011200.0, "totalCash": 100.0,
+        "currentRatio": 0.898, "marketCap": 500_000_000_000.0,
+        "freeCashflow": 115_579_871_232.0,
+    }
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("PETR4")
+    assert resultado["roa"] == pytest.approx(11.068)
+    assert resultado["margem_bruta"] == pytest.approx(52.088)
+    assert resultado["divida_bruta"] == 362505011200.0
+    assert resultado["liquidez_corrente"] == 0.898
+    assert resultado["p_fcf"] == pytest.approx(500_000_000_000.0 / 115_579_871_232.0)
+
+
+def test_obter_indicadores_margem_bruta_none_para_banco_mesmo_guard_do_reviewer():
+    """Achado crítico #1 da auditoria: bancos/seguradoras usam plano de
+    contas (COSIF) sem conceito de COGS/margem bruta - ITUB4 confirmado
+    com rede real trazendo grossMargins=0.0 no tk.info. O guard explícito
+    _setor_financeiro() tem que anular o campo mesmo que a fonte, por
+    coincidência, reporte um número."""
+    obter_indicadores.clear()
+    info_fake = {"grossMargins": 0.0}
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("ITUB4")
+    assert resultado["margem_bruta"] is None
+
+
+def test_obter_indicadores_roa_divida_bruta_nao_bloqueados_para_banco():
+    """ROA e dívida bruta NÃO entram no guard de setor financeiro -
+    conceitos universais (ativo total, dívida bruta) existem pra
+    qualquer setor, inclusive bancos (confirmado com rede real: ITUB4
+    trouxe returnOnAssets e totalDebt normalmente)."""
+    obter_indicadores.clear()
+    info_fake = {"returnOnAssets": 0.01545, "totalDebt": 1172952973312.0, "totalCash": 0.0}
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("ITUB4")
+    assert resultado["roa"] == pytest.approx(1.545)
+    assert resultado["divida_bruta"] == 1172952973312.0
+
+
+def test_obter_indicadores_novos_campos_ausentes_viram_none():
+    obter_indicadores.clear()
+    info_fake = {"trailingPE": 10.0}
+    with patch.object(prices_mod, "_tk_info_com_retry", return_value=info_fake), \
+         patch.object(prices_mod, "_calcular_beta", return_value=None), \
+         patch.object(prices_mod, "_dividend_yield_12m", return_value=None):
+        resultado = obter_indicadores("TESTE_NOVOS_CAMPOS_AUSENTES")
+    assert resultado["roa"] is None
+    assert resultado["margem_bruta"] is None
+    assert resultado["divida_bruta"] is None
+    assert resultado["liquidez_corrente"] is None
+    assert resultado["p_fcf"] is None
+
+
+# ============================================================
+# obter_fundamentos_avancados (2026-12-04, "médio esforço" - EV/EBIT,
+# cobertura de juros, giro de ativos, FCO puro, CAGR de receita de 3
+# anos). Via tk.income_stmt/balance_sheet/cashflow (ANUAL), NUNCA usados
+# antes desta missão. Validado com rede real contra PETR4/WEGE3/ITUB4:
+# 4 colunas anuais utilizáveis (a mais antiga sempre vem sem Total
+# Revenue); EV/EBIT e cobertura de juros None pra ITUB4 (guard), giro de
+# ativos e FCO normais pra ITUB4 (sem guard - receita/ativos/caixa
+# operacional existem pra qualquer setor).
+# ============================================================
+
+def _dfs_fundamentos_anuais_fake(com_ebit=True):
+    colunas = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"),
+               pd.Timestamp("2023-12-31"), pd.Timestamp("2022-12-31"),
+               pd.Timestamp("2021-12-31")]
+    linhas_income = {
+        "Total Revenue": [100.0, 90.0, 85.0, 70.0, np.nan],
+    }
+    if com_ebit:
+        linhas_income["EBIT"] = [20.0, 18.0, 16.0, 14.0, np.nan]
+        linhas_income["Interest Expense"] = [5.0, 4.0, 3.0, 2.0, np.nan]
+    income_stmt = pd.DataFrame(linhas_income, index=colunas).T
+    balance_sheet = pd.DataFrame({"Total Assets": [1000.0, 900.0, 850.0, 800.0, np.nan]}, index=colunas).T
+    cashflow = pd.DataFrame({"Operating Cash Flow": [30.0, 28.0, 25.0, 20.0, np.nan]}, index=colunas).T
+    return {"income_stmt": income_stmt, "balance_sheet": balance_sheet, "cashflow": cashflow}
+
+
+def test_obter_fundamentos_avancados_calcula_os_5_indicadores_para_nao_financeira():
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    dfs = _dfs_fundamentos_anuais_fake()
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("WEGE3")
+    # EV/EBIT = (valor_mercado + divida_liquida) / EBIT = (1000+100)/20
+    assert resultado["ev_ebit"] == pytest.approx((1000.0 + 100.0) / 20.0)
+    # cobertura de juros = EBIT / despesa financeira = 20/5
+    assert resultado["cobertura_juros"] == pytest.approx(4.0)
+    # giro de ativos = receita / ativos totais = 100/1000
+    assert resultado["giro_ativos"] == pytest.approx(0.1)
+    # FCO puro = Operating Cash Flow do exercício mais recente
+    assert resultado["fco"] == pytest.approx(30.0)
+    # CAGR 3 anos = (receita atual / receita 3 exercicios atras) ** (1/3) - 1
+    assert resultado["cagr_receita_3a_pct"] == pytest.approx(((100.0 / 70.0) ** (1 / 3) - 1) * 100)
+    # a coluna mais antiga (2021, NaN em Total Revenue) nunca entra como
+    # "ano disponivel" - rotulo tem que refletir SO' os anos reais.
+    assert resultado["anos_disponiveis_receita"] == [2025, 2024, 2023, 2022]
+
+
+def test_obter_fundamentos_avancados_guard_bloqueia_ev_ebit_e_cobertura_juros_para_banco():
+    """Achado crítico #1 da auditoria: EBIT/despesa financeira não
+    existem no plano de contas de bancos/seguradoras (COSIF) -
+    confirmado também ausente no income_stmt do yfinance pra ITUB4 com
+    rede real. EV/EBIT e cobertura de juros tem que vir None mesmo que o
+    DataFrame mockado aqui TIVESSE as linhas (guard por setor, não só
+    por ausência de dado)."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    dfs = _dfs_fundamentos_anuais_fake(com_ebit=True)  # EBIT presente no df, mas ITUB4 e' banco
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("ITUB4")
+    assert resultado["ev_ebit"] is None
+    assert resultado["cobertura_juros"] is None
+
+
+def test_obter_fundamentos_avancados_giro_ativos_e_fco_nao_bloqueados_para_banco():
+    """Giro de ativos e FCO NÃO tocam EBIT/EBITDA/margem bruta - receita,
+    ativos totais e caixa operacional existem pra qualquer setor,
+    inclusive bancos (confirmado com rede real: ITUB4 trouxe giro_ativos
+    e fco normalmente, sem guard)."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    dfs = _dfs_fundamentos_anuais_fake(com_ebit=False)
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("ITUB4")
+    assert resultado["giro_ativos"] == pytest.approx(0.1)
+    assert resultado["fco"] == pytest.approx(30.0)
+    assert resultado["ev_ebit"] is None
+    assert resultado["cobertura_juros"] is None
+
+
+def test_obter_fundamentos_avancados_ev_ebit_none_quando_ebit_negativo():
+    """Mesmo princípio de _ev_ebitda (data/radar.py): EBIT <= 0 nunca
+    gera múltiplo - pareceria "barato" justamente no caso mais grave."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    income_stmt = pd.DataFrame({"Total Revenue": [100.0], "EBIT": [-10.0], "Interest Expense": [5.0]}, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": pd.DataFrame()}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("WEGE3")
+    assert resultado["ev_ebit"] is None
+
+
+def test_obter_fundamentos_avancados_todos_none_quando_fonte_falha():
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    dfs_vazio = {"income_stmt": None, "balance_sheet": None, "cashflow": None}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs_vazio), \
+         patch.object(prices_mod, "obter_indicadores", return_value={}):
+        resultado = prices_mod.obter_fundamentos_avancados("TESTE_FONTE_INDISPONIVEL")
+    assert resultado["ev_ebit"] is None
+    assert resultado["cobertura_juros"] is None
+    assert resultado["giro_ativos"] is None
+    assert resultado["fco"] is None
+    assert resultado["cagr_receita_3a_pct"] is None
+    assert resultado["anos_disponiveis_receita"] == []

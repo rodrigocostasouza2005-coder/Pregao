@@ -97,7 +97,7 @@ import config
 from data.coordenador_central import premissas_automaticas, valuation_setorial
 from data.coordenador_central.persistencia import listar_analises_por_ticker, obter_analise
 from data.market_makers import contexto_ticker
-from data.prices import obter_cotacao, obter_indicadores
+from data.prices import obter_cotacao, obter_fundamentos_avancados, obter_indicadores
 from data.radar import linha_valuation
 from ui import coordenador_tab as comite_ui
 from ui import design_system as ds
@@ -1117,10 +1117,51 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
         print(f"[visao_360] margens adicionais indisponíveis pra {ticker}: {exc!r}")
         indicadores_fonte = {}
 
+    # obter_fundamentos_avancados (2026-12-04, Fase 3 da missão
+    # "indicadores fundamentalistas" - docs/auditoria-indicadores-
+    # fundamentalistas-20261203.md, itens "médio esforço"): EV/EBIT,
+    # cobertura de juros, giro de ativos, FCO puro e CAGR de receita de 3
+    # anos - chamada NOVA de rede (tk.income_stmt/balance_sheet/cashflow,
+    # nunca usados antes), mas SÓ aqui (Visão 360 de 1 ticker), nunca
+    # dentro de data/radar.py:linha_valuation (que roda em loop pra cada
+    # ticker da watchlist) - mesmo princípio de "carregado sob demanda"
+    # já aplicado a comparaveis_setor.
+    try:
+        fund_avancados = obter_fundamentos_avancados(ticker) or {}
+    except Exception as exc:
+        print(f"[visao_360] fundamentos avançados (EV/EBIT, cobertura de juros, giro de ativos, FCO, "
+              f"CAGR receita) indisponíveis pra {ticker}: {exc!r}")
+        fund_avancados = {}
+
+    # ROIC vs Ke (item 31 da auditoria): reaproveita o ROIC trimestral já
+    # calculado pelo Comitê (indicadores_comite, CVM) + beta já lido de
+    # linha_valuation - zero fonte nova. Ver ressalva explícita no
+    # rótulo devolvido (Ke, nunca WACC completo).
+    roic_ke = premissas_automaticas.roic_vs_ke(indicadores_comite.get("roic_trimestral_pct"), linha.get("beta"))
+
     def num(valor, casas=2, sufixo="", prefixo=""):
         if not isinstance(valor, (int, float)) or isinstance(valor, bool):
             return None
         return ds.numero_financeiro_html(valor, casas, fmt, prefixo=prefixo, sufixo=sufixo)
+
+    def moeda(valor):
+        if not isinstance(valor, (int, float)) or isinstance(valor, bool):
+            return None
+        return html.escape(config.formatar_valor_mercado(valor, fmt))
+
+    # CAGR de receita (3 anos, yfinance anual) - rótulo com o intervalo
+    # REAL de anos usado (nunca "5-10 anos" genérico - achado crítico #2
+    # da auditoria: a fonte só entrega ~5 pontos anuais, e a coluna mais
+    # antiga costuma vir sem receita, testado em PETR4/WEGE3/ITUB4).
+    anos_cagr = fund_avancados.get("anos_disponiveis_receita") or []
+    nota_cagr = f"yfinance · base {min(anos_cagr)}–{max(anos_cagr)}" if anos_cagr else "yfinance"
+    # ROIC vs Ke: diferença em p.p. (ROIC - Ke) com cor/sinal (positivo =
+    # ROIC acima do custo de capital próprio) - rótulo sempre deixa
+    # explícito que é Ke, nunca WACC completo.
+    roic_ke_diferenca = (
+        ds.variacao_html(roic_ke["diferenca_pp"], fmt)
+        if isinstance(roic_ke.get("diferenca_pp"), (int, float)) else None
+    )
 
     # Crescimento (2026-11-30, item 2 do backlog de lacunas da Visão 360 -
     # docs/lacunas-visao-360-20261126.md): receita YoY prioriza a série
@@ -1150,39 +1191,91 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
             ("P/L", num(linha.get("pl")), None),
             ("P/VP", num(linha.get("pvp")), None),
             ("EV/EBITDA", num(linha.get("ev_ebitda"), casas=1), None),
+            # EV/EBIT e P/FCF (2026-12-04, Fase 3 "indicadores
+            # fundamentalistas"): EV/EBIT vem de obter_fundamentos_avancados
+            # (médio esforço, nova leitura do income_stmt anual do
+            # yfinance) - None pra bancos/seguradoras (EBIT não existe no
+            # plano de contas desse setor, ver _setor_financeiro em
+            # data/prices.py). P/FCF é trivial (valor de mercado/FCF já
+            # lidos por obter_indicadores, só repassados por linha_valuation).
+            ("EV/EBIT", num(fund_avancados.get("ev_ebit"), casas=1), "yfinance · anual"),
+            ("P/FCF", num(linha.get("p_fcf"), casas=1), None),
             ("P/L MEDIANA SETOR", num(indicadores_comite.get("pl_mediana_setor_x")), "Comitê"),
             ("DIV. YIELD 12M", num(linha.get("dividend_yield"), sufixo="%"), None),
-        ], "Múltiplos do ponto atual (yfinance). Série histórica de múltiplos não é calculada "
-           "nesta versão - só o valor de hoje existe, nunca estimado."),
+        ], "Múltiplos do ponto atual (yfinance), exceto EV/EBIT (último exercício anual completo). "
+           "Série histórica de múltiplos não é calculada nesta versão - só o valor de hoje/do último "
+           "exercício existe, nunca estimado."),
         ("Rentabilidade", [
             ("ROE", num(linha.get("roe"), sufixo="%"), None),
+            # ROA/margem bruta (2026-12-04, trivial - já lidos no mesmo
+            # tk.info de ROE/margem líquida). Margem bruta vem None pra
+            # bancos/seguradoras (sem conceito de COGS, ver _setor_financeiro).
+            ("ROA", num(linha.get("roa"), sufixo="%"), None),
             ("ROIC TRIMESTRAL", num(indicadores_comite.get("roic_trimestral_pct"), sufixo="%"), "não anualizado"),
             ("MARGEM LÍQUIDA", num(linha.get("margem_liquida"), sufixo="%"), None),
+            ("MARGEM BRUTA", num(linha.get("margem_bruta"), sufixo="%"), None),
             ("MARGEM EBITDA", num(indicadores_fonte.get("margem_ebitda"), sufixo="%"), None),
             ("MARGEM OPERACIONAL", num(indicadores_fonte.get("margem_operacional"), sufixo="%"), None),
-        ], "ROE e margens vêm do ponto atual (yfinance); ROIC só existe quando o Comitê já "
+            # ROIC vs Ke (item 31 da auditoria) - comparação, não um
+            # múltiplo isolado; rótulo deixa explícito que Ke não é WACC
+            # completo (falta Kd real - ver docstring de
+            # data/coordenador_central/premissas_automaticas.py).
+            ("ROIC − Ke (p.p.)", roic_ke_diferenca, roic_ke.get("rotulo_ke")),
+        ], "ROE/ROA/margens vêm do ponto atual (yfinance); ROIC só existe quando o Comitê já "
            "analisou o ticker (exige alíquota efetiva real e balanço no mesmo trimestre - nunca "
-           "aproximado com alíquota-padrão)."),
+           "aproximado com alíquota-padrão). Ke (CAPM) usa o mesmo beta/Rf/ERP do DCF automático - "
+           "NÃO é WACC completo (sem Kd real, falta despesa financeira isolada na CVM)."),
         ("Crescimento", [
             ("RECEITA LÍQUIDA YoY", receita_yoy_valor, receita_yoy_nota),
             ("LUCRO YoY", lucro_yoy_valor, "yfinance · ponto atual"),
+            # CAGR de receita de 3 anos (médio esforço - income_stmt
+            # anual, nunca usado antes). EBITDA/FCF (YTD YoY, CVM) já
+            # eram calculados por serie_historica_br mas nunca repassados
+            # a este agregador (achado da auditoria, itens 17/21) - agora
+            # vêm de indicadores_comite, só quando o Comitê já analisou.
+            ("CAGR RECEITA (3 ANOS)", num(fund_avancados.get("cagr_receita_3a_pct"), sufixo="%"), nota_cagr),
+            ("CRESC. EBITDA (ACUM. ANO)", num(indicadores_comite.get("ebitda_ytd_yoy_pct"), sufixo="%"), "Comitê · CVM, YTD"),
+            ("CRESC. FCF (ACUM. ANO)", num(indicadores_comite.get("fcf_ytd_yoy_pct"), sufixo="%"), "Comitê · CVM, YTD"),
         ], "Crescimento de receita líquida YoY prioriza a série trimestral da CVM do Comitê (mais "
            "precisa, só existe após uma análise e só para empresas brasileiras); sem ela, usa o ponto atual do "
            "yfinance (mesma fonte das demais categorias) - são métricas diferentes, nunca misturadas "
            "sob o mesmo rótulo. Lucro YoY não tem série equivalente do Comitê nesta versão; vem "
            "sempre do yfinance. Bases de lucro muito pequenas no período anterior podem produzir "
            "variações percentuais extremas (ex: de quase zero para um valor pequeno) - não é erro, "
-           "é limitação conhecida da métrica, não filtrada aqui."),
+           "é limitação conhecida da métrica, não filtrada aqui. CAGR de receita usa só os exercícios "
+           "anuais reais que o yfinance de fato reportou (ver base no rótulo) - nunca mais que isso. "
+           "Crescimento de EBITDA/FCF são acumulados no ano (YTD), não trimestre isolado - a CVM não "
+           "desagrega o fluxo de caixa por trimestre."),
         ("Saúde financeira", [
             ("DÍV. LÍQ./EBITDA", num(linha.get("divida_liquida_ebitda"), casas=1, sufixo="x"), None),
-            ("DÍVIDA LÍQUIDA", html.escape(config.formatar_valor_mercado(linha["divida_liquida"], fmt))
-             if isinstance(linha.get("divida_liquida"), (int, float)) else None, None),
-            ("FLUXO DE CAIXA LIVRE", html.escape(config.formatar_valor_mercado(linha["fluxo_caixa_livre"], fmt))
-             if isinstance(linha.get("fluxo_caixa_livre"), (int, float)) else None, "TTM"),
-            ("EBITDA", html.escape(config.formatar_valor_mercado(linha["ebitda"], fmt))
-             if isinstance(linha.get("ebitda"), (int, float)) else None, None),
-        ], "Dívida líquida = dívida total − caixa (yfinance). Dívida líquida/EBITDA não é calculada "
-           "quando o EBITDA é zero ou negativo - a razão pareceria baixa justamente no caso mais grave."),
+            ("DÍVIDA LÍQUIDA", moeda(linha.get("divida_liquida")), None),
+            # dívida bruta/liquidez corrente (2026-12-04, trivial) e
+            # cobertura de juros/FCO puro (médio esforço, income_stmt/
+            # cashflow anual) - cobertura de juros vem None pra bancos/
+            # seguradoras (sem EBIT, mesmo guard de EV/EBIT acima).
+            ("DÍVIDA BRUTA", moeda(linha.get("divida_bruta")), None),
+            ("LIQUIDEZ CORRENTE", num(linha.get("liquidez_corrente"), sufixo="x"), None),
+            ("COBERTURA DE JUROS", num(fund_avancados.get("cobertura_juros"), casas=1, sufixo="x"), "yfinance · anual"),
+            ("FLUXO DE CAIXA LIVRE", moeda(linha.get("fluxo_caixa_livre")), "TTM"),
+            ("FCO (ANUAL)", moeda(fund_avancados.get("fco")), "yfinance · último exercício, sem ajuste"),
+            ("CONVERSÃO EBITDA→CAIXA", num(indicadores_comite.get("conversao_ebitda_caixa_pct"), sufixo="%"), "Comitê · CVM, YTD"),
+            ("EBITDA", moeda(linha.get("ebitda")), None),
+        ], "Dívida líquida/bruta = yfinance (dívida bruta − caixa = dívida líquida). Dívida líquida/"
+           "EBITDA e cobertura de juros não são calculadas quando o indicador-base é zero ou negativo "
+           "(a razão pareceria baixa/alta justamente no caso mais grave). FCO (anual) é o fluxo de caixa "
+           "operacional do yfinance SEM nenhum ajuste, do último exercício fechado - diferente da "
+           "conversão EBITDA→caixa, que usa o FCO acumulado no ano (YTD) da CVM."),
+        ("Eficiência", [
+            # Giro de ativos (médio esforço) - não toca EBIT/EBITDA/
+            # margem bruta, por isso NÃO tem o guard de setor financeiro
+            # (receita e ativos totais existem pra qualquer setor,
+            # inclusive bancos - interpretação é diferente pra uma
+            # instituição financeira, mas o dado em si não é inválido).
+            ("GIRO DE ATIVOS", num(fund_avancados.get("giro_ativos"), casas=2, sufixo="x"), "yfinance · anual"),
+        ], "Giro de ativos = receita total / ativos totais do último exercício anual (yfinance, nunca "
+           "usado antes deste módulo). Calculado pra qualquer setor, inclusive bancos/seguradoras - a "
+           "interpretação típica do indicador é diferente pra uma instituição financeira (ativos muito "
+           "maiores que a receita operacional), mas o número não é bloqueado."),
     ]
 
     for titulo, itens, nota_fonte in categorias:

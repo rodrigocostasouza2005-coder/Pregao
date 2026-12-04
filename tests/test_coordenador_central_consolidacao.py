@@ -24,6 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from data.coordenador_central import consolidacao
+from data.coordenador_central import pareceres as pareceres_mod
 from data.coordenador_central import premissas_automaticas as _pa
 
 _CURVA_PRE_FAKE = pd.DataFrame({
@@ -1304,3 +1305,74 @@ def test_referencia_duplicada_e_marcada_para_nao_virar_dois_metodos():
     assert "P/L setorial" in referencias["modelo"]["rotulo"]
     assert referencias["pl_setorial"]["duplica"] is None
     assert referencias["consenso"]["duplica"] is None
+
+
+# ============================================================
+# _parecer_market - indicadores novos (2026-12-04, Fase 3 da missão
+# "indicadores fundamentalistas" - docs/auditoria-indicadores-
+# fundamentalistas-20261203.md): roa/margem_bruta/divida_bruta/
+# liquidez_corrente/p_fcf (triviais, já lidos por obter_indicadores em
+# data/prices.py) e ebitda_ytd_yoy_pct/fcf_ytd_yoy_pct/
+# conversao_ebitda_caixa_pct (já calculados por
+# data/earnings/reviewer.py:serie_historica_br, achado real da
+# auditoria: "não exposto no agregador", itens 17/21/30) - todos SÓ na
+# tabela de indicadores brutos, nunca entram na tese/pros/contras em
+# prosa (fora de escopo desta rodada). Teste direto de _parecer_market
+# (função privada, mesmo padrão de outros módulos deste repo que testam
+# funções privadas diretamente, ex: radar_mod._ev_ebitda).
+# ============================================================
+
+def test_parecer_market_expoe_indicadores_triviais_novos_na_tabela():
+    dados = {
+        "fundamentos": {
+            "preco": 20.0, "roe": 15.0, "margem_liquida": 12.0,
+            "divida_liquida_ebitda": 1.0, "fluxo_caixa_livre": 100.0, "pl": 12.0,
+            "roa": 11.068, "margem_bruta": 52.088, "divida_bruta": 362.5,
+            "liquidez_corrente": 0.898, "p_fcf": 4.9,
+        },
+        "fundamentos_historicos": {"disponivel": True},
+        "comparativo_setorial": {},
+    }
+    parecer = pareceres_mod._parecer_market(dados)
+    ind = parecer["indicadores"]
+    assert ind["roa_pct"] == 11.068
+    assert ind["margem_bruta_pct"] == 52.088
+    assert ind["divida_bruta"] == 362.5
+    assert ind["liquidez_corrente_x"] == 0.898
+    assert ind["p_fcf_x"] == 4.9
+    # não entram na tese textual (pros/contras), só na tabela estruturada
+    assert not any("ROA" in p for p in parecer["pros"] + parecer["contras"])
+
+
+def test_parecer_market_expoe_crescimento_ebitda_fcf_e_conversao_caixa():
+    dados = {
+        "fundamentos": {"preco": 20.0, "roe": 15.0},
+        "fundamentos_historicos": {
+            "disponivel": True,
+            "ebitda_ytd": {"yoy_pct_serie": [5.0, 8.0, 12.0]},
+            "fcf_ytd": {"yoy_pct_serie": [-2.0, 3.0]},
+            "conversao_ebitda_caixa_pct": {"serie": [50.0, 57.2]},
+        },
+        "comparativo_setorial": {},
+    }
+    parecer = pareceres_mod._parecer_market(dados)
+    ind = parecer["indicadores"]
+    # sempre o ÚLTIMO valor válido da série, mesma convenção de
+    # roic_trimestral_pct/receita_liquida_yoy_pct já existentes.
+    assert ind["ebitda_ytd_yoy_pct"] == 12.0
+    assert ind["fcf_ytd_yoy_pct"] == 3.0
+    assert ind["conversao_ebitda_caixa_pct"] == 57.2
+
+
+def test_parecer_market_indicadores_novos_ausentes_viram_none_sem_quebrar():
+    dados = {"fundamentos": {"roe": 15.0}, "fundamentos_historicos": {}, "comparativo_setorial": {}}
+    parecer = pareceres_mod._parecer_market(dados)
+    ind = parecer["indicadores"]
+    assert ind["roa_pct"] is None
+    assert ind["margem_bruta_pct"] is None
+    assert ind["divida_bruta"] is None
+    assert ind["liquidez_corrente_x"] is None
+    assert ind["p_fcf_x"] is None
+    assert ind["ebitda_ytd_yoy_pct"] is None
+    assert ind["fcf_ytd_yoy_pct"] is None
+    assert ind["conversao_ebitda_caixa_pct"] is None

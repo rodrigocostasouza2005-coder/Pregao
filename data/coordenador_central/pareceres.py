@@ -115,6 +115,18 @@ def _parecer_market(dados):
     divida = _numero(fundamentos.get("divida_liquida_ebitda"))
     fcf = _numero(fundamentos.get("fluxo_caixa_livre"))
     preco = _numero(fundamentos.get("preco"))
+    # roa/margem_bruta/divida_bruta/liquidez_corrente/p_fcf (2026-12-04,
+    # Fase 3 da missão "indicadores fundamentalistas" -
+    # docs/auditoria-indicadores-fundamentalistas-20261203.md): só
+    # expostos na tabela de indicadores brutos abaixo (ver `indicadores`),
+    # SEM entrar na tese/pros/contras em prosa - esta missão é sobre
+    # expor o dado estruturado, não ampliar a heurística textual do
+    # Market Researcher (fora de escopo desta rodada).
+    roa = _numero(fundamentos.get("roa"))
+    margem_bruta = _numero(fundamentos.get("margem_bruta"))
+    divida_bruta = _numero(fundamentos.get("divida_bruta"))
+    liquidez_corrente = _numero(fundamentos.get("liquidez_corrente"))
+    p_fcf = _numero(fundamentos.get("p_fcf"))
 
     if roe is not None:
         fatos.append(f"ROE de {roe:.1f}%.")
@@ -159,6 +171,23 @@ def _parecer_market(dados):
             f"Receita líquida em {ultimo:+.1f}% YoY."
         )
 
+    # ebitda_ytd/fcf_ytd (crescimento, YTD YoY) e conversao_ebitda_caixa_pct
+    # (nível, FCO/EBITDA) - 2026-12-04, Fase 3 da missão "indicadores
+    # fundamentalistas": os 3 já são calculados por
+    # data/earnings/reviewer.py:serie_historica_br (mesma fonte `historico`
+    # já lida acima pra ROIC/receita), só nunca tinham sido repassados
+    # pra este agregador - igual ao gap real confirmado na auditoria
+    # (docs/auditoria-indicadores-fundamentalistas-20261203.md, itens 17/
+    # 21/30: "não exposto no agregador"). Só na tabela de indicadores
+    # brutos abaixo, sem entrar na tese/pros/contras (mesmo motivo de
+    # roa/margem_bruta acima).
+    ebitda_ytd_validos = [x for x in (_numero(v) for v in ((historico.get("ebitda_ytd") or {}).get("yoy_pct_serie") or [])) if x is not None]
+    ebitda_ytd_yoy_ultimo = ebitda_ytd_validos[-1] if ebitda_ytd_validos else None
+    fcf_ytd_validos = [x for x in (_numero(v) for v in ((historico.get("fcf_ytd") or {}).get("yoy_pct_serie") or [])) if x is not None]
+    fcf_ytd_yoy_ultimo = fcf_ytd_validos[-1] if fcf_ytd_validos else None
+    conversao_validos = [x for x in (_numero(v) for v in ((historico.get("conversao_ebitda_caixa_pct") or {}).get("serie") or [])) if x is not None]
+    conversao_ebitda_caixa_ultimo = conversao_validos[-1] if conversao_validos else None
+
     pl = _numero(fundamentos.get("pl"))
     pl_setor = _numero(setorial.get("pl_mediana"))
     if pl is not None and pl > 0 and pl_setor is not None and pl_setor > 0:
@@ -196,7 +225,11 @@ def _parecer_market(dados):
     # dentro da tese, sem 1 ponto único pra consultar o indicador bruto).
     roic_ultimo = roic_validos[-1] if roic_validos else None
     receita_yoy_ultimo = receita_validada[-1] if receita_validada else None
-    _valores_indicadores = (roe, margem, divida, fcf, pl, pl_setor, roic_ultimo, receita_yoy_ultimo)
+    _valores_indicadores = (
+        roe, margem, divida, fcf, pl, pl_setor, roic_ultimo, receita_yoy_ultimo,
+        roa, margem_bruta, divida_bruta, liquidez_corrente, p_fcf,
+        ebitda_ytd_yoy_ultimo, fcf_ytd_yoy_ultimo, conversao_ebitda_caixa_ultimo,
+    )
     indicadores = {
         "moeda": fundamentos.get("moeda") or "R$",
         "roe_pct": roe,
@@ -207,6 +240,16 @@ def _parecer_market(dados):
         "pl_mediana_setor_x": pl_setor,
         "roic_trimestral_pct": roic_ultimo,
         "receita_liquida_yoy_pct": receita_yoy_ultimo,
+        # 2026-12-04, Fase 3 da missão "indicadores fundamentalistas" -
+        # ver comentários acima (não entram na tese/pros/contras em prosa).
+        "roa_pct": roa,
+        "margem_bruta_pct": margem_bruta,
+        "divida_bruta": divida_bruta,
+        "liquidez_corrente_x": liquidez_corrente,
+        "p_fcf_x": p_fcf,
+        "ebitda_ytd_yoy_pct": ebitda_ytd_yoy_ultimo,
+        "fcf_ytd_yoy_pct": fcf_ytd_yoy_ultimo,
+        "conversao_ebitda_caixa_pct": conversao_ebitda_caixa_ultimo,
     } if any(v is not None for v in _valores_indicadores) else {}
     return {
         "id": "market_researcher", "nome": "Market Researcher — Analista de Empresas",

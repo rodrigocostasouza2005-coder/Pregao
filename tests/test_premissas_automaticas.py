@@ -434,3 +434,65 @@ def test_despachante_escolhe_pvp_gordon_para_seguradora():
     assert resultado["metodo"] == METODO_PVP_GORDON
     assert resultado["premissas"]["motivo_bloqueio"] is None
     assert "vpa" in resultado["premissas"]
+
+
+# ============================================================
+# roic_vs_ke (2026-12-04, Fase 3 da missão "indicadores fundamentalistas"
+# - docs/auditoria-indicadores-fundamentalistas-20261203.md, item 31):
+# compara ROIC trimestral (CVM, via serie_historica_br) contra Ke (CAPM) -
+# reaproveita contexto_macro()/_ke_capm já testados acima, zero fórmula
+# nova. Validado com rede real (ANBIMA/Focus) contra beta/ROIC plausíveis
+# de PETR4/WEGE3/ITUB4 antes de escrever estes testes mockados (mesma
+# convenção do resto deste arquivo - ver docstring do módulo no topo).
+# ============================================================
+
+def test_roic_vs_ke_calcula_diferenca_em_pp_quando_os_dois_existem():
+    resultado = pa.roic_vs_ke(15.0, 0.6067)
+    ke_esperado_pct = pa._ke_capm(0.6067, pa.contexto_macro().get("rf", {}).get("valor")) * 100
+    assert resultado["roic_pct"] == 15.0
+    assert resultado["ke_pct"] == pytest.approx(ke_esperado_pct, abs=1e-6)
+    assert resultado["diferenca_pp"] == pytest.approx(15.0 - ke_esperado_pct, abs=1e-6)
+    assert resultado["motivo"] is None
+
+
+def test_roic_vs_ke_rotulo_nunca_afirma_wacc_completo():
+    """Ressalva obrigatória da auditoria: falta Kd real (CVM não isola
+    despesa financeira) - o rótulo tem que deixar isso explícito em
+    QUALQUER caminho (com ou sem os dois números disponíveis), pra UI
+    nunca apresentar isso como "ROIC vs WACC"."""
+    com_dado = pa.roic_vs_ke(15.0, 0.6067)
+    sem_dado = pa.roic_vs_ke(None, None)
+    for resultado in (com_dado, sem_dado):
+        assert "Ke" in resultado["rotulo_ke"]
+        assert "WACC" in resultado["rotulo_ke"]
+        assert "completo" in resultado["rotulo_ke"]
+
+
+def test_roic_vs_ke_diferenca_negativa_quando_roic_abaixo_do_custo_de_capital():
+    resultado = pa.roic_vs_ke(5.0, 1.5)
+    assert resultado["diferenca_pp"] < 0
+    assert resultado["motivo"] is None
+
+
+def test_roic_vs_ke_motivo_quando_roic_ausente():
+    resultado = pa.roic_vs_ke(None, 0.6067)
+    assert resultado["roic_pct"] is None
+    assert resultado["ke_pct"] is None
+    assert resultado["diferenca_pp"] is None
+    assert "ROIC" in resultado["motivo"]
+
+
+def test_roic_vs_ke_motivo_quando_beta_ausente_nunca_inventa_ke():
+    resultado = pa.roic_vs_ke(15.0, None)
+    assert resultado["roic_pct"] == 15.0
+    assert resultado["ke_pct"] is None
+    assert resultado["diferenca_pp"] is None
+    assert "Ke" in resultado["motivo"] or "CAPM" in resultado["motivo"]
+
+
+def test_roic_vs_ke_motivo_quando_curva_pre_indisponivel_nunca_quebra():
+    with patch.object(pa.macro, "obter_curva_pre", return_value=None):
+        resultado = pa.roic_vs_ke(15.0, 0.6067)
+    assert resultado["ke_pct"] is None
+    assert resultado["diferenca_pp"] is None
+    assert resultado["motivo"] is not None

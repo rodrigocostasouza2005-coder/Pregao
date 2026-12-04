@@ -378,3 +378,85 @@ def test_serie_historica_br_sem_bfc_fica_none_sem_quebrar():
     assert serie["disponivel"] is True
     assert serie["roic_pct"]["serie"] == []
     assert serie["roic_pct"]["tendencia"] is None
+
+
+# ---------------------------------------------------------------------
+# conversao_ebitda_caixa_pct (2026-12-04, Fase 3 da missão "indicadores
+# fundamentalistas" - docs/auditoria-indicadores-fundamentalistas-
+# 20261203.md, item "trivial": FCO/EBITDA, ambos já calculados neste
+# mesmo bloco - zero requisição nova). Ponta a ponta com VALE3 real
+# (mesma fixture de test_vale_q1_2026_divida_liquida_fco_capex_
+# dividendos_reais acima) + unitário de serie_historica_br.
+# ---------------------------------------------------------------------
+
+def test_vale_q1_2026_conversao_ebitda_caixa_real():
+    """FCO YTD R$9.777mi / EBITDA YTD R$17.103mi (mesmos 2 números já
+    conferidos em test_vale_q1_2026_divida_liquida_fco_capex_dividendos_
+    reais) = 57,17% - nível (FCO/EBITDA), não variação."""
+    nota = _montar_nota_vale(2026, 1)
+    bfc = nota["balanco_fluxo_caixa"]
+    assert bfc["conversao_ebitda_caixa_pct"] == pytest.approx(
+        (9777000.0 * 1000) / (17103000.0 * 1000) * 100, rel=1e-6
+    )
+
+
+def test_banco_bloqueado_tambem_bloqueia_conversao_ebitda_caixa():
+    """ITUB4 (guard de plano de contas) nem chega a calcular
+    balanco_fluxo_caixa - conversao_ebitda_caixa_pct nunca aparece
+    parcialmente calculada (mesmo teste de
+    test_banco_bloqueado_nunca_calcula_balanco_fluxo_caixa, focado no
+    campo novo)."""
+    with patch.object(cvm_balanco, "obter_balanco_trimestral") as mock_balanco, \
+         patch.object(cvm_dfc, "obter_fluxo_caixa_trimestral") as mock_dfc:
+        nota = reviewer.montar_nota_br("ITUB4", 2026, 2)
+    assert nota["disponivel"] is False
+    assert "balanco_fluxo_caixa" not in nota
+    mock_balanco.assert_not_called()
+    mock_dfc.assert_not_called()
+
+
+def test_conversao_ebitda_caixa_none_quando_ebitda_zero_ou_negativo():
+    """Mesmo motivo de divida_liquida_ebitda (data/prices.py) e
+    _ev_ebitda (data/radar.py): EBITDA <= 0 faria a razão PARECER
+    'conversão alta' justamente no caso mais grave (EBITDA negativo) -
+    nunca calculado por aproximação."""
+    with patch.object(cvm_dre, "obter_cnpj", return_value=_CNPJ_VALE), \
+         patch.object(cvm_dre, "_baixar_csv_do_zip", return_value=_VALE_DRE), \
+         patch.object(cvm_balanco, "obter_cnpj", return_value=_CNPJ_VALE), \
+         patch.object(cvm_balanco, "_baixar_csv_do_zip", side_effect=_fake_balanco_zip), \
+         patch.object(cvm_dfc, "obter_cnpj", return_value=_CNPJ_VALE), \
+         patch.object(cvm_dfc, "_baixar_csv_do_zip", side_effect=_fake_dfc_zip), \
+         patch.object(reviewer, "_ebit_acumulado_no_ano_absoluto", return_value=-1e15):
+        nota = reviewer.montar_nota_br("VALE3", 2026, 1)
+    bfc = nota["balanco_fluxo_caixa"]
+    assert bfc["ebitda_ytd"] is not None and bfc["ebitda_ytd"] <= 0
+    assert bfc["conversao_ebitda_caixa_pct"] is None
+
+
+def test_serie_historica_br_conversao_ebitda_caixa_e_nivel_nao_variacao():
+    """conversao_ebitda_caixa_pct na série é NÍVEL (FCO/EBITDA em cada
+    trimestre), não variação YoY - mesma convenção de margem_bruta_pct/
+    roic_pct (ver 'serie'/'tendencia' em vez de 'yoy_pct_serie')."""
+    notas = {
+        (2026, 1): {
+            "disponivel": True, "periodo_label": "1T2026",
+            "metricas": {"receita_liquida": {"yoy_variacao_pct": 0.0},
+                         "ebit": {"yoy_variacao_pct": 0.0},
+                         "lucro_liquido_consolidado": {"yoy_variacao_pct": 0.0}},
+            "margem_bruta_pct": 30.0,
+            "balanco_fluxo_caixa": {"conversao_ebitda_caixa_pct": 50.0},
+        },
+        (2026, 2): {
+            "disponivel": True, "periodo_label": "2T2026",
+            "metricas": {"receita_liquida": {"yoy_variacao_pct": 0.0},
+                         "ebit": {"yoy_variacao_pct": 0.0},
+                         "lucro_liquido_consolidado": {"yoy_variacao_pct": 0.0}},
+            "margem_bruta_pct": 30.0,
+            "balanco_fluxo_caixa": {"conversao_ebitda_caixa_pct": 70.0},
+        },
+    }
+    with patch.object(reviewer, "trimestres_candidatos_br", return_value=[(2026, 2), (2026, 1)]), \
+         patch.object(reviewer, "montar_nota_br", side_effect=lambda t, a, tri: notas[(a, tri)]):
+        serie = reviewer.serie_historica_br("WEGE3", n_trimestres=2)
+    assert serie["conversao_ebitda_caixa_pct"]["serie"] == [50.0, 70.0]
+    assert serie["conversao_ebitda_caixa_pct"]["tendencia"] == "RECUPERACAO"

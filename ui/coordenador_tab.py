@@ -1236,7 +1236,25 @@ _ROTULOS_INDICADORES = (
     ("pl_mediana_setor_x", "P/L — mediana do setor"),
     ("roic_trimestral_pct", "ROIC trimestral (não anualizado)"),
     ("receita_liquida_yoy_pct", "Receita líquida — variação YoY"),
+    # 2026-12-04, Fase 3 da missão "indicadores fundamentalistas" -
+    # docs/auditoria-indicadores-fundamentalistas-20261203.md (itens
+    # "trivial": já calculados/buscados em módulos existentes, só
+    # expostos aqui pela 1ª vez). Renderizados pela MESMA tabela genérica
+    # abaixo - zero lógica de exibição nova, só mais linhas.
+    ("roa_pct", "ROA"),
+    ("margem_bruta_pct", "Margem bruta"),
+    ("divida_bruta", "Dívida bruta"),
+    ("liquidez_corrente_x", "Liquidez corrente"),
+    ("p_fcf_x", "P/FCF"),
+    ("ebitda_ytd_yoy_pct", "EBITDA (acum. no ano) — variação YoY"),
+    ("fcf_ytd_yoy_pct", "FCF (acum. no ano) — variação YoY"),
+    ("conversao_ebitda_caixa_pct", "Conversão EBITDA→caixa (FCO/EBITDA, acum. no ano)"),
 )
+
+# Indicadores que são VARIAÇÃO (sinal/cor importa) - usam variacao_html.
+# Os demais _pct são NÍVEL (ROE/margem/ROIC/conversão) - usam _pct_html,
+# sem cor/sinal (comparar 2 pontos no tempo não é o que a tela mostra).
+_INDICADORES_VARIACAO = {"receita_liquida_yoy_pct", "ebitda_ytd_yoy_pct", "fcf_ytd_yoy_pct"}
 
 
 def _render_indicadores_financeiros(indicadores: dict):
@@ -1260,7 +1278,7 @@ def _render_indicadores_financeiros(indicadores: dict):
             # os demais percentuais (ROE/margem/ROIC) são nível, não
             # variação, mas aqui também usam a mesma formatação sem cor
             # (nenhum dos dois é uma comparação explícita de 2 pontos).
-            exibicao = variacao_html(valor) if chave == "receita_liquida_yoy_pct" else _pct_html(valor, escala=1.0)
+            exibicao = variacao_html(valor) if chave in _INDICADORES_VARIACAO else _pct_html(valor, escala=1.0)
         elif chave.endswith("_x"):
             exibicao = numero_financeiro_html(valor, casas=2, formato="BR", sufixo="x")
         else:
