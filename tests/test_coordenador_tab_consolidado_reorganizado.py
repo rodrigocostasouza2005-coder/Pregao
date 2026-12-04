@@ -237,6 +237,35 @@ def test_aba_market_researcher_mostra_fontes_e_indicadores_financeiros():
     assert "Dívida líquida/EBITDA" in textos
 
 
+def test_aba_market_researcher_mostra_indicadores_novos_fase3_20261204():
+    """Fase 3 da missão "indicadores fundamentalistas"
+    (docs/auditoria-indicadores-fundamentalistas-20261203.md): ROA/
+    margem bruta/dívida bruta/liquidez corrente/P-FCF/cresc. EBITDA-FCF/
+    conversão EBITDA→caixa renderizam na MESMA tabela genérica de
+    indicadores financeiros - zero lógica de exibição nova, só mais
+    linhas (ver _render_indicadores_financeiros/_ROTULOS_INDICADORES em
+    ui/coordenador_tab.py)."""
+    consolidado = _consolidado_completo()
+    indicadores = consolidado["pareceres_analistas"]["analistas"][0]["indicadores"]
+    indicadores.update({
+        "roa_pct": 11.068, "margem_bruta_pct": 52.088, "divida_bruta": 362_505_011_200.0,
+        "liquidez_corrente_x": 0.898, "p_fcf_x": 4.9,
+        "ebitda_ytd_yoy_pct": 12.5, "fcf_ytd_yoy_pct": -4.2, "conversao_ebitda_caixa_pct": 57.17,
+    })
+    at = _rodar_render_historico(consolidado)
+    assert not at.exception
+    aba = next(t for t in at.tabs if t.label == "Market Researcher — Analista de Empresas")
+    textos = " ".join(m.value for m in aba.markdown)
+    assert "ROA" in textos
+    assert "Margem bruta" in textos
+    assert "Dívida bruta" in textos
+    assert "Liquidez corrente" in textos
+    assert "P/FCF" in textos
+    assert "EBITDA (acum. no ano)" in textos
+    assert "FCF (acum. no ano)" in textos
+    assert "Conversão EBITDA" in textos
+
+
 def test_aba_macro_analyst_nao_mostra_tabela_de_indicadores_cheia_de_traco():
     """Teste de regressão (revisão independente da PR #382, Fase F -
     achado real, ui/coordenador_tab.py:_render_parecer_analista chamava

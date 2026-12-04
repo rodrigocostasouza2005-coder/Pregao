@@ -478,6 +478,51 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
     }
 
 
+_ROTULO_KE_NAO_WACC = "Ke (CAPM) - não é WACC completo (falta Kd real, ver docstring deste módulo)"
+
+
+def roic_vs_ke(roic_pct, beta) -> dict:
+    """Compara ROIC (trimestral, não anualizado - data/earnings/
+    reviewer.py:_roic_pct, via serie_historica_br) contra Ke (CAPM) do
+    MESMO ticker - 2026-12-04, Fase 3 da missão "indicadores
+    fundamentalistas" (docs/auditoria-indicadores-fundamentalistas-
+    20261203.md, item 31: "ambos os números já existem em módulos
+    distintos, falta só comparar"). Reaproveita contexto_macro/_ke_capm
+    (MESMA fórmula/constantes já usadas pelo DCF automático acima) -
+    zero fórmula nova, zero fonte de dado nova.
+
+    RESSALVA OBRIGATÓRIA (documentada também na auditoria): Ke aqui NÃO
+    é WACC completo - falta Kd real (despesa financeira isolada via CVM
+    conta '3.06 - Resultado Financeiro', não mapeada em
+    data/earnings/cvm_dre.py:CONTAS_DRE, ver docstring deste módulo no
+    topo do arquivo). 'rotulo_ke' sempre acompanha o número pra nunca
+    deixar a UI apresentar isso como "ROIC vs WACC".
+
+    Retorna {'roic_pct', 'ke_pct', 'diferenca_pp', 'rotulo_ke', 'motivo'}
+    - 'motivo' é None quando os dois números existem; caso contrário
+    explica qual dos dois está ausente (ROIC trimestral da CVM ou Ke -
+    que por sua vez depende de beta e da curva ANBIMA, ver _rf_5anos)."""
+    ke_info = contexto_macro(beta)
+    ke_decimal = ke_info.get("ke_ticker")
+    roic_num = _num(roic_pct)
+    if roic_num is None or ke_decimal is None:
+        partes_ausentes = []
+        if roic_num is None:
+            partes_ausentes.append("ROIC trimestral (CVM)")
+        if ke_decimal is None:
+            partes_ausentes.append("Ke/CAPM (beta ou curva de juros ANBIMA indisponível)")
+        return {
+            "roic_pct": roic_num, "ke_pct": None, "diferenca_pp": None,
+            "rotulo_ke": _ROTULO_KE_NAO_WACC,
+            "motivo": f"Indisponível: {' e '.join(partes_ausentes)}.",
+        }
+    ke_pct = ke_decimal * 100
+    return {
+        "roic_pct": roic_num, "ke_pct": ke_pct, "diferenca_pp": roic_num - ke_pct,
+        "rotulo_ke": _ROTULO_KE_NAO_WACC, "motivo": None,
+    }
+
+
 def contexto_macro(beta=None) -> dict:
     """Contexto macro CRU (Rf/IPCA/teto) pra quem precisa de um PARECER
     PRÓPRIO sobre esses insumos (Fase F, docs/auditoria-valuation-
