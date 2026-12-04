@@ -732,3 +732,178 @@ def test_modulo_nao_importa_nada_de_ia():
     for nome in nomes_importados:
         for proibido in proibidos:
             assert proibido not in nome.lower(), f"import proibido encontrado: {nome}"
+
+
+# ============================================================
+# 14. cobertura_por_ticker (missao "cobertura de research", 2026-12-04) -
+#    cruza o universo MONITORADO (CASAS, patchado aqui com uma lista
+#    pequena e controlada pra nao depender do tamanho real/em evolucao
+#    de data/research/__init__.py:CASAS) com o estado estruturado mais
+#    recente de cada casa.
+# ============================================================
+
+_CASAS_TESTE = [
+    {"nome": "BTG Pactual Research", "fonte": "api-btg", "disponivel": True, "motivo_indisponivel": None},
+    {"nome": "Nord Research", "fonte": "sitemap-nord", "disponivel": True, "motivo_indisponivel": None},
+    {
+        "nome": "Genial Analisa", "fonte": "analisa.genialinvestimentos.com.br", "disponivel": False,
+        "motivo_indisponivel": "bloqueio WAF persistente",
+    },
+]
+
+
+def _mock_cobertura_cruzada_vazia(ticker="WEGE3"):
+    return patch.object(comp_mod, "cobertura_cruzada_casas", return_value={
+        "ticker": ticker, "janela_dias": 30, "cobertura": [], "sem_cobertura": [], "divergencia": None,
+    })
+
+
+def test_cobertura_por_ticker_banco_indisponivel_mas_indisponiveis_sao_metadado_puro():
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=None):
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    assert resultado["disponivel"] is False
+    assert resultado["consenso"] is None
+    assert resultado["cobertura_existente"] == []
+    assert resultado["cobertura_monitorada_sem_publicacao"] == []
+    assert resultado["n_monitoradas"] == 2  # BTG + Nord, independente do banco de premissas
+    assert resultado["cobertura_indisponivel"] == [
+        {"casa": "Genial Analisa", "fonte": "analisa.genialinvestimentos.com.br",
+         "motivo_indisponivel": "bloqueio WAF persistente"},
+    ]
+
+
+def test_cobertura_por_ticker_zero_publicacao_tudo_monitorada_sem_publicacao():
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=[]), \
+         _mock_cobertura_cruzada_vazia():
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    assert resultado["disponivel"] is True
+    assert resultado["cobertura_existente"] == []
+    assert {c["casa"] for c in resultado["cobertura_monitorada_sem_publicacao"]} == {
+        "BTG Pactual Research", "Nord Research",
+    }
+    assert len(resultado["cobertura_indisponivel"]) == 1
+    # consenso reaproveitado de montar_relatorio_comparativo - amostra
+    # insuficiente com 0 casas classificadas (nunca neutro/negativo).
+    assert resultado["consenso"]["amostra_insuficiente"] is True
+
+
+def test_cobertura_por_ticker_calcula_potencial_implicito_com_cotacao_real():
+    publicacoes = [_pub("BTG Pactual Research", "l1", data_publicacao="2026-11-20",
+                          recomendacao="COMPRA", preco_alvo=60.0)]
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=publicacoes), \
+         patch.object(comp_mod, "obter_cotacao", return_value={"preco": 50.0, "erro": None}), \
+         patch.object(comp_mod, "listar_itens_historico", return_value=[]), \
+         _mock_historico_vazio(), _mock_cobertura_cruzada_vazia():
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    existente = resultado["cobertura_existente"]
+    assert len(existente) == 1
+    item = existente[0]
+    assert item["casa"] == "BTG Pactual Research"
+    assert item["atualmente_monitorada"] is True
+    assert item["preco_alvo"] == 60.0
+    assert item["potencial_pct"] == pytest.approx(20.0)
+    assert item["potencial_pct_motivo_indisponivel"] is None
+    assert {c["casa"] for c in resultado["cobertura_monitorada_sem_publicacao"]} == {"Nord Research"}
+
+
+def test_cobertura_por_ticker_cotacao_indisponivel_potencial_none_com_motivo():
+    publicacoes = [_pub("BTG Pactual Research", "l1", data_publicacao="2026-11-20",
+                          recomendacao="COMPRA", preco_alvo=60.0)]
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=publicacoes), \
+         patch.object(comp_mod, "obter_cotacao", return_value={"preco": None, "erro": "indisponivel"}), \
+         patch.object(comp_mod, "listar_itens_historico", return_value=[]), \
+         _mock_historico_vazio(), _mock_cobertura_cruzada_vazia():
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    item = resultado["cobertura_existente"][0]
+    assert item["potencial_pct"] is None
+    assert "cotação atual indisponível" in item["potencial_pct_motivo_indisponivel"]
+
+
+def test_cobertura_por_ticker_sem_preco_alvo_numerico_potencial_none_com_motivo():
+    publicacoes = [_pub("BTG Pactual Research", "l1", data_publicacao="2026-11-20",
+                          recomendacao="COMPRA", preco_alvo=None)]
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=publicacoes), \
+         patch.object(comp_mod, "obter_cotacao", return_value={"preco": 50.0, "erro": None}), \
+         patch.object(comp_mod, "listar_itens_historico", return_value=[]), \
+         _mock_historico_vazio(), _mock_cobertura_cruzada_vazia():
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    item = resultado["cobertura_existente"][0]
+    assert item["potencial_pct"] is None
+    assert "preço-alvo numérico" in item["potencial_pct_motivo_indisponivel"]
+
+
+def test_cobertura_por_ticker_casa_desativada_com_publicacao_antiga_aparece_mas_marcada():
+    """research_premissas e PERMANENTE - uma publicacao real de uma casa
+    que o projeto parou de monitorar depois nao desaparece, so e marcada
+    atualmente_monitorada=False (nunca escondida nem confundida com
+    'monitorada sem publicacao')."""
+    publicacoes = [_pub("Genial Analisa", "l1", data_publicacao="2026-08-01",
+                          recomendacao="COMPRA", preco_alvo=55.0)]
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=publicacoes), \
+         patch.object(comp_mod, "obter_cotacao", return_value={"preco": 50.0, "erro": None}), \
+         patch.object(comp_mod, "listar_itens_historico", return_value=[]), \
+         _mock_historico_vazio(), _mock_cobertura_cruzada_vazia():
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    existente = resultado["cobertura_existente"]
+    assert len(existente) == 1
+    assert existente[0]["casa"] == "Genial Analisa"
+    assert existente[0]["atualmente_monitorada"] is False
+    # BTG e Nord (monitoradas, sem publicacao) continuam corretos - Genial
+    # nunca entra nessa lista (ela nao esta em casas_monitoradas).
+    assert {c["casa"] for c in resultado["cobertura_monitorada_sem_publicacao"]} == {
+        "BTG Pactual Research", "Nord Research",
+    }
+
+
+def test_cobertura_por_ticker_historico_recomendacoes_vem_de_itens_historico():
+    publicacoes = [_pub("BTG Pactual Research", "l1", data_publicacao="2026-11-20",
+                          recomendacao="COMPRA", preco_alvo=60.0)]
+    versoes_anteriores = [
+        {"casa": "BTG Pactual Research", "titulo": "versao antiga", "data": "2026-10-01",
+         "recomendacao": "NEUTRO", "preco_alvo": 45.0, "substituido_em": "2026-11-15T00:00:00Z"},
+    ]
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=publicacoes), \
+         patch.object(comp_mod, "obter_cotacao", return_value={"preco": 50.0, "erro": None}), \
+         patch.object(comp_mod, "listar_itens_historico", return_value=versoes_anteriores), \
+         _mock_historico_vazio(), _mock_cobertura_cruzada_vazia():
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    item = resultado["cobertura_existente"][0]
+    assert len(item["historico_recomendacoes"]) == 1
+    assert item["historico_recomendacoes"][0]["recomendacao"] == "NEUTRO"
+    assert item["historico_recomendacoes"][0]["preco_alvo"] == 45.0
+
+
+def test_cobertura_por_ticker_historico_tabela_ausente_degrada_sem_quebrar():
+    publicacoes = [_pub("BTG Pactual Research", "l1", data_publicacao="2026-11-20",
+                          recomendacao="COMPRA", preco_alvo=60.0)]
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=publicacoes), \
+         patch.object(comp_mod, "obter_cotacao", return_value={"preco": 50.0, "erro": None}), \
+         patch.object(comp_mod, "listar_itens_historico", return_value=[]), \
+         _mock_historico_vazio(), _mock_cobertura_cruzada_vazia():
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    assert resultado["cobertura_existente"][0]["historico_recomendacoes"] == []
+
+
+def test_cobertura_por_ticker_consenso_e_o_mesmo_objeto_de_montar_relatorio_nunca_recalculado():
+    publicacoes = [
+        _pub("BTG Pactual Research", "l1", data_publicacao="2026-11-20", recomendacao="COMPRA", preco_alvo=60.0),
+        _pub("Nord Research", "l2", data_publicacao="2026-11-18", recomendacao="VENDA", preco_alvo=40.0),
+    ]
+    with patch.object(comp_mod, "CASAS", _CASAS_TESTE), \
+         patch.object(comp_mod, "listar_premissas", return_value=publicacoes), \
+         patch.object(comp_mod, "obter_cotacao", return_value={"preco": 50.0, "erro": None}), \
+         patch.object(comp_mod, "listar_itens_historico", return_value=[]), \
+         _mock_historico_vazio(), _mock_cobertura_cruzada_vazia():
+        esperado = comp_mod.montar_relatorio_comparativo("WEGE3")
+        resultado = comp_mod.cobertura_por_ticker("WEGE3")
+    assert resultado["consenso"] == esperado["consenso"]
+    assert resultado["consenso"]["amostra_insuficiente"] is False
+    assert resultado["consenso"]["empate"] is True  # 1 COMPRA x 1 VENDA

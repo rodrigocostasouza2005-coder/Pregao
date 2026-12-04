@@ -67,9 +67,10 @@ import statistics
 from datetime import datetime
 
 from data.market_researcher import cobertura_cruzada_casas, historico_fundamentos
+from data.prices import obter_cotacao
 from data.radar import linha_valuation
-from data.research import historico
-from data.research.store import listar_premissas
+from data.research import CASAS, historico
+from data.research.store import listar_itens_historico, listar_premissas
 
 # ============================================================
 # Normalizacao de recomendacao (heuristica PEQUENA e EXPLICITA, NUNCA um
@@ -909,4 +910,193 @@ def montar_relatorio_comparativo(ticker: str) -> dict:
         "indicadores_adicionais": comparacao["indicadores_adicionais"],
         "pontos_atencao": pontos_atencao,
         "fontes_evidencias": fontes,
+    }
+
+
+# ============================================================
+# Cobertura de research por ticker (missao "cobertura de research",
+# 2026-12-04, pedido explicito do Rodrigo) - cruza o universo MONITORADO
+# (CASAS, ver data/research/__init__.py) com o estado estruturado mais
+# recente de cada casa (montar_relatorio_comparativo, acima - ZERO
+# calculo/consulta novo duplicado, so' reorganiza + agrega 2 coisas que
+# faltavam: potencial implicito e historico de versoes).
+#
+# Separacao em 4 grupos (pedido explicito, NUNCA misturados):
+# - cobertura_existente: casas com publicacao estruturada deste ticker
+#   (pode incluir casa hoje disponivel=False em CASAS - ver
+#   `atualmente_monitorada` em cada item: research_premissas e'
+#   PERMANENTE, dado real de quando a casa cobria o ativo nao desaparece
+#   so' porque o projeto parou de tentar coletar essa casa depois).
+# - cobertura_monitorada_sem_publicacao: casas disponivel=True SEM
+#   nenhuma publicacao deste ticker - NUNCA tratado como neutro/
+#   negativo, so' "sem dado ainda".
+# - cobertura_indisponivel: casas disponivel=False em CASAS (bloqueio
+#   tecnico confirmado, ver motivo_indisponivel de cada uma) - sempre a
+#   MESMA lista, independente do ticker (nao e' especifico do ativo).
+# - consenso: a MESMA instancia calculada por montar_relatorio_comparativo
+#   (_consenso, limiar de 2 casas com recomendacao classificada) - nunca
+#   recalculada aqui.
+# ============================================================
+
+def _potencial_implicito_pct(preco_alvo, preco_atual) -> tuple[float | None, str | None]:
+    """(potencial_pct, motivo_indisponivel) - upside/downside do
+    preco-alvo da casa vs a cotacao ATUAL (data.prices.obter_cotacao,
+    mesma fonte/cache do resto do app). SEMPRE um CALCULO INTERNO do
+    PREGAO (nenhuma casa monitorada expõe esse numero pronto em
+    research_premissas) - nunca confundido com um dado reportado pela
+    propria casa. None explicito (nunca 0, nunca omitido) quando falta
+    preco-alvo numerico OU cotacao atual."""
+    if not isinstance(preco_alvo, (int, float)) or isinstance(preco_alvo, bool):
+        return None, "casa não publicou preço-alvo numérico"
+    if not preco_atual:
+        return None, "cotação atual indisponível pra calcular potencial"
+    return (preco_alvo - preco_atual) / preco_atual * 100, None
+
+
+def _historico_recomendacoes_por_casa(ticker: str) -> dict:
+    """{casa: [versoes anteriores, mais recente primeiro]} a partir de
+    research_itens_historico (ver data/research/store.py:
+    listar_itens_historico) -[] por casa sem nenhuma versao arquivada;
+    {} inteiro (toda casa cai no fallback [] de .get() de quem chama)
+    quando o banco esta fora do ar OU a tabela ainda nao existe (as 2
+    situacoes - ver docstring de listar_itens_historico - degradam pra
+    'sem historico', nunca pra excecao)."""
+    linhas = listar_itens_historico([ticker])
+    por_casa: dict = {}
+    for linha in linhas or []:
+        casa = linha.get("casa")
+        if not casa:
+            continue
+        por_casa.setdefault(casa, []).append({
+            "titulo": linha.get("titulo"),
+            "data": linha.get("data"),
+            "recomendacao": linha.get("recomendacao"),
+            "preco_alvo": linha.get("preco_alvo"),
+            "substituido_em": linha.get("substituido_em"),
+        })
+    return por_casa
+
+
+def cobertura_por_ticker(ticker: str) -> dict:
+    """Visao completa de cobertura de research pra 1 ticker - pensada pra
+    UI > Visão 360 > Research (ver ui/visao_360_tab.py:_render_research)
+    mostrar, pro MESMO ativo: quem cobre de verdade, quem o projeto
+    monitora mas ainda não tem publicação, e quem está fora do alcance
+    por bloqueio técnico confirmado - nunca misturados na mesma lista.
+
+    Nunca lança excecao: todo estado de indisponibilidade (banco fora do
+    ar, cotação indisponível, tabela de histórico ausente) é explícito no
+    retorno, igual ao resto deste módulo.
+
+    Retorno (chaves sempre presentes):
+    - disponivel: False só quando o banco de research_premissas está
+      fora do ar (comparar_ticker/montar_relatorio_comparativo não
+      respondeu) - nesse caso só `cobertura_indisponivel`/`n_monitoradas`
+      (metadado puro de CASAS, não depende do banco) são confiáveis.
+    - n_monitoradas: quantas casas o projeto tenta coletar hoje
+      (CASAS com disponivel=True), independente deste ticker.
+    - cobertura_existente: 1 entrada por casa com publicação estruturada
+      deste ticker - casa, fonte, recomendação (original + categoria
+      normalizada), preço-alvo, potencial_pct (CÁLCULO INTERNO, ver
+      _potencial_implicito_pct), data de publicação, título, link pra
+      fonte original, histórico de versões anteriores (research_itens_
+      historico) e `atualmente_monitorada` (False quando a casa que
+      publicou isso já não está mais em coleta ativa - CASAS pode ter
+      mudado desde a publicação; dado preservado, nunca escondido).
+    - cobertura_monitorada_sem_publicacao: casas disponivel=True sem
+      nenhuma publicação deste ticker - casa + fonte.
+    - cobertura_indisponivel: casas disponivel=False em CASAS - casa,
+      fonte, motivo_indisponivel (mesma lista pra qualquer ticker).
+    - consenso: dict de _consenso (mesmo critério/limiar de
+      montar_relatorio_comparativo) - None só quando disponivel=False.
+    - dispersao_precos_alvo / divergencia_recomendacao / fontes_evidencias:
+      PASSTHROUGH direto de montar_relatorio_comparativo (zero cálculo
+      novo) - só pra UI ter uma única fonte pra toda a seção de research
+      por ticker, sem precisar chamar os 2 agregadores separadamente.
+      None/[] quando disponivel=False."""
+    ticker = (ticker or "").strip().upper()
+
+    casas_indisponiveis = sorted(
+        (c for c in CASAS if not c.get("disponivel")), key=lambda c: c["nome"],
+    )
+    casas_monitoradas = sorted(
+        (c for c in CASAS if c.get("disponivel")), key=lambda c: c["nome"],
+    )
+    cobertura_indisponivel = [
+        {"casa": c["nome"], "fonte": c.get("fonte"), "motivo_indisponivel": c.get("motivo_indisponivel")}
+        for c in casas_indisponiveis
+    ]
+    n_monitoradas = len(casas_monitoradas)
+
+    relatorio = montar_relatorio_comparativo(ticker)
+    if not relatorio.get("disponivel"):
+        return {
+            "disponivel": False,
+            "ticker": ticker,
+            "motivo": relatorio.get("motivo") or "banco de research indisponível nesta checagem.",
+            "n_monitoradas": n_monitoradas,
+            "cobertura_existente": [],
+            "cobertura_monitorada_sem_publicacao": [],
+            "cobertura_indisponivel": cobertura_indisponivel,
+            "consenso": None,
+            "dispersao_precos_alvo": None,
+            "divergencia_recomendacao": None,
+            "fontes_evidencias": [],
+        }
+
+    nomes_monitorados = {c["nome"] for c in casas_monitoradas}
+    casas_por_nome = {c["nome"]: c for c in CASAS}
+    casas_com_publicacao = {linha["casa"] for linha in relatorio["tabela_comparativa"]}
+
+    cot = obter_cotacao(ticker)
+    preco_atual = cot.get("preco") if not cot.get("erro") else None
+    historico_por_casa = _historico_recomendacoes_por_casa(ticker)
+
+    cobertura_existente = []
+    for linha in sorted(relatorio["tabela_comparativa"], key=lambda l: l["casa"]):
+        potencial_pct, potencial_motivo = _potencial_implicito_pct(linha.get("preco_alvo"), preco_atual)
+        casa_registrada = casas_por_nome.get(linha["casa"])
+        cobertura_existente.append({
+            "casa": linha["casa"],
+            "fonte": casa_registrada.get("fonte") if casa_registrada else None,
+            "atualmente_monitorada": linha["casa"] in nomes_monitorados,
+            "recomendacao": linha.get("recomendacao_original"),
+            "categoria_recomendacao": linha.get("recomendacao_categoria"),
+            "preco_alvo": linha.get("preco_alvo"),
+            "potencial_pct": potencial_pct,
+            "potencial_pct_motivo_indisponivel": potencial_motivo,
+            "data_publicacao": linha.get("data_publicacao"),
+            "titulo": linha.get("titulo"),
+            "link": linha.get("link"),
+            "historico_recomendacoes": historico_por_casa.get(linha["casa"], []),
+        })
+
+    cobertura_monitorada_sem_publicacao = [
+        {"casa": c["nome"], "fonte": c.get("fonte")}
+        for c in casas_monitoradas if c["nome"] not in casas_com_publicacao
+    ]
+
+    return {
+        "disponivel": True,
+        "ticker": ticker,
+        "n_monitoradas": n_monitoradas,
+        "cobertura_existente": cobertura_existente,
+        "cobertura_monitorada_sem_publicacao": cobertura_monitorada_sem_publicacao,
+        "cobertura_indisponivel": cobertura_indisponivel,
+        "consenso": relatorio["consenso"],
+        # Passthrough de montar_relatorio_comparativo (ZERO calculo novo
+        # aqui) - deixa a UI (ui/visao_360_tab.py) migrar pra usar so'
+        # este retorno como fonte unica da secao de research por ticker,
+        # sem precisar chamar os 2 agregadores separadamente nem duplicar
+        # a leitura (cache de UI, ver _comparativo_casas_cacheado, ja
+        # evita a chamada de rede/banco em duplicidade dentro do mesmo
+        # render - isto aqui e' so' pra nao duplicar TAMBEM as chaves do
+        # dict que a UI precisa).
+        "dispersao_precos_alvo": relatorio["dispersao_precos_alvo"],
+        "divergencia_recomendacao": relatorio["divergencias_premissas"]["recomendacao"],
+        "fontes_evidencias": relatorio["fontes_evidencias"],
+        "potencial_pct_metodologia": (
+            "CÁLCULO INTERNO do PREGAO: (preço-alvo da casa - cotação atual) / cotação atual * 100 "
+            "- nunca um número reportado pela própria casa de research."
+        ),
     }
