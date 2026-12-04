@@ -102,6 +102,20 @@ Estado atual das fontes (revisado em 2026-11-04):
   investigacao MARCADA COMO INCOMPLETA (nao e' veredito final de
   bloqueio/ausencia de conteudo) - revisitar com mais orcamento de tempo
   ou outro ambiente de rede antes de descartar de vez.
+- UBS CIO Insights: investigacao CONCLUIDA em 04/12/2026 (missao "Fase 2 -
+  cobertura de research", apos a auditoria de 2026-12-03 ter apontado essa
+  entrada como a de maior confianca das 3 investigacoes incompletas
+  restantes - ver docs/auditoria-expansao-cobertura-research-20261203.md
+  item 9). Mesmo padrao sitemap+pagina dos outros 5 bancos globais - ver
+  comentario da propria entrada em CASAS e docstring completa de
+  data/research/ubs_insights.py. EQI Research (reconfirmado indisponivel,
+  mecanismo de descoberta por sitemap continua quebrado + achado novo:
+  ate' artigo linkado na home AO VIVO devolveu 404 em requisicao direta) e
+  Eleven Financial (reinvestigado: app mudou de dominio pra
+  portal.elevenfinancial.com, bundle JS confirma infra de login/OAuth
+  obrigatoria pra API real) tiveram suas entradas em CASAS atualizadas com
+  o achado desta rodada, mas permanecem disponivel=False - ver comentario
+  de cada entrada.
 
 Os itens coletados sao persistidos no Supabase (tabela research_itens,
 ver data/research/store.py) - a aba RESEARCH sempre le do banco primeiro
@@ -119,7 +133,7 @@ from data.coletores_status import obter_status, registrar_tentativa
 
 from . import (
     bankofamerica, btg, citi, dbresearch, genial, genial_lives, goldman_sachs, jefferies,
-    jpmorgan, levante, montebravo, morgan_stanley, nord, store, xp,
+    jpmorgan, levante, montebravo, morgan_stanley, nord, store, ubs_insights, xp,
 )
 from .base import TEMPO_MAX_COLETA_S, CooldownPorChave
 
@@ -698,26 +712,39 @@ CASAS = [
         "motivo_indisponivel": "pagina /insights da' HTTP 404 e /news-and-insight carrega mas e' renderizada client-side (0 sub-paginas no sitemap/HTML estatico) - nenhum mecanismo de descoberta encontrado no orcamento de tempo desta rodada; investigacao incompleta, nao e' veredito final",
     },
     {
-        # Investigada em 12/11/2026 (mesma missao acima). O hub publico
-        # "UBS CIO" (ubs.com/global/en/wealthmanagement/insights.html)
-        # existe e carrega (HTTP 200); o sitemap.xml e' um indice bem
-        # maior que o dos outros bancos (dezenas de sitemaps por
-        # pais/idioma, o do "en" global sozinho tem 3.9MB e ~2400
-        # ocorrencias de "/insights/"). Nao foi possivel, no orcamento de
-        # tempo desta rodada, confirmar quais desses itens sao RECENTES
-        # (o filtro por <lastmod> adjacente ao <loc> nao bateu no formato
-        # real do arquivo - precisa de um parser mais cuidadoso da
-        # estrutura) nem distinguir conteudo editorial atual de paginas
-        # antigas (ha' itens de 2018-2024 misturados). Registrada
-        # indisponivel por ora - candidata a revisitar com mais tempo de
-        # investigacao, diferente de bloqueio de borda ou paywall.
+        # Investigacao concluida em 04/12/2026 (missao "Fase 2 - cobertura
+        # de research", apos auditoria de 2026-12-03 ter deixado esta
+        # entrada marcada como candidata #1 de maior confianca - ver
+        # docs/auditoria-expansao-cobertura-research-20261203.md item 9).
+        # A investigacao anterior (12/11/2026, texto antigo preservado no
+        # historico do git) tinha ficado incompleta: "sitemap multi-pais
+        # grande demais, lastmod nao bateu no formato esperado". Achado
+        # real que resolveu isso: o indice raiz (ubs.com/sitemap.xml) tem
+        # 1 sitemap FILHO por pais/idioma (nao um unico arquivo gigante) -
+        # "global/en.sitemap.xml" (~4MB, 1478 URLs sob /wealthmanagement/
+        # insights/) e' o relevante aqui. Esse sitemap filho REALMENTE nao
+        # tem nenhum <lastmod> (confirmado: 0 ocorrencias no arquivo real)
+        # - a causa raiz nao era um parser com bug, era a premissa errada
+        # de que lastmod existia. Solucao: o boletim diario do "Chief
+        # Investment Office" usa um slug data-codificado
+        # (.../house-view/daily/<ano>/latest-DDMMYYYY.html) - a data vem
+        # do PROPRIO slug, cruzada com o dateModified real do bloco
+        # ld+json de cada pagina (confirmado identico em 2 paginas reais
+        # testadas, incluindo uma do MESMO DIA desta investigacao:
+        # "latest-04122026" com headline "AI encryption warnings
+        # reinforce cybersecurity's long-term appeal"). Research
+        # institucional completo (sell-side, via UBS Neo) continua
+        # client-only - este coletor nunca chama o boletim diario de "UBS
+        # Research" (ver docstring completa de data/research/
+        # ubs_insights.py pro detalhe da investigacao e da limitacao).
         "id": "ubs_insights",
         "nome": "UBS CIO Insights",
-        "fonte": "ubs.com/global/en/wealthmanagement/insights.html (nao confirmado - sitemap multi-pais nao analisado por completo no orcamento desta rodada)",
-        "ativa_por_padrao": False,
-        "disponivel": False,
+        "fonte": "ubs.com/global/en/wealthmanagement/insights/chief-investment-office/house-view/daily (conteudo publico; research completo e' client-only)",
+        "ativa_por_padrao": True,
+        "disponivel": True,
+        "obter_relatorios": ubs_insights.obter_relatorios,
         "extrator_texto": None,
-        "motivo_indisponivel": "hub publico existe mas o sitemap real e' um indice multi-pais/idioma muito grande (3.9MB so' pro 'en' global); nao foi possivel confirmar recencia/estrutura dos itens no orcamento de tempo desta rodada - investigacao incompleta, nao e' veredito final",
+        "motivo_falha": ubs_insights.motivo_ultima_falha,
     },
     {
         # Investigada em 12/11/2026 (missao Agente B, Grupo 2 - research
@@ -784,25 +811,40 @@ CASAS = [
         "motivo_indisponivel": "feed publico e' o blog educacional geral (nao analise de acoes); as paginas por ticker de 'Suno Analitica' sao perfil de cotacao continuamente atualizado (dateModified muda por cotacao, nao por relatorio novo) - sem um feed/sitemap de RELATORIOS individuais, nao ha' como distinguir relatorio novo de atualizacao de cotacao",
     },
     {
-        # Investigada em 12/11/2026 (mesma missao acima). O dominio real
-        # da empresa (elevenfinancial.com.br, confirmado pelo <title>
-        # "ELEVEN FINANCIAL" na resposta real) carrega sem bloqueio, mas e'
-        # uma SPA client-side (bundle JS de inicializacao de popups/
-        # tracking no HTML, sem nenhum link de navegacao no HTML
-        # estatico). "/sitemap.xml" e "/sitemap_index.xml" devolvem o
-        # MESMO HTML da home (fallback de rota SPA, nao um sitemap real) -
-        # nenhum XML valido encontrado. Sem conseguir enumerar nenhuma
-        # pagina de research no orcamento de tempo desta rodada, nao ha'
-        # fonte coletavel identificada - investigacao incompleta (um
-        # endpoint de API client-side pode existir e nao foi encontrado),
-        # nao e' veredito final de bloqueio.
+        # Reinvestigada em 04/12/2026 (missao "Fase 2 - cobertura de
+        # research", apos auditoria de 2026-12-03 ter deixado esta
+        # entrada como candidata #3, menor confianca - ver docs/
+        # auditoria-expansao-cobertura-research-20261203.md item 9).
+        # Achado novo real desta rodada: "elevenfinancial.com.br" (o
+        # dominio testado em 12/11/2026) mudou - hoje redireciona (301)
+        # pra "elevenfinancial.com" (sem ".br"), que agora e' uma landing
+        # page de captura de lead hospedada no Leadpages (<title> ainda
+        # "ELEVEN FINANCIAL", mas servidor "Leadpages" - nao e' mais o app
+        # real da empresa). O app real (SPA client-side, mesmo sintoma ja'
+        # documentado em 12/11/2026) mudou de endereco pra
+        # "portal.elevenfinancial.com" (achado novo, link encontrado na
+        # landing page) - robots.txt desse dominio tambem cai no fallback
+        # de rota SPA (mesmo HTML da home, confirmando o mesmo padrao).
+        # Novo nesta rodada: o bundle JS do app real (assets/index.*.js,
+        # ~2.5MB) expoe 2 dominios de infraestrutura REAIS -
+        # "apim.elevenfinancial.com" (API gateway) e
+        # "login.elevenfinancial.com/auth/realms/default/..." (Keycloak,
+        # OAuth/OIDC) - confirma que QUALQUER chamada de API real exige
+        # login (nao e' mais so' "SPA sem sitemap encontrado", e' infra de
+        # autenticacao confirmada de ponta a ponta). Nenhuma rota publica/
+        # anonima encontrada no bundle (busca por literais "/public",
+        # "/research", "/reports" etc - so' "/news" apareceu, sem
+        # confirmacao de que e' anonima). Veredito mais forte que o de
+        # 12/11/2026 (que era so' "investigacao incompleta"): a infra de
+        # auth existe e e' obrigatoria pra API real, nao contornada por
+        # regra do projeto.
         "id": "eleven_financial",
         "nome": "Eleven Financial",
-        "fonte": "elevenfinancial.com.br (SPA client-side - nenhum sitemap/listagem real encontrado no orcamento desta rodada)",
+        "fonte": "portal.elevenfinancial.com (SPA client-side; API real em apim.elevenfinancial.com exige login via login.elevenfinancial.com/Keycloak)",
         "ativa_por_padrao": False,
         "disponivel": False,
         "extrator_texto": None,
-        "motivo_indisponivel": "site carrega sem bloqueio mas e' renderizado inteiramente client-side (SPA); '/sitemap.xml' cai no fallback de rota SPA (mesmo HTML da home, nao XML real) - nenhuma pagina de research nem API publica encontrada no orcamento de tempo desta rodada",
+        "motivo_indisponivel": "app real mudou pra portal.elevenfinancial.com (SPA, mesmo sintoma de sitemap/robots em fallback de rota); bundle JS confirma API real (apim.elevenfinancial.com) atras de login obrigatorio (login.elevenfinancial.com, Keycloak/OAuth) - nenhuma rota publica/anonima encontrada no orcamento desta rodada, e contornar login esta fora de regra do projeto",
     },
     {
         # Investigada em 12/11/2026 (mesma missao acima). Nao foi possivel
@@ -826,6 +868,49 @@ CASAS = [
         "disponivel": False,
         "extrator_texto": None,
         "motivo_indisponivel": "falha de certificado TLS ao conectar neste ambiente ('Hostname mismatch'), mesmo com verificacao desligada - nao foi possivel buscar nenhuma pagina do dominio; limitacao do ambiente de investigacao, nao um veredito sobre bloqueio/disponibilidade da fonte",
+    },
+    {
+        # Investigada em 04/12/2026 (missao "Fase 2 - cobertura de
+        # research", candidata #2 da auditoria de 2026-12-03 - ver docs/
+        # auditoria-expansao-cobertura-research-20261203.md item 9, que
+        # tinha deixado "mecanismo de descoberta quebrado" como
+        # investigacao incompleta). Reconfirmado nesta rodada com
+        # requisicao real: "portal.euqueroinvestir.com" (sugerido como
+        # possivel WordPress separado) NAO existe como site proprio - e' so'
+        # um redirect (301) pro dominio principal (euqueroinvestir.com), que
+        # NAO expoe REST API de WordPress (/wp-json/wp/v2/posts -> HTTP
+        # 404). O indice de sitemap real (euqueroinvestir.com/sitemap/
+        # portal.xml) continua declarando sitemaps MENSAIS
+        # (/sitemap/2026/12/sitemap.xml, /sitemap/2026/11/sitemap.xml) que
+        # devolvem HTTP 404 ao serem buscados direto - exatamente o mesmo
+        # sintoma documentado na auditoria de 2026-12-03 (nao e' bloqueio
+        # de borda: robots.txt permite tudo, e sitemaps de meses mais
+        # antigos, ex: 2025/1, respondem 200 normalmente - parece
+        # regressao/bug especifico dos meses mais recentes do proprio
+        # site). O sitemap alternativo "googlenews.xml" responde 200, mas
+        # (achado novo) esta' desatualizado (item mais recente de
+        # 28/10/2026, 37 dias antes desta investigacao - bem fora da
+        # janela de ~48h esperada de um sitemap de noticias) e zero URLs
+        # "/eqi-research/" nele. Achado novo mais forte desta rodada: a
+        # propria pagina-indice "/eqi-research" E os artigos individuais
+        # ainda linkados na home AO VIVO (ex: "/eqi-research/
+        # onde-investir-reeleicao-lula", confirmado presente no HTML da
+        # home consultada agora) devolvem HTTP 404 numa requisicao direta
+        # - com UA do projeto E com UA de navegador comum + Referer da
+        # home, mesmo resultado. Nao da' pra descartar 100% que seja
+        # deteccao de fingerprint TLS (curl_cffi, que reproduziria melhor
+        # um navegador real, esta' quebrado neste ambiente Windows -
+        # limitacao ja' documentada na auditoria de 2026-12-03 secao 5);
+        # mas combinado com o mecanismo de descoberta por sitemap JA'
+        # confirmado quebrado, nao ha' hoje nenhum caminho confiavel e
+        # reprodutivel pra um coletor agendado encontrar relatorio novo.
+        "id": "eqi_research",
+        "nome": "EQI Research",
+        "fonte": "euqueroinvestir.com/eqi-research (sitemaps mensais do indice real devolvem 404; paginas linkadas na home tambem devolvem 404 em requisicao direta)",
+        "ativa_por_padrao": False,
+        "disponivel": False,
+        "extrator_texto": None,
+        "motivo_indisponivel": "mecanismo de descoberta por sitemap confirmado quebrado (sitemaps mensais de 2026-11/2026-12 declarados no indice devolvem HTTP 404; meses antigos funcionam, sugerindo bug/regressao recente do proprio site) e, nesta rodada, ate' a pagina-indice e artigos individuais ainda linkados na home devolveram HTTP 404 em requisicao direta (nao reproduzido com login nem contornando nada) - sem fonte estavel e reprodutivel pra um coletor agendado; nao e' veredito definitivo de bloqueio de borda (curl_cffi, que simularia melhor um navegador real, esta' quebrado neste ambiente especifico - mesma limitacao ja documentada na auditoria de 2026-12-03)",
     },
 ]
 

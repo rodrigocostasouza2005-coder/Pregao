@@ -71,6 +71,12 @@
       "fonte": "levanteideias.com.br (feed RSS do blog, itens com ticker B3 ou categoria de research)",
       "id": "levante",
       "nome": "Levante Ideias de Investimentos"
+    },
+    {
+      "ativa_por_padrao": true,
+      "fonte": "ubs.com/global/en/wealthmanagement/insights/chief-investment-office/house-view/daily (conteudo publico; research completo e' client-only)",
+      "id": "ubs_insights",
+      "nome": "UBS CIO Insights"
     }
   ]
 }
