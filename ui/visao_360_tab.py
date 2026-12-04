@@ -92,6 +92,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import streamlit as st
+from streamlit.errors import (
+    StreamlitInvalidFormCallbackError,
+    StreamlitInvalidLayoutContextError,
+)
 
 import config
 from data.coordenador_central import premissas_automaticas, valuation_setorial
@@ -513,6 +517,73 @@ def _render_acoes_rapidas(ticker: str):
                 navegacao.link(
                     rotulo, area, sub, chave=f"v360_acao_{area}_{sub}_{ticker}", ticker=ticker,
                 )
+
+
+def _workbook_excel_bytes(ticker: str, consolidado: dict | None) -> bytes:
+    # import tardio (mesmo motivo de jobs.morning_call_pdf em
+    # ui/morning_call_tab.py): openpyxl/jobs.export_excel só carregam
+    # quando alguém realmente clica em exportar, não em todo rerun da
+    # tela.
+    from jobs.export_excel import gerar_workbook_ticker
+
+    return gerar_workbook_ticker(ticker, consolidado=consolidado)
+
+
+def _render_exportar_excel(ticker: str, consolidado: dict | None):
+    """Botão "EXPORTAR PARA EXCEL (.XLSX)" - workbook institucional com as
+    8 abas de dado real (Resumo/Histórico/Indicadores/Research/Premissas/
+    DCF/Cenários/Sensibilidade), ver jobs/export_excel.py. Gera sob
+    demanda (clique), nunca em todo rerun: montar o workbook chama rede de
+    verdade (yfinance, research das casas) - mesmo padrão em dois passos
+    (GERAR depois BAIXAR) já usado em ui/morning_call_tab.py pro PDF, pra
+    não recomputar a cada interação de outro widget da tela."""
+    chave_bytes = f"v360_xlsx_bytes_{ticker}"
+    chave_em = f"v360_xlsx_em_{ticker}"
+    with st.container(key="v360_exportar_excel"):
+        tem_arquivo = bool(st.session_state.get(chave_bytes))
+        rotulo = "ATUALIZAR EXCEL (.XLSX)" if tem_arquivo else "EXPORTAR PARA EXCEL (.XLSX)"
+        # Mesma defesa de ui/navegacao.py:link() (ver docstring dela): em
+        # suíte completa (milhares de execuções de AppTest no mesmo
+        # processo), o Streamlit 1.64 as vezes acusa current_form_id()
+        # não-vazio pra um st.button() que não está literalmente dentro de
+        # nenhum st.form() deste script (confirmado na prática - zero
+        # st.form em ui/visao_360_tab.py, e o mesmo botão roda limpo
+        # isolado ou em combinações pequenas; só aparece em escala). Sem
+        # este try/except um hiccup de estado do runtime de teste/produção
+        # faz a tela INTEIRA (Veredito, Fundamentos, Valuation...) cair,
+        # não só o botão - exatamente o que nunca pode acontecer aqui.
+        try:
+            clicado = st.button(rotulo, key=f"v360_xlsx_btn_{ticker}")
+        except (StreamlitInvalidFormCallbackError, StreamlitInvalidLayoutContextError) as exc:
+            print(f"[visao_360] st.button de exportar Excel recusado (contexto de form espúrio) pra {ticker}: {exc!r}")
+            st.caption(
+                "Exportação para Excel indisponível nesta execução (hiccup de renderização) - "
+                "atualize a página e tente de novo."
+            )
+            clicado = False
+        if clicado:
+            with st.spinner("Montando o workbook (.xlsx) - cotação, indicadores, research e DCF..."):
+                try:
+                    dados = _workbook_excel_bytes(ticker, consolidado)
+                    st.session_state[chave_bytes] = dados
+                    st.session_state[chave_em] = datetime.now()
+                except Exception as exc:
+                    print(f"[visao_360] export_excel falhou pra {ticker}: {exc!r}")
+                    st.error(
+                        "Não foi possível gerar o Excel agora (alguma fonte de dados não respondeu). "
+                        "Tente novamente em alguns instantes."
+                    )
+        dados = st.session_state.get(chave_bytes)
+        if dados:
+            gerado_em = st.session_state.get(chave_em)
+            if gerado_em:
+                st.caption(f"Workbook gerado em {gerado_em.strftime('%d/%m/%Y às %H:%M:%S')}.")
+            st.download_button(
+                "BAIXAR EXCEL (.XLSX)", dados,
+                file_name=f"pregao-{ticker.lower()}-{datetime.now().strftime('%Y-%m-%d')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"v360_xlsx_baixar_{ticker}",
+            )
 
 
 # ============================================================
@@ -2295,6 +2366,7 @@ def render_visao_360(ticker: str, prefs: dict):
     with st.container(border=True):
         _render_cabecalho(ticker, linha, prefs)
         _render_acoes_rapidas(ticker)
+        _render_exportar_excel(ticker, comite.get("consolidado"))
 
     with st.container(border=True):
         ds.painel_titulo("VEREDITO DO COMITÊ")
