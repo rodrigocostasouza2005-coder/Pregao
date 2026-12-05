@@ -547,6 +547,29 @@ def test_consenso_amostra_insuficiente_com_menos_de_2_classificadas():
     assert consenso["amostra_insuficiente"] is True
 
 
+def test_consenso_1_casa_classificada_sem_empate_nunca_vence_sozinha():
+    """Regressao do achado da revisao da PR #407: com EXATAMENTE 1 casa
+    cobrindo o ticker e classificada (sem nenhuma outra casa no estado,
+    logo sem possibilidade de empate), a categoria dessa unica casa
+    "vencia" sozinha no max()/candidatos por falta de concorrencia,
+    retornando amostra_insuficiente=True E categoria_mais_comum="OTIMISTA"
+    ao mesmo tempo (contraditorio). O teste anterior
+    (test_consenso_amostra_insuficiente_com_menos_de_2_classificadas) tem
+    2 casas que geram empate por coincidencia (1 classificada x 1
+    SEM_RECOMENDACAO = contagem {OTIMISTA: 1, SEM_RECOMENDACAO: 1}, ambas
+    com max=1), o que mascarava esse bug especifico. Aqui ha apenas 1
+    casa no estado inteiro - nenhum empate possivel - e ainda assim
+    categoria_mais_comum deve ser None."""
+    estado = _estado_full({
+        "Genial Analisa": {"recomendacao": "COMPRA"},
+    })
+    consenso = comp_mod._consenso(estado)
+    assert consenso["n_casas_com_recomendacao_classificada"] == 1
+    assert consenso["amostra_insuficiente"] is True
+    assert consenso["empate"] is False  # nao ha empate - so' 1 categoria no total
+    assert consenso["categoria_mais_comum"] is None  # nunca "vence" sozinha
+
+
 # ============================================================
 # 9. Evolucao historica - usa data/research/historico.py, nunca
 #    confunde ATUAL com HISTORICO

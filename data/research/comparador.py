@@ -713,6 +713,13 @@ def _consenso(estado_atual_por_casa: dict) -> dict:
         else:
             empate = True
 
+    if amostra_insuficiente:
+        # Com 0 ou 1 casa classificada nao ha "vencedor" possivel - o
+        # valor isolado nunca pode ganhar por falta de concorrencia.
+        # categoria_mais_comum SEMPRE None quando a amostra e insuficiente,
+        # independente de ter havido empate ou nao.
+        categoria_mais_comum = None
+
     return {
         "n_casas_total": n_total,
         "n_casas_com_recomendacao_classificada": n_classificadas,
