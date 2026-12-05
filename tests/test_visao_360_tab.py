@@ -201,7 +201,7 @@ _CONSOLIDADO_OK = _consolidado()
 
 
 def _script(*, cot=None, linha=None, perfil=None, analises="_SENTINEL_", analise=None,
-            perfil_erro=None, secao=None, cobertura="_SENTINEL_") -> str:
+            perfil_erro=None, secao=None, cobertura="_SENTINEL_", fund_avancados=None, roic_ke=None) -> str:
     """Monta o script do AppTest - cada mock vira repr() literal injetado
     no corpo (mesmo mecanismo de tests/test_coordenador_tab_sensibilidade_dcf.py).
     `analises="_SENTINEL_"` (string, nunca um valor real de teste) é só
@@ -211,10 +211,23 @@ def _script(*, cot=None, linha=None, perfil=None, analises="_SENTINEL_", analise
     andar de aprofundamento (default = Pareceres, como na tela real).
     `cobertura`: idem `analises` - sentinela própria pra distinguir "não
     mockar" (deixa `_cobertura_research_cacheada` bater na rede/banco
-    real, comportamento de antes desta missão) de "mockar com None"."""
+    real, comportamento de antes desta missão) de "mockar com None".
+
+    `fund_avancados`/`roic_ke` (2026-12-04, Fase 3 "indicadores
+    fundamentalistas"): render_visao_360 agora chama
+    data.prices.obter_fundamentos_avancados (EV/EBIT, cobertura de juros,
+    giro de ativos, FCO, CAGR receita) e
+    premissas_automaticas.roic_vs_ke (Ke via CAPM/ANBIMA/Focus) - as 2
+    batem rede real (yfinance/macro) se não mockadas. Mesma fronteira de
+    mock já declarada no docstring deste arquivo (mocka no atributo do
+    MÓDULO que chama a fonte); default {{}} = "indisponível" em ambas,
+    preservando o comportamento de ANTES desta missão pra todo teste
+    existente que não passa estes argumentos."""
     cot = _COT_OK if cot is None else cot
     linha = _LINHA_OK if linha is None else linha
     perfil = _PERFIL_OK if perfil is None else perfil
+    fund_avancados = {} if fund_avancados is None else fund_avancados
+    roic_ke = {} if roic_ke is None else roic_ke
     analises_repr = repr([{"id": "analise-abc123", "status": "CONCLUIDA", "iniciado_em": "2026-11-24T12:00:00+00:00"}]) \
         if analises == "_SENTINEL_" else repr(analises)
     analise = _CONSOLIDADO_OK if analise is None else analise
@@ -232,6 +245,8 @@ def _script(*, cot=None, linha=None, perfil=None, analises="_SENTINEL_", analise
         f'patch.object(v360, "obter_cotacao", return_value={cot!r})',
         f'patch.object(v360, "obter_indicadores", return_value={_INDICADORES_OK!r})',
         f'patch.object(v360, "linha_valuation", return_value={linha!r})',
+        f'patch.object(v360, "obter_fundamentos_avancados", return_value={fund_avancados!r})',
+        f'patch.object(v360.premissas_automaticas, "roic_vs_ke", return_value={roic_ke!r})',
         f'patch.object(v360, "_contexto_cacheado", return_value={_CONTEXTO_VAZIO!r})',
         f'patch.object(v360, "listar_analises_por_ticker", return_value={analises_repr})',
         f'patch.object(v360, "obter_analise", return_value={analise_repr})',
@@ -354,14 +369,90 @@ def test_indicador_sem_valor_aparece_na_grade_com_traco_nunca_desaparece():
     deveria fazer). Neste mock (_CONSOLIDADO_OK com analistas=[]),
     P/L MEDIANA SETOR e ROIC TRIMESTRAL não têm valor (vêm só do parecer
     do market_researcher, que não existe aqui) - têm que continuar
-    listados na grade, com "—", nunca desaparecer."""
+    listados na grade, com "—", nunca desaparecer.
+
+    Contagens atualizadas em 2026-12-04 (Fase 3 "indicadores
+    fundamentalistas"): Valuation ganhou EV/EBIT e P/FCF (nenhum dos 2
+    disponível neste mock - fund_avancados/_LINHA_OK não os trazem) =
+    7 itens, 4 disponíveis (P/L, P/VP, EV/EBITDA, DIV. YIELD). Rentabilidade
+    ganhou ROA, MARGEM BRUTA e ROIC−Ke (idem, nenhum disponível) = 8
+    itens, 4 disponíveis (ROE, MARGEM LÍQUIDA, MARGEM EBITDA, MARGEM
+    OPERACIONAL)."""
     at = _roda(_script())
     textos = _textos(at)
     assert "P/L MEDIANA SETOR" in textos
     assert "ROIC TRIMESTRAL" in textos
-    # Valuation (só P/L MEDIANA SETOR falta) e Rentabilidade (só ROIC
-    # falta) ficam 4 de 5 cada - a contagem conta valor real, não itens.
-    assert textos.count("4 de 5 indicadores disponíveis") == 2
+    assert "EV/EBIT" in textos
+    assert "ROA" in textos
+    assert textos.count("4 de 7 indicadores disponíveis") == 1
+    assert textos.count("4 de 8 indicadores disponíveis") == 1
+
+
+def test_indicadores_novos_fase3_20261204_renderizam_com_dado_completo():
+    """Cobertura ponta a ponta dos 14 indicadores novos da Fase 3 da
+    missão "indicadores fundamentalistas" (docs/auditoria-indicadores-
+    fundamentalistas-20261203.md): 9 triviais (P/FCF, ROA, margem bruta,
+    cresc. EBITDA/FCF, dívida bruta, conversão EBITDA→caixa, liquidez
+    corrente, ROIC vs Ke) + 5 médio esforço (EV/EBIT, cobertura de
+    juros, CAGR 3 anos, giro de ativos, FCO) - todos com valor presente
+    aparecem na tela, com a ressalva de Ke (nunca WACC completo) e o
+    intervalo real de anos do CAGR (nunca um intervalo genérico)."""
+    linha = dict(_LINHA_OK, roa=11.068, margem_bruta=52.088, divida_bruta=362_505_011_200.0,
+                 liquidez_corrente=0.898, p_fcf=4.9, beta=0.6067)
+    fund_avancados = {
+        "ev_ebit": 28.05, "cobertura_juros": 7.54, "giro_ativos": 0.40,
+        "fco": 36_047_000_000.0, "cagr_receita_3a_pct": -10.51,
+        "anos_disponiveis_receita": [2025, 2024, 2023, 2022],
+    }
+    roic_ke = {
+        "roic_pct": 15.0, "ke_pct": 22.45, "diferenca_pp": -7.45,
+        "rotulo_ke": "Ke (CAPM) - não é WACC completo (falta Kd real, ver docstring deste módulo)",
+        "motivo": None,
+    }
+    analistas = [{
+        "id": "market_researcher", "nome": "Market Researcher — Analista de Empresas",
+        "indicadores": {
+            "roic_trimestral_pct": 3.3, "ebitda_ytd_yoy_pct": 12.5,
+            "fcf_ytd_yoy_pct": -4.2, "conversao_ebitda_caixa_pct": 57.17,
+        },
+    }]
+    analise = _consolidado(analistas=analistas)
+    at = _roda(_script(linha=linha, fund_avancados=fund_avancados, roic_ke=roic_ke, analise=analise))
+    textos = _textos(at)
+    assert "EV/EBIT" in textos
+    assert "P/FCF" in textos
+    assert "ROA" in textos
+    assert "MARGEM BRUTA" in textos
+    assert "CAGR RECEITA (3 ANOS)" in textos
+    assert "yfinance · base 2022–2025" in textos  # intervalo REAL, nunca "5-10 anos" generico
+    assert "CRESC. EBITDA (ACUM. ANO)" in textos
+    assert "CRESC. FCF (ACUM. ANO)" in textos
+    assert "DÍVIDA BRUTA" in textos
+    assert "LIQUIDEZ CORRENTE" in textos
+    assert "COBERTURA DE JUROS" in textos
+    assert "FCO (ANUAL)" in textos
+    assert "CONVERSÃO EBITDA→CAIXA" in textos
+    assert "GIRO DE ATIVOS" in textos
+    assert "Eficiência" in textos
+    assert "ROIC − Ke" in textos
+    # ressalva obrigatória: nunca apresenta Ke como WACC completo
+    assert "WACC completo" in textos
+    assert "Ke (CAPM)" in textos
+
+
+def test_roic_ke_com_motivo_mostra_traco_sem_dado_fabricado():
+    """Quando roic_vs_ke não consegue calcular (ROIC/Ke indisponível),
+    a linha aparece com "—" (nunca um número aproximado) - a ressalva de
+    Ke nunca-WACC continua presente mesmo sem dado."""
+    roic_ke = {
+        "roic_pct": None, "ke_pct": None, "diferenca_pp": None,
+        "rotulo_ke": "Ke (CAPM) - não é WACC completo (falta Kd real, ver docstring deste módulo)",
+        "motivo": "Indisponível: ROIC trimestral (CVM) e Ke/CAPM (beta ou curva de juros ANBIMA indisponível).",
+    }
+    at = _roda(_script(roic_ke=roic_ke))
+    textos = _textos(at)
+    assert "ROIC − Ke" in textos
+    assert "WACC completo" in textos
 
 
 def test_rotulos_dos_3_precos_alvo_sao_identicos_no_veredito_e_na_valuation():
@@ -837,6 +928,8 @@ import ui.coordenador_tab as coord
 with patch.object(v360, "obter_cotacao", return_value={_COT_OK!r}), \\
      patch.object(v360, "obter_indicadores", return_value={{"margem_ebitda": 95.587, "margem_operacional": 95.588}}), \\
      patch.object(v360, "linha_valuation", return_value={_LINHA_BBSE3!r}), \\
+     patch.object(v360, "obter_fundamentos_avancados", return_value={{}}), \\
+     patch.object(v360.premissas_automaticas, "roic_vs_ke", return_value={{}}), \\
      patch.object(v360, "_contexto_cacheado", return_value={_CONTEXTO_VAZIO!r}), \\
      patch.object(v360, "listar_analises_por_ticker", return_value=[{{"id": "a6b0e9f4", "status": "PARCIAL", "iniciado_em": "2026-11-28T04:18:41+00:00"}}]), \\
      patch.object(v360, "obter_analise", return_value={analise_repr}), \\

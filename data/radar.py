@@ -333,6 +333,16 @@ def linha_valuation(ticker: str) -> dict:
         # so' quando o usuario tambem informar taxa de crescimento/desconto;
         # nunca usado como premissa por si so'.
         "fluxo_caixa_livre": ind.get("fluxo_caixa_livre"),
+        # roa/margem_bruta/divida_bruta/liquidez_corrente/p_fcf (2026-12-04,
+        # Fase 3 da missão "indicadores fundamentalistas" -
+        # docs/auditoria-indicadores-fundamentalistas-20261203.md, itens
+        # "trivial"): já calculados/buscados por obter_indicadores, zero
+        # chamada nova ao yfinance - mesmo dedup de beta/payout_ratio acima.
+        "roa": ind.get("roa"),
+        "margem_bruta": ind.get("margem_bruta"),
+        "divida_bruta": ind.get("divida_bruta"),
+        "liquidez_corrente": ind.get("liquidez_corrente"),
+        "p_fcf": ind.get("p_fcf"),
         "desatualizado": _indicadores_desatualizados(ind),
         "alerta_qualidade": _alertas_qualidade(ind),
     }

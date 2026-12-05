@@ -14,6 +14,7 @@ from curl_cffi import requests as cffi_requests
 import config
 from config import PERIODOS_BUFFER, PERIODOS_GRAFICO
 from data.coletores_status import registrar_tentativa
+from data.earnings.reviewer import SETORES_PLANO_CONTAS_INCOMPATIVEL
 from data.supabase_client import obter_cliente
 
 # timeout explicito pra toda chamada yfinance que aceita o parametro
@@ -743,6 +744,37 @@ def _pct_ou_none(valor):
     return valor * 100
 
 
+def _setor_financeiro(ticker: str) -> bool:
+    """True se o ticker for banco/seguradora - MESMO guard de
+    data/earnings/reviewer.py:SETORES_PLANO_CONTAS_INCOMPATIVEL,
+    reaproveitado aqui de propósito (nunca um guard paralelo, pedido
+    explícito da missão 2026-12-04/auditoria docs/auditoria-indicadores-
+    fundamentalistas-20261203.md). Esse setor usa plano de contas
+    regulatório próprio (COSIF), sem o conceito de EBIT/EBITDA/margem
+    bruta/capital de giro tradicional - confirmado também ausente no
+    tk.info E no tk.income_stmt/balance_sheet do yfinance pra ITUB4
+    (testado com rede real, mesma auditoria): 'grossMargins'/'ebitda'
+    vêm 0.0/None em tk.info, e 'EBIT'/'Gross Profit' nem existem como
+    linha no income_stmt. Usado por qualquer indicador NOVO desta
+    missão que toque essa família de contas (margem bruta, EV/EBIT,
+    cobertura de juros) - nunca pelos indicadores que já existiam antes
+    (esses já tratam a ausência via _pct_ou_none/None natural do
+    yfinance, sem precisar deste guard explícito)."""
+    return config.IBOVESPA_SETORES.get(ticker.upper()) in SETORES_PLANO_CONTAS_INCOMPATIVEL
+
+
+def _p_fcf(valor_mercado, fluxo_caixa_livre):
+    """P/FCF = valor de mercado / fluxo de caixa livre. None se faltar
+    qualquer entrada ou se o FCF for <= 0 - mesmo motivo de _ev_ebitda
+    (data/radar.py) e divida_liquida_ebitda (abaixo): com FCF negativo o
+    múltiplo saída negativo PARECE "barato", quando o problema real é a
+    empresa estar queimando caixa - leitura invertida e perigosa, nunca
+    calculada por aproximação."""
+    if valor_mercado is None or not fluxo_caixa_livre or fluxo_caixa_livre <= 0:
+        return None
+    return valor_mercado / fluxo_caixa_livre
+
+
 def _fracao_para_pct(valor):
     """Converte fracao (0.324) pra pontos percentuais (32.4), igual
     _pct_ou_none, mas SEM tratar 0.0 como ausencia - usado pras taxas de
@@ -842,6 +874,38 @@ def obter_indicadores(ticker: str) -> dict:
         # contrario de margens baseadas em COGS/EBITDA, payout zero e' um
         # estado normal e frequente (empresas em fase de crescimento).
         "payout_ratio": info.get("payoutRatio"),
+        # roa / margem_bruta / divida_bruta / liquidez_corrente / p_fcf
+        # (2026-12-04, Fase 3 da missão "indicadores fundamentalistas" -
+        # ver docs/auditoria-indicadores-fundamentalistas-20261203.md,
+        # classificados "trivial": só matemática ou exposição de campo
+        # já lido no MESMO tk.info buscado acima, zero requisição nova).
+        #
+        # roa: returnOnAssets já vem no mesmo tk.info - mesmo critério de
+        # _pct_ou_none já usado em roe/margens (0.0 tratado como
+        # ausência, não "ROA zero" - mesmo motivo documentado ali).
+        "roa": _pct_ou_none(info.get("returnOnAssets")),
+        # margem_bruta: grossMargins já vem no mesmo tk.info. Guard de
+        # setor financeiro aplicado EXPLICITAMENTE (ver _setor_financeiro
+        # acima) além do _pct_ou_none - bancos/seguradoras não têm o
+        # conceito contábil de COGS/margem bruta (confirmado ITUB4 =
+        # 0.0, já cairia em None por _pct_ou_none mesmo sem este guard,
+        # mas o guard explícito documenta a causa raiz real - plano de
+        # contas incompatível - em vez de depender de uma coincidência
+        # numérica do provedor continuar sempre devolvendo 0.0).
+        "margem_bruta": None if _setor_financeiro(ticker) else _pct_ou_none(info.get("grossMargins")),
+        # divida_bruta: totalDebt já é lido 2 linhas acima só pra calcular
+        # divida_liquida - exposto aqui como valor absoluto próprio
+        # (mesmo dedup de divida_liquida/ebitda/fluxo_caixa_livre já
+        # aplicado nesta função).
+        "divida_bruta": total_debt,
+        # liquidez_corrente: currentRatio já vem no mesmo tk.info, já é
+        # uma RAZÃO (não fração 0-1 como roe/margens) - exposto direto,
+        # sem conversão. None natural pra banco (ITUB4 testado: None,
+        # sem conceito de ativo/passivo circulante tradicional).
+        "liquidez_corrente": info.get("currentRatio"),
+        # p_fcf: valor_mercado e freeCashflow já são lidos acima (valor_
+        # mercado/fluxo_caixa_livre, dedup de sempre) - só falta a razão.
+        "p_fcf": _p_fcf(info.get("marketCap"), info.get("freeCashflow")),
     }
 
     cache_fallback = _ultimo_indicadores_valido()
@@ -880,6 +944,204 @@ def obter_indicadores(ticker: str) -> dict:
         # verdade, nunca "agora"
         return mesclado
     return resultado
+
+
+# ---------------------------------------------------------------------
+# FUNDAMENTOS ANUAIS (2026-12-04, Fase 3 da missão "indicadores
+# fundamentalistas" - docs/auditoria-indicadores-fundamentalistas-
+# 20261203.md, itens classificados "médio esforço"): EV/EBIT, cobertura
+# de juros, giro de ativos, FCO puro e CAGR de receita de 3 anos.
+#
+# Via tk.income_stmt/balance_sheet/cashflow (ANUAL) - NUNCA usados por
+# este módulo antes desta missão (confirmado por grep na auditoria).
+# Profundidade REAL testada contra PETR4/WEGE3/ITUB4 (rede real,
+# 2026-12-03 e revalidado nesta missão): 5 colunas anuais, mas a coluna
+# mais antiga vem sem 'Total Revenue' (NaN) nos 3 tickers - ou seja, só
+# 4 exercícios anuais são de fato utilizáveis. Suficiente pra CAGR de 3
+# anos (exige 4 pontos: atual + 3 anos atrás), NUNCA rotulado como mais
+# profundidade do que isso (ver 'anos_disponiveis_receita' no retorno,
+# usado pela UI pra mostrar o intervalo real, nunca um texto genérico
+# tipo "5-10 anos").
+#
+# Função SEPARADA de obter_indicadores() de propósito (não misturada no
+# mesmo tk.info): é uma chamada de rede DIFERENTE (3 propriedades novas
+# do yfinance, não tk.info) e mais pesada - mantê-la isolada permite
+# cache/retry/instrumentação próprios e, mais importante, permite a UI
+# chamá-la SÓ sob demanda (Visão 360 de 1 ticker), nunca dentro de
+# data/radar.py:linha_valuation (que é chamada em LOOP pra cada ticker
+# da watchlist/Valuation Radar/Comitê noturno - adicionar 3 chamadas de
+# rede novas ali multiplicaria o custo por N tickers, mesmo risco de
+# bloqueio do Yahoo já documentado em comparaveis_setor, que por isso
+# também só carrega sob demanda).
+# ---------------------------------------------------------------------
+
+_NOME_COLETOR_FUNDAMENTOS_ANUAIS = "EQUITY (Fundamentos anuais)"
+_FONTE_COLETOR_FUNDAMENTOS_ANUAIS = (
+    "yfinance (tk.income_stmt/balance_sheet/cashflow - EV/EBIT, cobertura de "
+    "juros, giro de ativos, FCO, CAGR receita 3 anos)"
+)
+_LOCK_REGISTRAR_TENTATIVA_FUNDAMENTOS_ANUAIS = threading.Lock()
+
+
+def _linha_anual(df, nome_linha: str, indice: int = 0):
+    """Valor de uma linha do DataFrame anual do yfinance (income_stmt/
+    balance_sheet/cashflow) na coluna `indice` (0 = exercício mais
+    recente - a lib já devolve em ordem decrescente de data nesta
+    versão, confirmado contra PETR4/WEGE3/ITUB4). None se a linha não
+    existir pra este ticker (ex: 'EBIT'/'Gross Profit' ausentes pra
+    bancos - ver _setor_financeiro) ou a coluna pedida não existir/não
+    for finita (ex: a coluna mais antiga de 'Total Revenue' vem NaN nos
+    3 tickers testados) - nunca estimado."""
+    if df is None or df.empty or nome_linha not in df.index:
+        return None
+    try:
+        return _numero_finito(df.loc[nome_linha].iloc[indice])
+    except (IndexError, KeyError):
+        return None
+
+
+def _fundamentos_anuais_com_retry(symbol: str) -> dict:
+    """income_stmt/balance_sheet/cashflow (anual) com 2 tentativas - MESMA
+    técnica de _tk_info_com_retry (curl_cffi/impersonate='chrome' primeiro,
+    sessão padrão depois). As 3 propriedades são buscadas juntas por
+    tentativa (mesma sessão) e contam como UM coletor só em SAÚDE DOS
+    DADOS (nome próprio, diferente de 'EQUITY (Fundamentos)' - chamada de
+    rede diferente, pode falhar isolada). 'Sucesso' = pelo menos 1 dos 3
+    DataFrames veio não-vazio (mesmo critério frouxo de _tk_info_com_retry
+    - cada campo individual ausente é decidido por quem usa o retorno,
+    não aqui). Nunca lança excecao - retorna os 3 como None se as 2
+    tentativas falharem."""
+    ultima_excecao = None
+    teve_retorno_vazio_sem_excecao = False
+    for sessao in (cffi_requests.Session(impersonate="chrome"), None):
+        try:
+            def _ler(s=sessao):
+                tk = yf.Ticker(symbol, session=s)
+                return {
+                    "income_stmt": tk.income_stmt,
+                    "balance_sheet": tk.balance_sheet,
+                    "cashflow": tk.cashflow,
+                }
+
+            dfs = _com_timeout_propriedade(
+                _ler, "yfinance (income_stmt/balance_sheet/cashflow)",
+            )
+            algum_preenchido = any(df is not None and not df.empty for df in dfs.values())
+            if algum_preenchido:
+                with _LOCK_REGISTRAR_TENTATIVA_FUNDAMENTOS_ANUAIS:
+                    registrar_tentativa(_NOME_COLETOR_FUNDAMENTOS_ANUAIS, _FONTE_COLETOR_FUNDAMENTOS_ANUAIS,
+                                         execucao_ok=True, categoria="Fundamentos")
+                return dfs
+            teve_retorno_vazio_sem_excecao = True
+        except Exception as e:
+            ultima_excecao = e
+            continue
+    if teve_retorno_vazio_sem_excecao:
+        with _LOCK_REGISTRAR_TENTATIVA_FUNDAMENTOS_ANUAIS:
+            registrar_tentativa(
+                _NOME_COLETOR_FUNDAMENTOS_ANUAIS, _FONTE_COLETOR_FUNDAMENTOS_ANUAIS, execucao_ok=False,
+                categoria="Fundamentos",
+                erro="income_stmt/balance_sheet/cashflow responderam sem excecao mas vazios (possivel "
+                     "bloqueio/rate-limit do Yahoo pro IP do servidor, nao confirmado como erro de rede local)",
+            )
+    elif ultima_excecao is not None:
+        with _LOCK_REGISTRAR_TENTATIVA_FUNDAMENTOS_ANUAIS:
+            registrar_tentativa(
+                _NOME_COLETOR_FUNDAMENTOS_ANUAIS, _FONTE_COLETOR_FUNDAMENTOS_ANUAIS, execucao_ok=False,
+                categoria="Fundamentos",
+                erro=f"excecao ao consultar income_stmt/balance_sheet/cashflow (2 tentativas): {str(ultima_excecao)[:300]}",
+            )
+    return {"income_stmt": None, "balance_sheet": None, "cashflow": None}
+
+
+@st.cache_data(ttl=_TTL_INDICADORES, show_spinner=False)
+def obter_fundamentos_avancados(ticker: str) -> dict:
+    """EV/EBIT, cobertura de juros (EBIT/despesa financeira), giro de
+    ativos (receita/ativos totais), FCO puro (fluxo de caixa operacional
+    do ano fiscal mais recente, SEM nenhum ajuste - diferente do FCO
+    YTD/trimestral da CVM em data/earnings/reviewer.py) e CAGR de
+    receita de 3 anos - ver bloco de comentários acima pro porquê desta
+    função ser separada de obter_indicadores().
+
+    EV/EBIT e cobertura de juros tocam EBIT - herdam o MESMO guard de
+    setor financeiro de data/earnings/reviewer.py:
+    SETORES_PLANO_CONTAS_INCOMPATIVEL (via _setor_financeiro) - bancos/
+    seguradoras usam plano de contas COSIF, sem o conceito de EBIT
+    tradicional (confirmado também ausente no income_stmt do yfinance
+    pra ITUB4, testado com rede real). Giro de ativos e FCO NÃO tocam
+    essa família de contas (receita/ativos totais/caixa operacional
+    existem pra qualquer setor, inclusive bancos) - sem guard adicional,
+    ausência vira None naturalmente só quando a fonte não tiver a linha.
+
+    Campos ausentes viram None (nunca estimados) - mesma convenção de
+    obter_indicadores. Usa o MESMO valor_mercado/divida_liquida já
+    calculados por obter_indicadores (cache próprio de 12h, zero
+    requisição nova) pra montar o EV do EV/EBIT."""
+    symbol = _para_symbol_yf(ticker)
+    dfs = _fundamentos_anuais_com_retry(symbol)
+    income, balance, cashflow = dfs.get("income_stmt"), dfs.get("balance_sheet"), dfs.get("cashflow")
+
+    financeiro = _setor_financeiro(ticker)
+    ebit = None if financeiro else _linha_anual(income, "EBIT")
+    interest_expense = None if financeiro else _linha_anual(income, "Interest Expense")
+    total_revenue = _linha_anual(income, "Total Revenue")
+    total_assets = _linha_anual(balance, "Total Assets")
+    fco = _linha_anual(cashflow, "Operating Cash Flow")
+
+    ind = obter_indicadores(ticker)
+    valor_mercado = ind.get("valor_mercado")
+    divida_liquida = ind.get("divida_liquida")
+
+    # EV/EBIT = (valor de mercado + dívida líquida) / EBIT - mesmo
+    # princípio de _ev_ebitda (data/radar.py): EBIT <= 0 nunca gera
+    # múltiplo (pareceria "barato" no caso mais grave).
+    ev_ebit = None
+    if (
+        ebit is not None and ebit > 0
+        and valor_mercado is not None and divida_liquida is not None
+    ):
+        ev_ebit = (valor_mercado + divida_liquida) / ebit
+
+    # Cobertura de juros = EBIT / despesa financeira (valor absoluto -
+    # 'Interest Expense' do yfinance vem como magnitude positiva da
+    # despesa, testado contra PETR4/WEGE3; abs() aqui é defensivo, não
+    # inverte sinal nenhum na prática).
+    cobertura_juros = None
+    if ebit is not None and interest_expense:
+        despesa_abs = abs(interest_expense)
+        if despesa_abs > 0:
+            cobertura_juros = ebit / despesa_abs
+
+    giro_ativos = None
+    if total_revenue is not None and total_assets is not None and total_assets > 0:
+        giro_ativos = total_revenue / total_assets
+
+    # CAGR de receita de 3 anos: coluna 0 (exercício mais recente) vs.
+    # coluna 3 (3 exercícios atrás) - AMBAS confirmadas não-nulas pra
+    # PETR4/WEGE3/ITUB4 (só a coluna 4, a mais antiga, vem NaN nos 3).
+    # 'anos_disponiveis_receita' guarda os anos REAIS com receita válida,
+    # pra UI nunca afirmar mais profundidade do que isso.
+    anos_disponiveis, cagr_receita_3a_pct = [], None
+    if income is not None and not income.empty and "Total Revenue" in income.index:
+        serie_receita = income.loc["Total Revenue"]
+        anos_disponiveis = [
+            coluna.year for coluna, valor in zip(serie_receita.index, serie_receita)
+            if _numero_finito(valor) is not None
+        ]
+        receita_atual = _linha_anual(income, "Total Revenue", indice=0)
+        receita_3a_atras = _linha_anual(income, "Total Revenue", indice=3) if len(serie_receita) > 3 else None
+        if receita_atual is not None and receita_3a_atras is not None and receita_3a_atras > 0:
+            cagr_receita_3a_pct = ((receita_atual / receita_3a_atras) ** (1 / 3) - 1) * 100
+
+    return {
+        "ev_ebit": ev_ebit,
+        "cobertura_juros": cobertura_juros,
+        "giro_ativos": giro_ativos,
+        "fco": fco,
+        "cagr_receita_3a_pct": cagr_receita_3a_pct,
+        "anos_disponiveis_receita": anos_disponiveis,
+        "_coletado_em": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 # descricao institucional muda raramente (setor/negocio da empresa, nao

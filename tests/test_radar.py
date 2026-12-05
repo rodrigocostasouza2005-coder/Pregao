@@ -223,6 +223,34 @@ def test_11c_linha_valuation_expoe_ebitda_ev_ebitda_e_fcf():
     _checar("11c.3 fluxo_caixa_livre exposto", linha["fluxo_caixa_livre"] == 55.0)
 
 
+def test_11d_linha_valuation_expoe_indicadores_triviais_fase3_20261204():
+    """roa/margem_bruta/divida_bruta/liquidez_corrente/p_fcf (Fase 3 da
+    missão "indicadores fundamentalistas" - docs/auditoria-indicadores-
+    fundamentalistas-20261203.md): já calculados por obter_indicadores,
+    linha_valuation só precisa repassar (mesmo dedup de beta/payout_ratio
+    já feito ali) - ZERO chamada nova de rede, por isso dá pra continuar
+    em loop pra cada ticker da watchlist/Valuation Radar/Comitê noturno
+    sem multiplicar custo (diferente de obter_fundamentos_avancados, que
+    fica isolada só na Visão 360 de 1 ticker, ver data/prices.py)."""
+    _limpar_caches()
+
+    def _fake_indicadores(ticker):
+        return {"pl": 10.0, "pvp": 1.5, "dividend_yield": 5.0, "roe": 15.0, "margem_liquida": 10.0,
+                "divida_liquida_ebitda": 1.0, "valor_mercado": 1_200.0, "divida_liquida": 200.0,
+                "ebitda": 100.0, "fluxo_caixa_livre": 55.0,
+                "roa": 11.068, "margem_bruta": 52.088, "divida_bruta": 362.5,
+                "liquidez_corrente": 0.898, "p_fcf": 4.9}
+
+    with patch.object(radar_mod, "obter_cotacao", return_value={"preco": 30.0, "erro": None}), \
+         patch.object(radar_mod, "obter_indicadores", side_effect=_fake_indicadores):
+        linha = radar_mod.linha_valuation("PETR4")
+    _checar("11d.1 roa exposto", linha["roa"] == 11.068)
+    _checar("11d.2 margem_bruta exposto", linha["margem_bruta"] == 52.088)
+    _checar("11d.3 divida_bruta exposto", linha["divida_bruta"] == 362.5)
+    _checar("11d.4 liquidez_corrente exposto", linha["liquidez_corrente"] == 0.898)
+    _checar("11d.5 p_fcf exposto", linha["p_fcf"] == 4.9)
+
+
 def test_12_comparaveis_setor_insuficiente_e_mediana():
     _limpar_caches()
 
