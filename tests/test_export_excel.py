@@ -92,7 +92,39 @@ def _indicadores_fake(**sobrescritas):
         "margem_operacional": 15.0, "margem_ebitda": 20.0, "divida_liquida": 2_000_000.0,
         "divida_liquida_ebitda": 1.1, "ebitda": 5_000_000.0, "fluxo_caixa_livre": 1_000_000.0,
         "receita_yoy_pct": 7.1, "lucro_yoy_pct": 9.4, "payout_ratio": 0.35,
+        # campos "trivial" da PR #408 (2026-12-04) - já expostos pelo mesmo
+        # tk.info de obter_indicadores, ver data/prices.py.
+        "roa": 8.7, "margem_bruta": 32.1, "divida_bruta": 3_200_000.0,
+        "liquidez_corrente": 1.4, "p_fcf": 18.6,
         "_coletado_em": "2026-12-04T12:00:00+00:00",
+    }
+    base.update(sobrescritas)
+    return base
+
+
+def _fundamentos_avancados_fake(**sobrescritas):
+    """Fake de data/prices.py:obter_fundamentos_avancados (PR #408) - campos
+    médio esforço (EV/EBIT, cobertura de juros, giro de ativos, FCO, CAGR
+    receita 3 anos), SEPARADOS de _indicadores_fake (que cobre os campos
+    trivial da mesma PR: roa/margem_bruta/divida_bruta/liquidez_corrente/
+    p_fcf, já expostos por obter_indicadores)."""
+    base = {
+        "ev_ebit": 8.4, "cobertura_juros": 6.2, "giro_ativos": 0.55, "fco": 3_500_000.0,
+        "cagr_receita_3a_pct": 9.1, "anos_disponiveis_receita": [2023, 2024, 2025, 2026],
+        "_coletado_em": "2026-12-04T12:00:00+00:00",
+    }
+    base.update(sobrescritas)
+    return base
+
+
+def _roic_ke_fake(**sobrescritas):
+    """Fake de premissas_automaticas.roic_vs_ke (nunca chamado de verdade
+    nos testes - ele mesmo dispara rede real via contexto_macro/_rf_5anos,
+    curva ANBIMA)."""
+    base = {
+        "roic_pct": 14.2, "ke_pct": 11.8, "diferenca_pp": 2.4,
+        "rotulo_ke": "Ke (CAPM) - não é WACC completo (falta Kd real, ver docstring deste módulo)",
+        "motivo": None,
     }
     base.update(sobrescritas)
     return base
@@ -165,11 +197,16 @@ def _mocks_rede(monkeypatch):
     precisar (ex.: premissas bloqueadas, histórico ausente)."""
     monkeypatch.setattr(export_excel, "linha_valuation", lambda ticker: _linha_fake())
     monkeypatch.setattr(export_excel, "obter_indicadores", lambda ticker: _indicadores_fake())
+    monkeypatch.setattr(export_excel, "obter_fundamentos_avancados", lambda ticker: _fundamentos_avancados_fake())
     monkeypatch.setattr(export_excel, "obter_historico", lambda ticker, periodo: _historico_fake())
     monkeypatch.setattr(export_excel, "montar_relatorio_comparativo", lambda ticker: _research_disponivel_fake())
     monkeypatch.setattr(
         export_excel.premissas_automaticas, "montar_premissas_dcf",
         lambda ticker, fundamentos: _premissas_ok(),
+    )
+    monkeypatch.setattr(
+        export_excel.premissas_automaticas, "roic_vs_ke",
+        lambda roic_pct, beta: _roic_ke_fake(),
     )
     return monkeypatch
 
@@ -395,3 +432,134 @@ def test_datas_historico_sao_datetime_nao_string(_mocks_rede):
     assert isinstance(ws["A4"].value, _dt.datetime)
     assert ws["A4"].number_format == export_excel._FMT_DATA
     assert isinstance(ws["B4"].value, (int, float)) and not isinstance(ws["B4"].value, bool)
+
+
+# ============================================================
+# PR #408 ("completa 14 indicadores fundamentalistas") - achado da
+# revisão independente da PR #409: o Excel exportado antes deste fix
+# mostrava MENOS informação do que a própria tela Visão 360 (que já
+# conecta obter_fundamentos_avancados/roic_vs_ke). Cobre o caso normal
+# (PETR4/WEGE3-like, nenhum guard de setor) e o caso de banco/seguradora
+# (ITUB4-like, EV/EBIT, cobertura de juros e margem bruta bloqueados).
+# ============================================================
+
+def _linha_por_rotulo(ws, rotulo: str) -> int:
+    """Acha a linha da aba 'Indicadores Fundamentalistas' pelo rótulo na
+    coluna A - evita depender de número de linha fixo (layout pode
+    crescer), mesmo princípio já usado nos testes de Cenários acima."""
+    for r in range(1, 60):
+        if str(ws.cell(row=r, column=1).value or "") == rotulo:
+            return r
+    raise AssertionError(f"rótulo {rotulo!r} não encontrado na aba Indicadores Fundamentalistas")
+
+
+def test_indicadores_novos_pr408_aparecem_preenchidos_ticker_normal(_mocks_rede):
+    """TESTE3 (fake, setor fora de SETORES_PLANO_CONTAS_INCOMPATIVEL) -
+    mesmo caminho de PETR4/WEGE3: todos os 11 campos novos da PR #408
+    devem chegar preenchidos na aba, com o mesmo valor que as fontes
+    (obter_indicadores/obter_fundamentos_avancados/roic_vs_ke) devolveram."""
+    dados = export_excel.gerar_workbook_ticker("TESTE3", consolidado=_consolidado_fake())
+    wb = _carregar(dados, data_only=False)
+    ws = wb["Indicadores Fundamentalistas"]
+
+    ind = _indicadores_fake()
+    fund = _fundamentos_avancados_fake()
+    roic_ke = _roic_ke_fake()
+
+    esperado = {
+        "P/FCF": ind["p_fcf"], "ROA": ind["roa"], "Margem bruta": ind["margem_bruta"],
+        "Dívida bruta": ind["divida_bruta"], "Liquidez corrente": ind["liquidez_corrente"],
+        "EV/EBIT": fund["ev_ebit"], "Cobertura de juros": fund["cobertura_juros"],
+        "Giro de ativos": fund["giro_ativos"], "FCO (anual)": fund["fco"],
+        "CAGR receita (3 anos)": fund["cagr_receita_3a_pct"],
+        "ROIC − Ke (p.p.)": roic_ke["diferenca_pp"],
+    }
+    for rotulo, valor_esperado in esperado.items():
+        linha = _linha_por_rotulo(ws, rotulo)
+        valor_celula = ws.cell(row=linha, column=2).value
+        assert valor_celula == pytest.approx(valor_esperado), f"{rotulo}: {valor_celula!r} != {valor_esperado!r}"
+        assert valor_celula != export_excel.NAO_DISPONIVEL
+
+
+def test_indicadores_setor_financeiro_bloqueia_com_motivo_real(_mocks_rede, monkeypatch):
+    """ITUB4 (banco de verdade em config.IBOVESPA_SETORES) - EV/EBIT,
+    cobertura de juros e margem bruta vêm None da própria fonte (plano de
+    contas COSIF, igual ao comportamento real já confirmado em
+    data/prices.py:obter_fundamentos_avancados/obter_indicadores) - a
+    célula tem que mostrar NAO_DISPONIVEL com o motivo real em comentário,
+    nunca um número fabricado nem célula vazia sem explicação. Giro de
+    ativos e FCO (não bloqueados pelo guard) continuam preenchidos."""
+    monkeypatch.setattr(
+        export_excel, "obter_indicadores",
+        lambda ticker: _indicadores_fake(margem_bruta=None),
+    )
+    monkeypatch.setattr(
+        export_excel, "obter_fundamentos_avancados",
+        lambda ticker: _fundamentos_avancados_fake(ev_ebit=None, cobertura_juros=None),
+    )
+    dados = export_excel.gerar_workbook_ticker("ITUB4", consolidado=_consolidado_fake())
+    wb = _carregar(dados, data_only=False)
+    ws = wb["Indicadores Fundamentalistas"]
+
+    for rotulo in ("EV/EBIT", "Cobertura de juros", "Margem bruta"):
+        linha = _linha_por_rotulo(ws, rotulo)
+        celula = ws.cell(row=linha, column=2)
+        assert celula.value == export_excel.NAO_DISPONIVEL
+        assert celula.comment is not None, f"{rotulo}: célula bloqueada sem comentário explicando o motivo"
+        texto_comentario = celula.comment.text.lower()
+        assert "banco" in texto_comentario or "seguradora" in texto_comentario
+        assert "cosif" in texto_comentario or "plano de contas" in texto_comentario
+
+    # Giro de ativos e FCO não são bloqueados pelo guard de setor
+    # financeiro (receita/ativos totais/caixa operacional existem pra
+    # qualquer setor, inclusive bancos) - continuam com valor real.
+    for rotulo in ("Giro de ativos", "FCO (anual)"):
+        linha = _linha_por_rotulo(ws, rotulo)
+        assert ws.cell(row=linha, column=2).value != export_excel.NAO_DISPONIVEL
+
+
+def test_roic_ke_rotulo_nunca_diz_wacc_completo(_mocks_rede):
+    """Item explícito da correção: o rótulo de Ke tem que dizer 'Ke
+    (CAPM)' e deixar claro que NÃO é WACC completo - nunca a UI/Excel
+    pode sugerir 'ROIC vs WACC'."""
+    dados = export_excel.gerar_workbook_ticker("TESTE3", consolidado=_consolidado_fake())
+    wb = _carregar(dados, data_only=False)
+    ws = wb["Indicadores Fundamentalistas"]
+    linha = _linha_por_rotulo(ws, "ROIC − Ke (p.p.)")
+    comentario = ws.cell(row=linha, column=2).comment
+    assert comentario is not None
+    texto = comentario.text
+    assert "Ke (CAPM)" in texto
+    assert "WACC completo" in texto and "não é WACC completo" in texto
+
+
+def test_roic_ke_indisponivel_mostra_motivo_real(_mocks_rede, monkeypatch):
+    """Quando o Comitê nunca analisou o ticker (sem ROIC trimestral da
+    CVM) OU Ke não pôde ser calculado, roic_vs_ke devolve 'motivo' - a
+    célula tem que mostrar o motivo real, nunca um número inventado nem
+    NAO_DISPONIVEL sem explicação nenhuma."""
+    monkeypatch.setattr(
+        export_excel.premissas_automaticas, "roic_vs_ke",
+        lambda roic_pct, beta: _roic_ke_fake(
+            roic_pct=None, ke_pct=None, diferenca_pp=None,
+            motivo="Indisponível: ROIC trimestral (CVM) e Ke/CAPM (beta ou curva de juros ANBIMA indisponível).",
+        ),
+    )
+    dados = export_excel.gerar_workbook_ticker("TESTE3", consolidado=None)
+    wb = _carregar(dados, data_only=False)
+    ws = wb["Indicadores Fundamentalistas"]
+    linha = _linha_por_rotulo(ws, "ROIC − Ke (p.p.)")
+    celula = ws.cell(row=linha, column=2)
+    assert celula.value == export_excel.NAO_DISPONIVEL
+    assert celula.comment is not None
+    assert "Indisponível" in celula.comment.text
+    assert "Ke (CAPM)" in celula.comment.text
+
+
+def test_notas_e_fontes_menciona_fontes_novas_pr408(_mocks_rede):
+    dados = export_excel.gerar_workbook_ticker("TESTE3")
+    wb = _carregar(dados, data_only=False)
+    ws = wb["Notas e Fontes"]
+    textos = " ".join(str(ws.cell(row=r, column=1).value or "") for r in range(1, 40))
+    assert "obter_fundamentos_avancados" in textos
+    assert "roic_vs_ke" in textos

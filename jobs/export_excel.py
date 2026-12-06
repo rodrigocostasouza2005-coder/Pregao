@@ -88,9 +88,11 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.workbook.properties import CalcProperties
 
+import config
 from data.coordenador_central import premissas_automaticas
 from data.coordenador_central.dcf import CENARIOS, calcular_dcf, calcular_sensibilidade_dcf
-from data.prices import obter_historico, obter_indicadores
+from data.earnings.reviewer import SETORES_PLANO_CONTAS_INCOMPATIVEL
+from data.prices import obter_fundamentos_avancados, obter_historico, obter_indicadores
 from data.radar import linha_valuation
 from data.research.comparador import montar_relatorio_comparativo
 
@@ -366,6 +368,18 @@ def gerar_workbook_ticker(ticker: str, consolidado: dict | None = None) -> bytes
     except Exception as exc:
         print(f"[export_excel] obter_indicadores falhou pra {ticker}: {exc!r}")
 
+    # obter_fundamentos_avancados (PR #408, 2026-12-04): EV/EBIT, cobertura
+    # de juros, giro de ativos, FCO puro e CAGR de receita de 3 anos - MESMA
+    # chamada que ui/visao_360_tab.py:_render_fundamentos já faz pra esse
+    # ticker. Sem isso, o Excel exportado mostraria MENOS informação do que
+    # a própria tela Visão 360 já mostra na tela (achado da revisão
+    # independente da PR #409) - nunca aciona uma fonte nova, só repassa.
+    fund_avancados = None
+    try:
+        fund_avancados = obter_fundamentos_avancados(ticker)
+    except Exception as exc:
+        print(f"[export_excel] obter_fundamentos_avancados falhou pra {ticker}: {exc!r}")
+
     historico_df = None
     try:
         historico_df = obter_historico(ticker, _PERIODO_HISTORICO_EXPORTADO)
@@ -383,6 +397,17 @@ def gerar_workbook_ticker(ticker: str, consolidado: dict | None = None) -> bytes
     resultado_dcf = calcular_dcf(premissas, preco_atual=preco_atual)
     resultado_sensibilidade = calcular_sensibilidade_dcf(premissas, preco_atual=preco_atual)
 
+    # ROIC vs Ke (PR #408, item 31 da auditoria de indicadores
+    # fundamentalistas) - MESMOS insumos que ui/visao_360_tab.py usa:
+    # ROIC trimestral do parecer do Market Researcher (só existe quando o
+    # Comitê já analisou este ticker) + beta já lido por linha_valuation.
+    # Zero fonte nova, zero fórmula nova - roic_vs_ke já deixa explícito
+    # (via 'rotulo_ke') que é Ke (CAPM), nunca WACC completo.
+    analistas = ((consolidado or {}).get("pareceres_analistas") or {}).get("analistas") or []
+    parecer_market_researcher = next((a for a in analistas if a.get("id") == "market_researcher"), None)
+    roic_trimestral_pct = ((parecer_market_researcher or {}).get("indicadores") or {}).get("roic_trimestral_pct")
+    roic_ke = premissas_automaticas.roic_vs_ke(roic_trimestral_pct, (linha or {}).get("beta"))
+
     agora = datetime.now(timezone.utc)
 
     wb = Workbook()
@@ -397,7 +422,7 @@ def gerar_workbook_ticker(ticker: str, consolidado: dict | None = None) -> bytes
 
     _preencher_resumo_executivo(abas[ABA_RESUMO], ticker, consolidado, agora)
     _preencher_dados_historicos(abas[ABA_HISTORICO], ticker, historico_df, agora)
-    _preencher_indicadores(abas[ABA_INDICADORES], ticker, indicadores, linha, agora)
+    _preencher_indicadores(abas[ABA_INDICADORES], ticker, indicadores, linha, fund_avancados, roic_ke, agora)
     _preencher_research(abas[ABA_RESEARCH], ticker, relatorio_research, agora)
     _preencher_premissas(abas[ABA_PREMISSAS], ticker, premissas, preco_atual, agora)
     _preencher_dcf(abas[ABA_DCF], abas[ABA_PREMISSAS], ticker, premissas, resultado_dcf, preco_atual,
@@ -553,14 +578,22 @@ def _vazio(valor) -> bool:
 # Aba 3 - Indicadores Fundamentalistas
 # ============================================================
 
-def _preencher_indicadores(ws, ticker: str, indicadores: dict | None, linha_dados: dict | None, agora: datetime):
+_MOTIVO_SETOR_FINANCEIRO = (
+    "Não disponível para bancos/seguradoras — o plano de contas regulatório desse setor (COSIF) não "
+    "tem o conceito contábil usado neste indicador (mesmo guard de data/prices.py:_setor_financeiro, "
+    "confirmado ausente também no income_stmt do yfinance pra ITUB4)."
+)
+
+
+def _preencher_indicadores(ws, ticker: str, indicadores: dict | None, linha_dados: dict | None,
+                            fund_avancados: dict | None, roic_ke: dict | None, agora: datetime):
     ws.column_dimensions["A"].width = 34
     ws.column_dimensions["B"].width = 24
     moeda = (linha_dados or {}).get("moeda") or (indicadores or {}).get("moeda_fonte")
     coletado_em = (indicadores or {}).get("_coletado_em") or NAO_DISPONIVEL
     _banner(
         ws,
-        "Fonte: yfinance via data/prices.py:obter_indicadores "
+        "Fonte: yfinance via data/prices.py:obter_indicadores/obter_fundamentos_avancados "
         f"(coletado em {coletado_em}) · Exportado em {agora.strftime('%d/%m/%Y %H:%M UTC')}",
         n_colunas=2,
     )
@@ -569,27 +602,68 @@ def _preencher_indicadores(ws, ticker: str, indicadores: dict | None, linha_dado
     linha += 1
 
     ind = indicadores or {}
+    fund = fund_avancados or {}
+    roic_ke = roic_ke or {}
+    # MESMO guard de data/prices.py:_setor_financeiro (reaproveitado, nunca
+    # um guard paralelo) - decide se EV/EBIT, cobertura de juros e margem
+    # bruta recebem o motivo explícito de bloqueio abaixo.
+    financeiro = config.IBOVESPA_SETORES.get(ticker.upper()) in SETORES_PLANO_CONTAS_INCOMPATIVEL
+
+    anos_receita = fund.get("anos_disponiveis_receita") or []
+    nota_cagr = f"yfinance · base {min(anos_receita)}–{max(anos_receita)}" if anos_receita else "yfinance · anual"
+
+    motivo_roic_ke = roic_ke.get("motivo")
+    rotulo_ke = roic_ke.get("rotulo_ke") or ""
+    comentario_roic_ke = f"{motivo_roic_ke} {rotulo_ke}".strip() if motivo_roic_ke else rotulo_ke
+
     campos = [
-        ("P/L", ind.get("pl"), _FMT_NUMERO_2),
-        ("P/VP", ind.get("pvp"), _FMT_NUMERO_2),
-        ("Dividend Yield (12m)", ind.get("dividend_yield"), _FMT_PERCENT_PONTOS),
-        ("ROE", ind.get("roe"), _FMT_PERCENT_PONTOS),
-        ("Margem líquida", ind.get("margem_liquida"), _FMT_PERCENT_PONTOS),
-        ("Margem operacional", ind.get("margem_operacional"), _FMT_PERCENT_PONTOS),
-        ("Margem EBITDA", ind.get("margem_ebitda"), _FMT_PERCENT_PONTOS),
-        ("Beta", ind.get("beta"), _FMT_NUMERO_2),
-        ("Dívida líquida", ind.get("divida_liquida"), _fmt_moeda(moeda)),
-        ("Dívida líquida / EBITDA", ind.get("divida_liquida_ebitda"), _FMT_NUMERO_2),
-        ("EBITDA", ind.get("ebitda"), _fmt_moeda(moeda)),
-        ("Fluxo de caixa livre", ind.get("fluxo_caixa_livre"), _fmt_moeda(moeda)),
-        ("Receita YoY", ind.get("receita_yoy_pct"), _FMT_PERCENT_PONTOS),
-        ("Lucro YoY", ind.get("lucro_yoy_pct"), _FMT_PERCENT_PONTOS),
-        ("Payout ratio", ind.get("payout_ratio"), _FMT_PERCENT_FRACAO),
-        ("Valor de mercado", ind.get("valor_mercado"), _fmt_moeda(moeda)),
+        # --- indicadores já existentes antes da PR #408 ---
+        ("P/L", ind.get("pl"), _FMT_NUMERO_2, None, False),
+        ("P/VP", ind.get("pvp"), _FMT_NUMERO_2, None, False),
+        ("Dividend Yield (12m)", ind.get("dividend_yield"), _FMT_PERCENT_PONTOS, None, False),
+        ("ROE", ind.get("roe"), _FMT_PERCENT_PONTOS, None, False),
+        ("Margem líquida", ind.get("margem_liquida"), _FMT_PERCENT_PONTOS, None, False),
+        ("Margem operacional", ind.get("margem_operacional"), _FMT_PERCENT_PONTOS, None, False),
+        ("Margem EBITDA", ind.get("margem_ebitda"), _FMT_PERCENT_PONTOS, None, False),
+        ("Beta", ind.get("beta"), _FMT_NUMERO_2, None, False),
+        ("Dívida líquida", ind.get("divida_liquida"), _fmt_moeda(moeda), None, False),
+        ("Dívida líquida / EBITDA", ind.get("divida_liquida_ebitda"), _FMT_NUMERO_2, None, False),
+        ("EBITDA", ind.get("ebitda"), _fmt_moeda(moeda), None, False),
+        ("Fluxo de caixa livre", ind.get("fluxo_caixa_livre"), _fmt_moeda(moeda), None, False),
+        ("Receita YoY", ind.get("receita_yoy_pct"), _FMT_PERCENT_PONTOS, None, False),
+        ("Lucro YoY", ind.get("lucro_yoy_pct"), _FMT_PERCENT_PONTOS, None, False),
+        ("Payout ratio", ind.get("payout_ratio"), _FMT_PERCENT_FRACAO, None, False),
+        ("Valor de mercado", ind.get("valor_mercado"), _fmt_moeda(moeda), None, False),
+        # --- PR #408 (2026-12-04, "completa 14 indicadores fundamentalistas") -
+        # mesmos campos já conectados em ui/visao_360_tab.py:_render_fundamentos,
+        # adicionados aqui pra fechar o gap achado na revisão independente da
+        # PR #409 (o Excel exportado mostrava MENOS do que a própria tela). ---
+        ("P/FCF", ind.get("p_fcf"), _FMT_NUMERO_2, None, False),
+        ("ROA", ind.get("roa"), _FMT_PERCENT_PONTOS, None, False),
+        ("Margem bruta", ind.get("margem_bruta"), _FMT_PERCENT_PONTOS, None, True),
+        ("Dívida bruta", ind.get("divida_bruta"), _fmt_moeda(moeda), None, False),
+        ("Liquidez corrente", ind.get("liquidez_corrente"), _FMT_NUMERO_2, None, False),
+        ("EV/EBIT", fund.get("ev_ebit"), _FMT_NUMERO_2,
+         "yfinance · último exercício anual completo (income_stmt) - diferente do EV/EBITDA, que usa o "
+         "ponto atual.", True),
+        ("Cobertura de juros", fund.get("cobertura_juros"), _FMT_NUMERO_2,
+         "yfinance · EBIT ÷ despesa financeira, último exercício anual.", True),
+        ("Giro de ativos", fund.get("giro_ativos"), _FMT_NUMERO_2,
+         "yfinance · receita total ÷ ativos totais, último exercício anual. Calculado pra qualquer "
+         "setor, inclusive bancos/seguradoras - não bloqueado pelo guard de setor financeiro.", False),
+        ("FCO (anual)", fund.get("fco"), _fmt_moeda(moeda),
+         "yfinance · fluxo de caixa operacional do último exercício anual, sem nenhum ajuste - "
+         "diferente da conversão EBITDA→caixa (acumulado no ano/YTD, fonte CVM).", False),
+        ("CAGR receita (3 anos)", fund.get("cagr_receita_3a_pct"), _FMT_PERCENT_PONTOS, nota_cagr, False),
+        ("ROIC − Ke (p.p.)", roic_ke.get("diferenca_pp"), _FMT_PERCENT_PONTOS, comentario_roic_ke, False),
     ]
-    for rotulo, valor, fmt in campos:
+    for rotulo, valor, fmt, nota, bloqueio_setor_financeiro in campos:
+        if valor is None and bloqueio_setor_financeiro and financeiro:
+            comentario = _MOTIVO_SETOR_FINANCEIRO
+        else:
+            comentario = nota
         _rotulo_valor(ws, linha, rotulo, valor if valor is not None else NAO_DISPONIVEL,
-                      numero_formato=fmt if valor is not None else None)
+                      numero_formato=fmt if valor is not None else None, comentario=comentario)
         linha += 1
 
 
@@ -1058,7 +1132,14 @@ def _preencher_notas(ws, ticker: str, agora: datetime):
         "Resumo Executivo: análise mais recente do Comitê de Especialistas, já persistida "
         "(data/coordenador_central/consolidacao.py:consolidar) — esta exportação NÃO roda o Comitê de novo.",
         "Dados Históricos: yfinance, via data/prices.py:obter_historico (1 ano, diário).",
-        "Indicadores Fundamentalistas: yfinance, via data/prices.py:obter_indicadores.",
+        "Indicadores Fundamentalistas: yfinance, via data/prices.py:obter_indicadores (ponto atual) e "
+        "data/prices.py:obter_fundamentos_avancados (EV/EBIT, cobertura de juros, giro de ativos, FCO "
+        "anual, CAGR de receita de 3 anos — PR #408); ROIC vs Ke via "
+        "data/coordenador_central/premissas_automaticas.py:roic_vs_ke (só existe quando o Comitê já "
+        "analisou o ticker). EV/EBIT, cobertura de juros e margem bruta não existem para bancos/"
+        "seguradoras (plano de contas COSIF) — aparecem como \"Não disponível\" com o motivo real em "
+        "comentário da célula, nunca um número fabricado. Ke é sempre CAPM — NUNCA WACC completo "
+        "(falta Kd real).",
         "Research das Casas: biblioteca permanente de research, via data/research/comparador.py:comparar_ticker.",
         "Premissas do Valuation: automático (CAPM + crescimento sustentável), via "
         "data/coordenador_central/premissas_automaticas.py:montar_premissas_dcf.",
