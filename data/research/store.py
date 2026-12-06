@@ -67,6 +67,53 @@ def listar_itens(casas: list) -> list | None:
         return None
 
 
+def listar_itens_historico(tickers: list) -> list | None:
+    """Versoes ANTERIORES de itens de research arquivadas em
+    research_itens_historico (ver _versionar_antes_do_upsert acima) que
+    mencionam qualquer um dos `tickers` dados - mais recente primeiro
+    (substituido_em). Diferente de listar_itens: aqui 'historico'
+    significa 'versao SUBSTITUIDA do mesmo link' (titulo/data/
+    recomendacao/preco_alvo mudaram numa recoleta), nao um snapshot
+    periodico agendado (isso e' research_recomendacoes_historico, ver
+    data/research/historico.py) - sao 2 tabelas/conceitos diferentes.
+
+    Usado pela area de cobertura de research por ticker (ver
+    data/research/comparador.py:cobertura_por_ticker) pra mostrar, por
+    casa, QUANDO a recomendacao/preco-alvo dela mudou no passado - nunca
+    inventa uma mudanca, so' le o que ja foi arquivado de verdade.
+
+    None SO' quando o banco esta' fora do ar (distinto de [], que cobre
+    tanto 'nenhuma versao arquivada pra esses tickers' quanto 'a tabela
+    research_itens_historico ainda nao existe neste banco' - migracao
+    sql/research_itens_historico.sql, ver docstring de salvar_itens -
+    as duas sao degradacao CONHECIDA/documentada, nunca confundida com
+    banco fora do ar)."""
+    if not tickers:
+        return []
+    cliente = obter_cliente()
+    if cliente is None:
+        return None
+    try:
+        resp = (
+            cliente.table("research_itens_historico")
+            .select("*")
+            .overlaps("tickers", tickers)
+            .order("substituido_em", desc=True)
+            .execute()
+        )
+        return resp.data
+    except Exception as exc:
+        if _erro_e_tabela_ausente(exc):
+            print(
+                f"[research.store] listar_itens_historico(tickers={tickers!r}): tabela "
+                "research_itens_historico ainda nao existe neste banco (rode sql/"
+                f"research_itens_historico.sql) - degradando pra [] : {exc!r}"
+            )
+            return []
+        print(f"[research.store] listar_itens_historico(tickers={tickers!r}) falhou: {exc!r}")
+        return None
+
+
 def ultima_coleta_em(casa: str) -> datetime | None:
     """Timestamp da coleta mais recente salva pra uma casa. None se nao
     houver nenhum item salvo ou o banco estiver fora do ar."""

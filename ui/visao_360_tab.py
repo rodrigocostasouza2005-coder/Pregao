@@ -66,8 +66,12 @@ REUSO (nada aqui é uma segunda implementação)
   obter_perfil_para_tela, badges) - ver o bloco "API PÚBLICA DE
   COMPOSIÇÃO" lá, criado nesta missão exatamente pra esta tela não
   duplicar aqueles blocos.
-- DCF interativo e comparativo de casas: ui/analises_tab.py
-  (controle_dcf_inline, comparativo_casas_cacheado, potencial_pct).
+- DCF interativo: ui/analises_tab.py (controle_dcf_inline, potencial_pct).
+- Cobertura de research por ticker (existente/monitorada sem publicação/
+  indisponível, consenso, potencial, histórico): data/research/
+  comparador.py:cobertura_por_ticker (missão "cobertura de research",
+  2026-12-04) - por sua vez reaproveita montar_relatorio_comparativo por
+  dentro (consenso/dispersão/divergência/fontes NUNCA recalculados aqui).
 - Notícias do ticker: ui/news_tab.py:render_news_ticker (a mesma lista
   densa de manchete/hora/selo/fonte/link usada em TOP MERCADO).
 - Visual: ui/design_system.py (faixa_metricas_html, tabela_html,
@@ -99,10 +103,11 @@ from data.coordenador_central.persistencia import listar_analises_por_ticker, ob
 from data.market_makers import contexto_ticker
 from data.prices import obter_cotacao, obter_fundamentos_avancados, obter_indicadores
 from data.radar import linha_valuation
+from data.research.comparador import cobertura_por_ticker
 from ui import coordenador_tab as comite_ui
 from ui import design_system as ds
 from ui import navegacao
-from ui.analises_tab import comparativo_casas_cacheado, controle_dcf_inline, potencial_pct
+from ui.analises_tab import controle_dcf_inline, potencial_pct
 from ui.news_tab import render_news_ticker
 
 TZ_SP = ZoneInfo("America/Sao_Paulo")
@@ -1968,58 +1973,101 @@ def _render_pareceres(ticker: str, comite: dict):
         comite_ui.render_parecer_especialista(analista, ticker)
 
 
-def _render_research(ticker: str, perfil: dict | None, comite: dict, prefs: dict):
-    """Research das casas monitoradas: últimas publicações (recomendação,
-    preço-alvo, data, tipo de documento), consenso e divergências.
+@st.cache_data(ttl=90, show_spinner=False)
+def _cobertura_research_cacheada(ticker: str) -> dict:
+    """Cache na camada de UI (data/research/comparador.py não importa
+    Streamlit de propósito) - mesmo TTL de _comparativo_casas_cacheado
+    (ui/analises_tab.py), que esta função substitui como fonte da seção
+    de Research da Visão 360 (missão "cobertura de research",
+    2026-12-04): data/research/comparador.py:cobertura_por_ticker já
+    inclui tudo que montar_relatorio_comparativo tinha (consenso,
+    dispersão, divergência, fontes - via passthrough, zero cálculo
+    duplicado) MAIS o cruzamento com o universo monitorado (CASAS) e o
+    potencial implícito/histórico de recomendações que faltavam."""
+    return cobertura_por_ticker(ticker)
 
-    Fonte: data/research/comparador.py:montar_relatorio_comparativo (100%
-    determinístico, zero IA) via o loader cacheado de ui/analises_tab.py;
-    o consenso já calculado pelo perfil da empresa (dispersão de
-    preço-alvo, casa mais otimista/cautelosa, quem mudou hoje) é
-    reaproveitado de coordenador_tab.render_perfil_research_consenso.
-    Quando o Comitê já rodou, as publicações que ELE usou aparecem pelo
-    renderizador de casas de sempre.
+
+def _render_research(ticker: str, perfil: dict | None, comite: dict, prefs: dict):
+    """Research das casas: 4 grupos SEPARADOS visualmente (pedido
+    explícito do Rodrigo, nunca misturados) - cobertura EXISTENTE
+    (publicação estruturada deste ticker: recomendação, preço-alvo,
+    potencial implícito, histórico de versões, link pra fonte),
+    cobertura MONITORADA sem publicação (casa que o projeto tenta
+    coletar mas ainda não tem nada deste ativo - nunca lido como sinal
+    positivo/negativo), cobertura INDISPONÍVEL (bloqueio técnico
+    confirmado, mesma lista pra qualquer ticker) e consenso/divergência
+    (calculado SÓ com amostra suficiente, nunca com casa sem dado).
+
+    Fonte: data/research/comparador.py:cobertura_por_ticker (100%
+    determinístico, zero IA) via o loader cacheado acima - reaproveita
+    montar_relatorio_comparativo por dentro (consenso/dispersão/
+    divergência/fontes nunca recalculados aqui). O consenso já calculado
+    pelo perfil da empresa (dispersão de preço-alvo, casa mais otimista/
+    cautelosa, quem mudou hoje) continua reaproveitado de
+    coordenador_tab.render_perfil_research_consenso. Quando o Comitê já
+    rodou, as publicações que ELE usou aparecem pelo renderizador de
+    casas de sempre.
 
     Estados vazios são curtos e voltados ao usuário ("sem cobertura
     disponível") - nenhuma mensagem de migration, SQL, nome de coluna ou
     exceção interna chega à tela (regra explícita da missão); o detalhe
     técnico vai pro log do servidor."""
     fmt = prefs["formato_numerico"]
-    ds.secao("Casas monitoradas", "estado mais recente por casa")
     try:
-        relatorio = comparativo_casas_cacheado(ticker)
+        cobertura = _cobertura_research_cacheada(ticker)
     except Exception as exc:
-        print(f"[visao_360] comparativo de casas indisponível pra {ticker}: {exc!r}")
-        relatorio = None
+        print(f"[visao_360] cobertura de research indisponível pra {ticker}: {exc!r}")
+        cobertura = None
 
-    if relatorio is None or not relatorio.get("disponivel"):
-        ds.vazio("Research das casas indisponível agora: a base monitorada não respondeu nesta consulta.")
-    elif not relatorio.get("tabela_comparativa"):
+    n_monitoradas = cobertura.get("n_monitoradas") if cobertura else None
+    ds.secao(
+        "Casas monitoradas",
+        f"estado mais recente por casa — {n_monitoradas} monitorada(s)" if n_monitoradas is not None
+        else "estado mais recente por casa",
+    )
+
+    if cobertura is None or not cobertura.get("disponivel"):
+        motivo = (cobertura or {}).get("motivo") or "a base monitorada não respondeu nesta consulta."
+        ds.vazio(f"Research das casas indisponível agora: {motivo}")
+    elif not cobertura.get("cobertura_existente"):
         ds.vazio("Sem cobertura disponível para este ativo: nenhuma casa monitorada publicou "
                  "research estruturado sobre ele.")
     else:
         linhas = []
-        for item in relatorio["tabela_comparativa"]:
-            recomendacao = item.get("recomendacao_original") or item.get("recomendacao_categoria")
+        for item in cobertura["cobertura_existente"]:
+            recomendacao = item.get("recomendacao") or item.get("categoria_recomendacao")
+            historico = item.get("historico_recomendacoes") or []
+            rotulo_casa = html.escape(str(item.get("casa") or "—"))
+            if not item.get("atualmente_monitorada"):
+                rotulo_casa += " <span class='v360-nota'>(monitoramento encerrado)</span>"
+            if item.get("potencial_pct") is not None:
+                celula_potencial = ds.variacao_html(item["potencial_pct"], fmt, casas=1)
+            else:
+                celula_potencial = html.escape(str(item.get("potencial_pct_motivo_indisponivel") or "—"))
+            link = item.get("link")
+            celula_link = (
+                f"<a href='{html.escape(str(link), quote=True)}' target='_blank' rel='noopener'>ver relatório</a>"
+                if link else "—"
+            )
             linhas.append([
-                (f"<b>{html.escape(str(item.get('casa') or '—'))}</b>", "e"),
+                (f"<b>{rotulo_casa}</b>", "e"),
                 (comite_ui.badge_recomendacao_html(recomendacao) if recomendacao else "—", "e"),
                 (_reais(item.get("preco_alvo"), fmt, fallback="não publicado"), "d"),
+                (celula_potencial, "d"),
                 (html.escape(str(item.get("data_publicacao") or "—")), "e"),
-                (html.escape(str(item.get("tipo_documento") or "—")), "e"),
-                (html.escape(str(item.get("projecao_receita") or "—")), "e"),
-                (html.escape(str(item.get("projecao_ebitda_margem") or "—")), "e"),
+                (f"{len(historico)} versão(ões) anterior(es)" if historico else "—", "e"),
+                (celula_link, "e"),
             ])
         st.markdown(
             ds.tabela_html(
-                [("Casa", "e"), ("Recomendação", "e"), ("Preço-alvo (BRL)", "d"), ("Publicação", "e"),
-                 ("Documento", "e"), ("Projeção receita", "e"), ("Projeção margem EBITDA", "e")],
-                linhas, min_largura=820,
+                [("Casa", "e"), ("Recomendação", "e"), ("Preço-alvo (BRL)", "d"), ("Potencial", "d"),
+                 ("Publicação", "e"), ("Histórico", "e"), ("Fonte", "e")],
+                linhas, min_largura=880,
             ),
             unsafe_allow_html=True,
         )
-        consenso = relatorio.get("consenso") or {}
-        dispersao = relatorio.get("dispersao_precos_alvo") or {}
+        consenso = cobertura.get("consenso") or {}
+        dispersao = cobertura.get("dispersao_precos_alvo") or {}
         resumo_consenso = []
         if consenso.get("categoria_mais_comum"):
             contagem = (consenso.get("contagem_por_categoria") or {}).get(consenso["categoria_mais_comum"])
@@ -2039,7 +2087,7 @@ def _render_research(ticker: str, perfil: dict | None, comite: dict, prefs: dict
             ds.vazio("Amostra insuficiente para apurar consenso: menos de 2 casas com recomendação "
                      "classificada para este ativo.")
 
-        divergencia = (relatorio.get("divergencias_premissas") or {}).get("recomendacao") or {}
+        divergencia = cobertura.get("divergencia_recomendacao") or {}
         if divergencia.get("numerica") or divergencia.get("qualitativa"):
             tipos = []
             if divergencia.get("numerica"):
@@ -2051,20 +2099,56 @@ def _render_research(ticker: str, perfil: dict | None, comite: dict, prefs: dict
                 extra = (f" Mais otimista: {divergencia['casa_mais_otimista']} · mais cautelosa: "
                          f"{divergencia['casa_mais_cautelosa']}.")
             st.warning(f"As casas divergem sobre este ativo ({' e '.join(tipos)}).{extra}")
-        elif relatorio.get("tabela_comparativa"):
+        else:
             st.markdown("<div class='v360-nota'>As casas com dado suficiente para comparar convergem "
                         "em recomendação e preço-alvo.</div>", unsafe_allow_html=True)
 
-        if relatorio.get("fontes_evidencias"):
-            with st.expander(f"Publicações e links ({len(relatorio['fontes_evidencias'])})"):
+        if cobertura.get("fontes_evidencias"):
+            with st.expander(f"Publicações e links ({len(cobertura['fontes_evidencias'])})"):
                 ds.lista_compacta(
                     f"<b>{html.escape(str(f.get('casa') or '—'))}</b> "
                     f"({html.escape(str(f.get('data_publicacao') or '—'))}): "
                     + (f"<a href='{html.escape(str(f.get('link')), quote=True)}' target='_blank' "
                        f"rel='noopener'>{html.escape(str(f.get('titulo') or 'ver relatório'))}</a>"
                        if f.get("link") else html.escape(str(f.get("titulo") or "ver relatório")))
-                    for f in relatorio["fontes_evidencias"]
+                    for f in cobertura["fontes_evidencias"]
                 )
+
+    # Cobertura MONITORADA sem publicação - grupo separado, nunca
+    # misturado com a tabela acima nem lido como sinal positivo/negativo.
+    sem_publicacao = (cobertura or {}).get("cobertura_monitorada_sem_publicacao") or []
+    if cobertura and cobertura.get("disponivel") and sem_publicacao:
+        ds.secao(
+            "Casas monitoradas sem publicação",
+            f"{len(sem_publicacao)} de {cobertura.get('n_monitoradas')} casa(s) monitorada(s) "
+            "ainda sem research estruturado deste ativo",
+        )
+        ds.lista_compacta(
+            f"{html.escape(str(c.get('casa') or '—'))} "
+            f"<span class='v360-nota'>({html.escape(str(c.get('fonte') or '—'))})</span>"
+            for c in sem_publicacao
+        )
+        st.markdown(
+            "<div class='v360-nota'>Ausência de publicação não é sinal favorável nem desfavorável — "
+            "é apenas ausência de dado até agora.</div>", unsafe_allow_html=True,
+        )
+
+    # Cobertura INDISPONÍVEL (bloqueio técnico) - metadado de CASAS, a
+    # MESMA lista independente do ticker; sempre disponível mesmo quando
+    # o banco de research_premissas está fora do ar.
+    indisponiveis = (cobertura or {}).get("cobertura_indisponivel") or []
+    if indisponiveis:
+        with st.expander(f"Cobertura indisponível — bloqueio técnico confirmado ({len(indisponiveis)} instituição(ões))"):
+            st.markdown(
+                "<div class='v360-nota'>Instituições que o projeto decidiu NÃO tentar coletar "
+                "(robots.txt, bloqueio de borda, paywall/login ou ausência de mecanismo de descoberta "
+                "— nunca contornado). Lista fixa, independente do ativo.</div>", unsafe_allow_html=True,
+            )
+            ds.lista_compacta(
+                f"<b>{html.escape(str(c.get('casa') or '—'))}</b>: "
+                f"{html.escape(str(c.get('motivo_indisponivel') or 'motivo não registrado'))}"
+                for c in indisponiveis
+            )
 
     ds.secao("Consenso e divergência consolidados", "cálculo do perfil da empresa")
     if perfil is None:
@@ -2084,7 +2168,8 @@ def _render_research(ticker: str, perfil: dict | None, comite: dict, prefs: dict
     st.markdown(
         "<div class='v360-nota'>Recomendação e preço-alvo exibidos aqui são sempre ESTIMATIVA DE "
         "TERCEIRO (da casa que publicou), em BRL — nunca uma recomendação ou preço-alvo próprio do "
-        "PREGÃO.</div>",
+        "PREGÃO. O POTENCIAL é CÁLCULO INTERNO do PREGÃO (preço-alvo da casa vs. cotação atual) — "
+        "nenhuma casa monitorada reporta esse número pronto.</div>",
         unsafe_allow_html=True,
     )
 

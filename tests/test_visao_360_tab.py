@@ -201,7 +201,7 @@ _CONSOLIDADO_OK = _consolidado()
 
 
 def _script(*, cot=None, linha=None, perfil=None, analises="_SENTINEL_", analise=None,
-            perfil_erro=None, secao=None, fund_avancados=None, roic_ke=None) -> str:
+            perfil_erro=None, secao=None, cobertura="_SENTINEL_", fund_avancados=None, roic_ke=None) -> str:
     """Monta o script do AppTest - cada mock vira repr() literal injetado
     no corpo (mesmo mecanismo de tests/test_coordenador_tab_sensibilidade_dcf.py).
     `analises="_SENTINEL_"` (string, nunca um valor real de teste) é só
@@ -209,6 +209,9 @@ def _script(*, cot=None, linha=None, perfil=None, analises="_SENTINEL_", analise
     justamente um dos 2 cenários de degradação do Comitê, não pode virar
     o default silenciosamente). `secao`: pré-seleciona uma seção do
     andar de aprofundamento (default = Pareceres, como na tela real).
+    `cobertura`: idem `analises` - sentinela própria pra distinguir "não
+    mockar" (deixa `_cobertura_research_cacheada` bater na rede/banco
+    real, comportamento de antes desta missão) de "mockar com None".
 
     `fund_avancados`/`roic_ke` (2026-12-04, Fase 3 "indicadores
     fundamentalistas"): render_visao_360 agora chama
@@ -238,6 +241,21 @@ def _script(*, cot=None, linha=None, perfil=None, analises="_SENTINEL_", analise
     pre_selecao = (
         f"st.session_state['v360_aprofundar_PETR4'] = {secao!r}\n" if secao else ""
     )
+    patches = [
+        f'patch.object(v360, "obter_cotacao", return_value={cot!r})',
+        f'patch.object(v360, "obter_indicadores", return_value={_INDICADORES_OK!r})',
+        f'patch.object(v360, "linha_valuation", return_value={linha!r})',
+        f'patch.object(v360, "obter_fundamentos_avancados", return_value={fund_avancados!r})',
+        f'patch.object(v360.premissas_automaticas, "roic_vs_ke", return_value={roic_ke!r})',
+        f'patch.object(v360, "_contexto_cacheado", return_value={_CONTEXTO_VAZIO!r})',
+        f'patch.object(v360, "listar_analises_por_ticker", return_value={analises_repr})',
+        f'patch.object(v360, "obter_analise", return_value={analise_repr})',
+        'patch.object(v360, "render_news_ticker") as mock_news',
+        f'patch.object(coord, "obter_perfil_empresa", {perfil_mock})',
+    ]
+    if cobertura != "_SENTINEL_":
+        patches.append(f'patch.object(v360, "_cobertura_research_cacheada", return_value={cobertura!r})')
+    with_bloco = " \\\n     ".join(f"{p}," if i < len(patches) - 1 else f"{p}:" for i, p in enumerate(patches))
     # render_news_ticker (feed genérico) é mockado de propósito - esta
     # suíte não bate em fonte real de notícias; o conteúdo curado (via
     # perfil['noticias_recentes']) vem do próprio mock de `perfil` acima.
@@ -250,16 +268,7 @@ import ui.visao_360_tab as v360
 import ui.coordenador_tab as coord
 
 {pre_selecao}
-with patch.object(v360, "obter_cotacao", return_value={cot!r}), \\
-     patch.object(v360, "obter_indicadores", return_value={_INDICADORES_OK!r}), \\
-     patch.object(v360, "linha_valuation", return_value={linha!r}), \\
-     patch.object(v360, "obter_fundamentos_avancados", return_value={fund_avancados!r}), \\
-     patch.object(v360.premissas_automaticas, "roic_vs_ke", return_value={roic_ke!r}), \\
-     patch.object(v360, "_contexto_cacheado", return_value={_CONTEXTO_VAZIO!r}), \\
-     patch.object(v360, "listar_analises_por_ticker", return_value={analises_repr}), \\
-     patch.object(v360, "obter_analise", return_value={analise_repr}), \\
-     patch.object(v360, "render_news_ticker") as mock_news, \\
-     patch.object(coord, "obter_perfil_empresa", {perfil_mock}):
+with {with_bloco}
     mock_news.side_effect = lambda *a, **k: st.caption("[feed genérico mockado nesta suíte]")
     v360.render_visao_360("PETR4", {{"formato_numerico": "BR"}})
 '''
@@ -1637,3 +1646,191 @@ def test_texto_valor_esperado_rotula_explicitamente_como_heuristica():
     assert texto.startswith("Valor esperado ponderado (25%/50%/25%, pessimista/base/otimista): ")
     assert "heurística de produto" in texto
     assert "não é probabilidade calibrada estatisticamente" in texto.lower()
+
+
+# ============================================================
+# 25. Cobertura de research por ticker (missão 2026-12-04, PR #407) -
+#     os 4 grupos visuais de _render_research: cobertura EXISTENTE,
+#     MONITORADA sem publicação, INDISPONÍVEL (bloqueio técnico) e
+#     consenso/dispersão. Correção da revisão independente: consenso
+#     NUNCA é calculado/exibido com amostra insuficiente (ver
+#     data/research/comparador.py:_consenso).
+# ============================================================
+
+_COBERTURA_TOTAL = {
+    "disponivel": True, "ticker": "PETR4", "n_monitoradas": 2,
+    "cobertura_existente": [
+        {
+            "casa": "BTG Pactual Research", "fonte": "btg.com", "atualmente_monitorada": True,
+            "recomendacao": "COMPRA", "categoria_recomendacao": "OTIMISTA", "preco_alvo": 48.0,
+            "potencial_pct": 24.7, "potencial_pct_motivo_indisponivel": None,
+            "data_publicacao": "2026-11-20", "titulo": "BTG eleva preço-alvo da PETR4",
+            "link": "https://btg.com/r1", "historico_recomendacoes": [],
+        },
+        {
+            "casa": "Genial Analisa", "fonte": "genialanalisa.com.br", "atualmente_monitorada": True,
+            "recomendacao": "COMPRA", "categoria_recomendacao": "OTIMISTA", "preco_alvo": 50.0,
+            "potencial_pct": 29.9, "potencial_pct_motivo_indisponivel": None,
+            "data_publicacao": "2026-11-22", "titulo": "Genial reitera compra em PETR4",
+            "link": "https://genialanalisa.com.br/r2", "historico_recomendacoes": [],
+        },
+    ],
+    "cobertura_monitorada_sem_publicacao": [],
+    "cobertura_indisponivel": [
+        {"casa": "UBS BB", "fonte": "ubsbb.com", "motivo_indisponivel": "robots.txt bloqueia coleta."},
+    ],
+    "consenso": {
+        "n_casas_total": 2, "n_casas_com_recomendacao_classificada": 2,
+        "amostra_insuficiente": False, "categoria_mais_comum": "OTIMISTA",
+        "contagem_por_categoria": {"OTIMISTA": 2}, "empate": False,
+    },
+    "dispersao_precos_alvo": {
+        "moeda": "BRL", "n_casas_total": 2, "n_casas_com_preco_alvo": 2,
+        "amostra_insuficiente": False, "precos_por_casa": {"BTG Pactual Research": 48.0, "Genial Analisa": 50.0},
+        "minimo": 48.0, "maximo": 50.0, "media": 49.0, "mediana": 49.0,
+        "resumo": "calculado com 2 de 2 casa(s) cobrindo o ticker.",
+    },
+    "divergencia_recomendacao": {
+        "numerica": True, "qualitativa": False, "amostra_insuficiente": False,
+        "amostra_insuficiente_qualitativa": False,
+    },
+    "fontes_evidencias": [
+        {"casa": "BTG Pactual Research", "link": "https://btg.com/r1", "data_publicacao": "2026-11-20", "titulo": "BTG eleva preço-alvo da PETR4"},
+        {"casa": "Genial Analisa", "link": "https://genialanalisa.com.br/r2", "data_publicacao": "2026-11-22", "titulo": "Genial reitera compra em PETR4"},
+    ],
+    "potencial_pct_metodologia": "CÁLCULO INTERNO do PREGAO.",
+}
+
+_COBERTURA_ZERO = {
+    "disponivel": True, "ticker": "PETR4", "n_monitoradas": 2,
+    "cobertura_existente": [],
+    "cobertura_monitorada_sem_publicacao": [
+        {"casa": "BTG Pactual Research", "fonte": "btg.com"},
+        {"casa": "Genial Analisa", "fonte": "genialanalisa.com.br"},
+    ],
+    "cobertura_indisponivel": [
+        {"casa": "UBS BB", "fonte": "ubsbb.com", "motivo_indisponivel": "robots.txt bloqueia coleta."},
+    ],
+    "consenso": {
+        "n_casas_total": 0, "n_casas_com_recomendacao_classificada": 0,
+        "amostra_insuficiente": True, "categoria_mais_comum": None,
+        "contagem_por_categoria": {}, "empate": False,
+    },
+    "dispersao_precos_alvo": {
+        "moeda": "BRL", "n_casas_total": 0, "n_casas_com_preco_alvo": 0,
+        "amostra_insuficiente": True, "precos_por_casa": {},
+        "minimo": None, "maximo": None, "media": None, "mediana": None,
+        "resumo": "nenhuma casa com preco-alvo numerico (0 de 0 casa(s) cobrindo o ticker).",
+    },
+    "divergencia_recomendacao": {
+        "numerica": False, "qualitativa": False, "amostra_insuficiente": True,
+        "amostra_insuficiente_qualitativa": True,
+    },
+    "fontes_evidencias": [],
+    "potencial_pct_metodologia": "CÁLCULO INTERNO do PREGAO.",
+}
+
+# Cenário exato que a revisão independente da PR #407 identificou como
+# não coberto: EXATAMENTE 1 casa cobrindo o ticker, classificada (sem
+# nenhuma outra casa no estado - zero chance de empate mascarar o bug).
+# Antes da correção em _consenso(), isto vinha com amostra_insuficiente=
+# True E categoria_mais_comum="OTIMISTA" ao mesmo tempo - contraditório -
+# e a tela mostrava um card "CONSENSO: OTIMISTA — 1 de 1 casa(s)" em vez
+# do aviso de amostra insuficiente.
+_COBERTURA_PARCIAL_1_CASA = {
+    "disponivel": True, "ticker": "PETR4", "n_monitoradas": 2,
+    "cobertura_existente": [
+        {
+            "casa": "BTG Pactual Research", "fonte": "btg.com", "atualmente_monitorada": True,
+            "recomendacao": "COMPRA", "categoria_recomendacao": "OTIMISTA", "preco_alvo": 48.0,
+            "potencial_pct": 24.7, "potencial_pct_motivo_indisponivel": None,
+            "data_publicacao": "2026-11-20", "titulo": "BTG eleva preço-alvo da PETR4",
+            "link": "https://btg.com/r1", "historico_recomendacoes": [],
+        },
+    ],
+    "cobertura_monitorada_sem_publicacao": [
+        {"casa": "Genial Analisa", "fonte": "genialanalisa.com.br"},
+    ],
+    "cobertura_indisponivel": [
+        {"casa": "UBS BB", "fonte": "ubsbb.com", "motivo_indisponivel": "robots.txt bloqueia coleta."},
+    ],
+    "consenso": {
+        "n_casas_total": 1, "n_casas_com_recomendacao_classificada": 1,
+        "amostra_insuficiente": True, "categoria_mais_comum": None, "empate": False,
+        "contagem_por_categoria": {"OTIMISTA": 1},
+    },
+    "dispersao_precos_alvo": {
+        "moeda": "BRL", "n_casas_total": 1, "n_casas_com_preco_alvo": 1,
+        "amostra_insuficiente": True, "precos_por_casa": {"BTG Pactual Research": 48.0},
+        "minimo": 48.0, "maximo": 48.0, "media": 48.0, "mediana": 48.0,
+        "resumo": "apenas 1 de 1 casa(s) com preco-alvo numerico - dispersao nao e significativa com 1 dado so'.",
+    },
+    "divergencia_recomendacao": {
+        "numerica": False, "qualitativa": False, "amostra_insuficiente": True,
+        "amostra_insuficiente_qualitativa": True,
+    },
+    "fontes_evidencias": [
+        {"casa": "BTG Pactual Research", "link": "https://btg.com/r1", "data_publicacao": "2026-11-20", "titulo": "BTG eleva preço-alvo da PETR4"},
+    ],
+    "potencial_pct_metodologia": "CÁLCULO INTERNO do PREGAO.",
+}
+
+
+def test_cobertura_total_mostra_tabela_consenso_e_bloqueio_tecnico():
+    """Grupo 1 (cobertura EXISTENTE) + grupo 4 (consenso/dispersão) com
+    amostra suficiente (2 casas classificadas, sem empate): card CONSENSO
+    aparece com a categoria e a contagem corretas, e a dispersão de
+    preço-alvo (mín/mediana/máx) também. Grupo 3 (INDISPONÍVEL) aparece
+    como bloqueio técnico de 1 instituição."""
+    at = _roda(_script(cobertura=_COBERTURA_TOTAL, secao=v360._SECAO_RESEARCH))
+    textos = _textos(at)
+    # o label do st.expander não entra em _textos() (não é markdown/caption/
+    # info/warning/error/success) - checado separadamente via at.expander.
+    rotulos_expander = " ".join(e.label for e in at.expander)
+    assert "BTG Pactual Research" in textos and "Genial Analisa" in textos
+    assert "CONSENSO" in textos and "OTIMISTA" in textos
+    assert "2 de 2 casa(s)" in textos
+    assert "Cobertura indisponível" in rotulos_expander
+    assert "UBS BB" in textos
+    # grupo 2 (monitorada sem publicação) está vazio neste cenário - a
+    # seção correspondente não aparece
+    assert "Casas monitoradas sem publicação" not in textos
+
+
+def test_cobertura_zero_mostra_vazio_sem_tabela_e_sem_consenso():
+    """Grupo 1 vazio: nenhuma casa publicou research estruturado deste
+    ativo - a tela diz isso uma vez, sem tabela nem bloco de consenso
+    (que dependem de haver cobertura_existente). Grupo 2 (monitorada sem
+    publicação) e grupo 3 (indisponível) continuam aparecendo - são
+    independentes de haver publicação para este ticker específico."""
+    at = _roda(_script(cobertura=_COBERTURA_ZERO, secao=v360._SECAO_RESEARCH))
+    textos = _textos(at)
+    rotulos_expander = " ".join(e.label for e in at.expander)
+    assert "Sem cobertura disponível para este ativo" in textos
+    assert "Casas monitoradas sem publicação" in textos
+    assert "Cobertura indisponível" in rotulos_expander
+    # nenhum card de consenso/dispersão da seção de research por ticker
+    # (o bloco todo nem roda - cobertura_existente vazia entra no elif
+    # "Sem cobertura disponível" acima, que sai ANTES do bloco de
+    # consenso/dispersão no fluxo de _render_research)
+    assert "de 0 casa(s)" not in textos
+    assert "Amostra insuficiente para apurar consenso" not in textos
+
+
+def test_cobertura_parcial_1_casa_nunca_mostra_consenso_contraditorio():
+    """Regressão do achado BLOQUEANTE da revisão independente da PR #407:
+    com EXATAMENTE 1 casa cobrindo o ticker (classificada, sem nenhuma
+    outra no estado - zero chance de empate mascarar o bug), a tela
+    NUNCA pode mostrar um card "CONSENSO: OTIMISTA — 1 de 1 casa(s)" (o
+    card seria logicamente contraditório com o próprio limiar mínimo de
+    2 casas que a feature documenta) - e SEMPRE mostra o aviso de amostra
+    insuficiente no lugar."""
+    at = _roda(_script(cobertura=_COBERTURA_PARCIAL_1_CASA, secao=v360._SECAO_RESEARCH))
+    textos = _textos(at)
+    # a casa única aparece na tabela normalmente (grupo 1 nao e afetado)
+    assert "BTG Pactual Research" in textos
+    # NUNCA o card de consenso contraditório com 1 casa
+    assert "1 de 1 casa(s)" not in textos
+    # SEMPRE o aviso de amostra insuficiente no lugar
+    assert "Amostra insuficiente para apurar consenso" in textos
+    assert "menos de 2 casas" in textos
