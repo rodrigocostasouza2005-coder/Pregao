@@ -664,6 +664,23 @@ REGISTRO_COLETORES = [
         "leitor": _leitor_hibrido("Levante Ideias de Investimentos", _leitor_research("Levante Ideias de Investimentos")),
     },
     {
+        # linha nova (04/12/2026, missao "Fase 2 - cobertura de research"):
+        # "UBS CIO Insights" e' casa ativa_por_padrao=True em
+        # data/research/__init__.py:CASAS (coleta de verdade, registro em
+        # research_itens com casa="UBS CIO Insights" - ver
+        # data/research/ubs_insights.py:_NOME_CASA) - mesmo gap do
+        # JPMorgan/BofA/Morgan Stanley/Citi acima se essa linha nao
+        # existisse. idade_maxima_horas igual ao BofA/Morgan Stanley (96h):
+        # e' um boletim DIARIO ("Chief Investment Office House View"), mas
+        # so publica em dia util (gap real observado entre
+        # latest-27112026 e latest-30112026, sexta pra segunda) - 96h
+        # cobre esse fim de semana sem falso alarme.
+        "nome": "UBS CIO Insights", "fonte": "ubs.com/global/en/wealthmanagement/insights/chief-investment-office/house-view/daily (conteudo publico)",
+        "categoria": "Research", "frequencia_esperada": "coletor_local.py, ~30min (seg-sex 07-20h)",
+        "idade_maxima_horas": 96, "instrumentado": True,
+        "leitor": _leitor_hibrido("UBS CIO Insights", _leitor_research("UBS CIO Insights")),
+    },
+    {
         # linha nova (auditoria 2026-11-26, continuacao da missao Selic
         # Copom/PR #369): data/x_radar/__init__.py:executar_ciclo ja'
         # chama registrar_tentativa("X Radar (Inteligência Social)", ...)

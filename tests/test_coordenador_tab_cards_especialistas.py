@@ -272,3 +272,22 @@ def test_nenhum_campo_inventado_aparece_em_nenhum_dos_5_especialistas():
                 assert termo not in textos_lower, f"{analista['id']}: termo inventado '{termo}' apareceu"
             # Nenhum "N/A" solto como se o campo devesse existir.
             assert "n/a" not in textos_lower
+
+
+def test_indicadores_variacao_classifica_ebitda_e_fcf_ytd_como_variacao_nao_nivel():
+    """2026-12-04 (Fase 3 "indicadores fundamentalistas"): os 2 campos
+    novos de crescimento (ebitda_ytd_yoy_pct/fcf_ytd_yoy_pct) são
+    VARIAÇÃO (sinal/cor importa, mesma convenção de
+    receita_liquida_yoy_pct) - diferente de conversao_ebitda_caixa_pct
+    (nível, FCO/EBITDA) e dos demais _pct novos (roa_pct/
+    margem_bruta_pct, nível). Achado real: um descuido aqui coloriria
+    "conversão de caixa caiu" como se fosse necessariamente negativo,
+    quando a tela não faz esse tipo de julgamento pra níveis."""
+    assert tab._INDICADORES_VARIACAO == {
+        "receita_liquida_yoy_pct", "ebitda_ytd_yoy_pct", "fcf_ytd_yoy_pct",
+    }
+    rotulos = dict(tab._ROTULOS_INDICADORES)
+    for chave_nova in ("roa_pct", "margem_bruta_pct", "divida_bruta", "liquidez_corrente_x",
+                       "p_fcf_x", "conversao_ebitda_caixa_pct"):
+        assert chave_nova in rotulos, f"{chave_nova} sem rótulo cadastrado"
+        assert chave_nova not in tab._INDICADORES_VARIACAO, f"{chave_nova} não deveria ser variação"
