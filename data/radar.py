@@ -374,7 +374,8 @@ def valuation_radar(tickers: tuple) -> list:
 @st.cache_data(ttl=_TTL_AGREGACAO, show_spinner=False)
 def comparaveis_setor(ticker: str, minimo_pares: int = 3) -> dict:
     """Mediana de P/L, P/VP e dividend yield entre os PARES do mesmo
-    setor (universo = config.IBOVESPA_SETORES, ~84 papéis do Ibovespa) -
+    setor (universo = config.IBOVESPA_SETORES, 150 papéis - Ibovespa +
+    expansão IBrA de 2026-12-07, ver config.py) -
     chamado SÓ quando o usuário pede explicitamente (botão/expander),
     nunca no primeiro render do Valuation Radar (evita N consultas
     yfinance em cascata). Cada métrica só reporta mediana se houver pelo
