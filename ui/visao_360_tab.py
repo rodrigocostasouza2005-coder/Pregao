@@ -1138,6 +1138,23 @@ def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str
             ds.vazio("Posicionamento competitivo não avaliado: as 3 perguntas deste bloco só têm "
                      "resposta a partir de relatório de casa monitorada (ver a nota de cobertura acima).")
 
+    # Bloco C/E (2026-12-07, reformulação do Perfil da Empresa - ver
+    # docs/auditoria-perfil-empresa-reformulacao-20261203.md): qualidade
+    # da gestão (concentração acionária + conselho executivo real,
+    # yfinance; série completa de ROIC trimestral, CVM) e risco
+    # financeiro (beta + alertas deterministicos de qualidade) - dado
+    # real já calculado em outro módulo do projeto, nunca exposto nesta
+    # tela antes desta missão. Mesmos renderizadores públicos de
+    # ui/coordenador_tab.py usados pelos demais blocos acima.
+    linha3_esq, linha3_dir = st.columns(2, gap="medium")
+    with linha3_esq:
+        ds.secao("Qualidade da gestão", "governança e alocação de capital")
+        comite_ui.render_perfil_governanca(perfil.get("governanca") or {})
+        comite_ui.render_perfil_alocacao_capital(perfil.get("alocacao_capital_historica") or {})
+    with linha3_dir:
+        ds.secao("Risco financeiro", "beta e alertas determinísticos de qualidade")
+        comite_ui.render_perfil_risco_financeiro(perfil.get("risco_financeiro") or {})
+
 
 # ============================================================
 # BLOCO D - Indicadores fundamentalistas por categoria.

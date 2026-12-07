@@ -891,6 +891,119 @@ def _render_perfil_noticias(perfil: dict):
     lista_compacta(linhas)
 
 
+def _render_perfil_governanca(governanca: dict):
+    """Bloco C do Perfil da Empresa (qualidade da gestão) - concentração
+    acionária (insiders/institucionais, yfinance) + conselho executivo
+    (nomes/cargos reais, yfinance) - ver data/empresa_perfil.py:
+    _governanca. NUNCA mostra remuneração de executivo (campo existe no
+    yfinance mas vem sempre zerado para tickers brasileiros - não é dado
+    real, ver docstring de data/prices.py:_conselho_executivo_yf)."""
+    governanca = governanca or {}
+    subtitulo("Qualidade da gestão")
+    if not governanca.get("disponivel"):
+        st.caption(str(governanca.get("motivo_indisponivel") or "Dado indisponível para este ticker."))
+        return
+    concentracao = governanca.get("concentracao_acionaria") or {}
+    linhas = []
+    insiders = concentracao.get("insiders_pct")
+    institucionais = concentracao.get("institucionais_pct")
+    if insiders is not None:
+        linhas.append(f"Concentração com insiders (controladores/executivos): {ds_pct_html(insiders, escala=1.0)}")
+    if institucionais is not None:
+        linhas.append(f"Concentração com investidores institucionais: {ds_pct_html(institucionais, escala=1.0)}")
+    conselho = governanca.get("conselho_executivo") or []
+    if conselho:
+        nomes = "; ".join(
+            f"{html.escape(str(o.get('nome') or ''))}" + (f" ({html.escape(str(o.get('cargo')))})" if o.get("cargo") else "")
+            for o in conselho
+        )
+        linhas.append(f"Conselho executivo (yfinance): {nomes}")
+    if linhas:
+        lista_compacta(linhas)
+    else:
+        st.caption("Concentração acionária e conselho executivo indisponíveis para este ticker nesta checagem.")
+
+
+def _render_perfil_alocacao_capital(alocacao: dict):
+    """Bloco C do Perfil da Empresa (qualidade da gestão) - série
+    completa de ROIC trimestral real (CVM), proxy de alocação de capital
+    histórica - ver data/empresa_perfil.py:_alocacao_capital_historica.
+    ROIC trimestral NÃO anualizado (mesma convenção do resto do app)."""
+    alocacao = alocacao or {}
+    subtitulo("Alocação de capital (ROIC histórico)")
+    if not alocacao.get("disponivel"):
+        st.caption(str(alocacao.get("motivo_indisponivel") or "Dado indisponível para este ticker."))
+        return
+    serie = alocacao.get("roic_serie_pct") or []
+    tendencia = alocacao.get("roic_tendencia")
+    serie_txt = " → ".join(ds_pct_html(v, escala=1.0) for v in serie)
+    linhas = [f"ROIC trimestral (não anualizado), do mais antigo pro mais recente: {serie_txt}"]
+    if tendencia:
+        linhas.append(f"Tendência: {html.escape(str(tendencia))}")
+    trimestres_dre = alocacao.get("trimestres_com_dre_disponivel") or 0
+    if trimestres_dre > len(serie):
+        linhas.append(
+            f"{trimestres_dre} trimestres com DRE disponível na CVM nesta janela, mas só {len(serie)} com "
+            "Balanço/Fluxo de Caixa suficiente para calcular ROIC."
+        )
+    lista_compacta(linhas)
+
+
+def _render_perfil_momento_mercado(momento: dict):
+    """Bloco D do Perfil da Empresa (momento atual) - catalisadores reais
+    dos próximos 60 dias (resultado corporativo, proventos anunciados na
+    CVM) - ver data/empresa_perfil.py:_momento_mercado. Lista vazia com
+    disponivel=True é um resultado real (nenhum evento na janela)."""
+    momento = momento or {}
+    subtitulo("Catalisadores (próximos 60 dias)")
+    if not momento.get("disponivel"):
+        st.caption(str(momento.get("motivo_indisponivel") or "Dado indisponível para este ticker."))
+        return
+    catalisadores = momento.get("catalisadores") or []
+    if not catalisadores:
+        st.caption("Nenhum catalisador (resultado, proventos ou assembleia) nos próximos 60 dias.")
+        return
+    linhas = []
+    for item in catalisadores:
+        data_evento = item.get("data")
+        quando = data_evento.strftime("%d/%m/%Y") if hasattr(data_evento, "strftime") else html.escape(_fmt_data(data_evento))
+        status = item.get("status_label") or ("confirmado" if item.get("confirmado") else "estimado")
+        linhas.append(
+            f"{html.escape(str(item.get('categoria') or 'evento'))} em {quando} "
+            f"<span class='cinza'>({html.escape(str(status))})</span>"
+        )
+    lista_compacta(linhas)
+
+
+def _render_perfil_risco_financeiro(risco: dict):
+    """Bloco E do Perfil da Empresa (riscos da tese) - parte de risco
+    FINANCEIRO: beta (yfinance) + alertas deterministicos de qualidade
+    (P/L negativo, margem negativa, dívida líquida/EBITDA alta) - ver
+    data/empresa_perfil.py:_risco_financeiro. Lista de alertas vazia com
+    `alertas_disponivel`=True é um resultado real (checagem rodou e não
+    achou nenhum alerta), mostrado como sinal positivo explícito, nunca
+    como seção omitida."""
+    risco = risco or {}
+    subtitulo("Risco financeiro")
+    if not risco.get("disponivel"):
+        st.caption(str(risco.get("motivo_indisponivel") or "Dado indisponível para este ticker."))
+        return
+    linhas = []
+    beta = risco.get("beta")
+    if beta is not None:
+        linhas.append(f"Beta (sensibilidade ao mercado de referência): {numero_financeiro_html(beta, casas=2)}")
+    alertas = risco.get("alertas_qualidade") or []
+    if alertas:
+        for alerta in alertas:
+            linhas.append(f"Alerta de qualidade: {html.escape(str(alerta))}")
+    elif risco.get("alertas_disponivel"):
+        linhas.append("Nenhum alerta determinístico de qualidade (P/L, margem, dívida/EBITDA) para este ticker.")
+    if linhas:
+        lista_compacta(linhas)
+    else:
+        st.caption("Beta e alertas de qualidade indisponíveis para este ticker nesta checagem.")
+
+
 def render_perfil_empresa_tab(ticker: str):
     """ANÁLISES > Perfil da Empresa - história do negócio + momento atual
     (pedido literal do Rodrigo: 'eu queria que tivesse a opinião do
@@ -938,7 +1051,15 @@ def render_perfil_empresa_tab(ticker: str):
         divisor()
         _render_perfil_momento_atual(perfil.get("perguntas") or {})
         divisor()
+        _render_perfil_momento_mercado(perfil.get("momento_mercado") or {})
+        divisor()
         _render_perfil_posicionamento(perfil.get("perguntas") or {})
+        divisor()
+        _render_perfil_governanca(perfil.get("governanca") or {})
+        divisor()
+        _render_perfil_alocacao_capital(perfil.get("alocacao_capital_historica") or {})
+        divisor()
+        _render_perfil_risco_financeiro(perfil.get("risco_financeiro") or {})
         divisor()
         _render_perfil_research_consenso(perfil.get("research") or {})
         divisor()
@@ -1888,6 +2009,31 @@ def render_perfil_noticias(perfil: dict):
     """Bloco de notícias recentes do perfil (metadado: título/data/selo/
     link, nunca resumo editorial)."""
     _render_perfil_noticias(perfil)
+
+
+def render_perfil_governanca(governanca: dict):
+    """Bloco C (qualidade da gestão) - concentração acionária + conselho
+    executivo real (yfinance, ver data/empresa_perfil.py:_governanca)."""
+    _render_perfil_governanca(governanca)
+
+
+def render_perfil_alocacao_capital(alocacao: dict):
+    """Bloco C (qualidade da gestão) - série completa de ROIC trimestral
+    real (CVM), proxy de alocação de capital histórica (ver data/
+    empresa_perfil.py:_alocacao_capital_historica)."""
+    _render_perfil_alocacao_capital(alocacao)
+
+
+def render_perfil_momento_mercado(momento: dict):
+    """Bloco D (momento atual) - catalisadores reais dos próximos 60
+    dias (CVM, ver data/empresa_perfil.py:_momento_mercado)."""
+    _render_perfil_momento_mercado(momento)
+
+
+def render_perfil_risco_financeiro(risco: dict):
+    """Bloco E (riscos da tese) - beta + alertas deterministicos de
+    qualidade (ver data/empresa_perfil.py:_risco_financeiro)."""
+    _render_perfil_risco_financeiro(risco)
 
 
 def render_parecer_especialista(analista: dict, ticker: str | None = None):

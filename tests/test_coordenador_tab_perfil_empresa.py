@@ -175,6 +175,34 @@ def _perfil_disponivel(ticker="PETR4"):
                 ),
             },
         },
+        # governanca/alocacao_capital_historica/momento_mercado/
+        # risco_financeiro (2026-12-07, reformulação do Perfil da
+        # Empresa - blocos C/D/E): shape real de data/empresa_perfil.py.
+        "governanca": {
+            "disponivel": True, "motivo_indisponivel": None,
+            "concentracao_acionaria": {"insiders_pct": 0.1, "institucionais_pct": 42.3},
+            "conselho_executivo": [{"nome": "Fulano de Tal", "cargo": "Diretor-Presidente"}],
+            "fonte": "yfinance (tk.info)", "consultado_em": "2026-11-18T09:00:00+00:00",
+        },
+        "alocacao_capital_historica": {
+            "disponivel": True, "motivo_indisponivel": None,
+            "roic_serie_pct": [3.1, 3.4, 3.6, 3.9], "roic_tendencia": "RECUPERACAO",
+            "trimestres_com_dre_disponivel": 4,
+            "fonte": "CVM (série trimestral real de ROIC)",
+        },
+        "momento_mercado": {
+            "disponivel": True, "motivo_indisponivel": None,
+            "catalisadores": [
+                {"categoria": "Resultado corporativo", "data": "2026-12-20", "status_label": "confirmado",
+                 "confirmado": True},
+            ],
+            "fonte": "CVM (calendário de eventos + proventos anunciados)",
+        },
+        "risco_financeiro": {
+            "disponivel": True, "motivo_indisponivel": None,
+            "beta": 0.85, "alertas_qualidade": [], "alertas_disponivel": True,
+            "fonte": "yfinance (beta) + alertas deterministicos de qualidade",
+        },
     }
 
 
@@ -222,6 +250,87 @@ def test_perfil_disponivel_mostra_ate_5_noticias_recentes():
     assert "Petrobras anuncia novo plano de investimentos" in textos
     assert "Petrobras eleva produção de óleo no 4T26" in textos
     assert "CONFIRMADA" in textos
+
+
+# ============================================================
+# Blocos C/D/E (2026-12-07, reformulação do Perfil da Empresa) -
+# qualidade da gestão, alocação de capital, catalisadores e risco
+# financeiro: dado real já calculado em outro módulo, nunca exposto
+# nesta tela antes desta missão - ver docs/auditoria-perfil-empresa-
+# reformulacao-20261203.md.
+# ============================================================
+
+def test_perfil_disponivel_mostra_governanca_alocacao_catalisadores_e_risco():
+    with patch.object(tab, "obter_perfil_empresa", return_value=_perfil_disponivel()):
+        textos = _capturar(tab.render_perfil_empresa_tab, "PETR4")
+    assert "Qualidade da gestão" in textos
+    assert "institucionais" in textos.lower()
+    assert "Fulano de Tal" in textos
+    assert "Diretor-Presidente" in textos
+    assert "Alocação de capital (ROIC histórico)" in textos
+    assert "RECUPERACAO" in textos
+    assert "Catalisadores (próximos 60 dias)" in textos
+    assert "Resultado corporativo" in textos
+    assert "Risco financeiro" in textos
+
+
+def test_governanca_indisponivel_mostra_motivo_proprio():
+    perfil = _perfil_disponivel()
+    perfil["governanca"] = {
+        "disponivel": False,
+        "motivo_indisponivel": "a fonte de dados institucionais não trouxe concentração acionária nem conselho executivo para este ativo",
+        "concentracao_acionaria": {"insiders_pct": None, "institucionais_pct": None},
+        "conselho_executivo": [],
+    }
+    with patch.object(tab, "obter_perfil_empresa", return_value=perfil):
+        textos = _capturar(tab.render_perfil_empresa_tab, "PETR4")
+    assert "não trouxe concentração acionária" in textos
+
+
+def test_momento_mercado_sem_catalisador_mostra_nota_honesta_sem_lista_vazia():
+    perfil = _perfil_disponivel()
+    perfil["momento_mercado"] = {
+        "disponivel": True, "motivo_indisponivel": None, "catalisadores": [],
+        "fonte": "CVM",
+    }
+    with patch.object(tab, "obter_perfil_empresa", return_value=perfil):
+        textos = _capturar(tab.render_perfil_empresa_tab, "PETR4")
+    assert "Nenhum catalisador" in textos
+
+
+def test_risco_financeiro_zero_alertas_mostra_sinal_positivo_explicito():
+    perfil = _perfil_disponivel()
+    perfil["risco_financeiro"] = {
+        "disponivel": True, "motivo_indisponivel": None, "beta": 0.9,
+        "alertas_qualidade": [], "alertas_disponivel": True,
+    }
+    with patch.object(tab, "obter_perfil_empresa", return_value=perfil):
+        textos = _capturar(tab.render_perfil_empresa_tab, "PETR4")
+    assert "Nenhum alerta determinístico de qualidade" in textos
+
+
+def test_risco_financeiro_com_alerta_mostra_o_alerta_literal():
+    perfil = _perfil_disponivel()
+    perfil["risco_financeiro"] = {
+        "disponivel": True, "motivo_indisponivel": None, "beta": 1.4,
+        "alertas_qualidade": ["Dívida líquida/EBITDA acima de 4x."], "alertas_disponivel": True,
+    }
+    with patch.object(tab, "obter_perfil_empresa", return_value=perfil):
+        textos = _capturar(tab.render_perfil_empresa_tab, "PETR4")
+    assert "Dívida líquida/EBITDA acima de 4x." in textos
+
+
+def test_risco_financeiro_indisponivel_mostra_motivo_proprio():
+    perfil = _perfil_disponivel()
+    perfil["risco_financeiro"] = {
+        "disponivel": False,
+        "motivo_indisponivel": ("yfinance não reportou beta para este ticker e os alertas deterministicos "
+                                "de qualidade não puderam ser calculados nesta checagem"),
+        "beta": None, "alertas_qualidade": [], "alertas_disponivel": False,
+    }
+    with patch.object(tab, "obter_perfil_empresa", return_value=perfil):
+        textos = _capturar(tab.render_perfil_empresa_tab, "PETR4")
+    assert "yfinance não reportou beta" in textos
 
 
 # ============================================================

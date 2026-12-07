@@ -151,6 +151,24 @@ _PERFIL_OK = {
         "vantagens_competitivas": {"disponivel": False, "motivo_indisponivel": "indisponivel"},
         "concorrentes": {"disponivel": False, "motivo_indisponivel": "indisponivel"},
     },
+    # governanca/alocacao_capital_historica/momento_mercado/
+    # risco_financeiro (2026-12-07, reformulação do Perfil da Empresa -
+    # blocos C/D/E): shape real de data/empresa_perfil.py.
+    "governanca": {
+        "disponivel": True, "motivo_indisponivel": None,
+        "concentracao_acionaria": {"insiders_pct": 0.1, "institucionais_pct": 61.0},
+        "conselho_executivo": [{"nome": "Fulano de Tal", "cargo": "Diretor-Presidente"}],
+    },
+    "alocacao_capital_historica": {
+        "disponivel": True, "motivo_indisponivel": None,
+        "roic_serie_pct": [4.2, 3.5, 6.6, 5.0], "roic_tendencia": "ESTABILIDADE",
+        "trimestres_com_dre_disponivel": 4,
+    },
+    "momento_mercado": {"disponivel": True, "motivo_indisponivel": None, "catalisadores": []},
+    "risco_financeiro": {
+        "disponivel": True, "motivo_indisponivel": None, "beta": 0.6,
+        "alertas_qualidade": [], "alertas_disponivel": True,
+    },
 }
 
 
@@ -299,6 +317,22 @@ def test_dado_completo_mostra_os_tres_andares_da_tela():
     # ajustado - este assert existia antes do redesign (ver git log do
     # arquivo) e volta a cobrir o link sempre-visível no veredito.
     assert _tem_rotulo(at, "Ver histórico completo")
+
+
+def test_visao_executiva_mostra_qualidade_da_gestao_e_risco_financeiro():
+    """Blocos C/E (2026-12-07, reformulação do Perfil da Empresa - ver
+    docs/auditoria-perfil-empresa-reformulacao-20261203.md): governança
+    (concentração acionária + conselho real) e alocação de capital (ROIC
+    histórico, CVM) do lado esquerdo; risco financeiro (beta + alertas
+    deterministicos) do lado direito - dado real nunca exposto na Visão
+    360 antes desta missão."""
+    at = _roda(_script())
+    textos = _textos(at)
+    assert "Qualidade da gestão" in textos
+    assert "Fulano de Tal" in textos
+    assert "Diretor-Presidente" in textos
+    assert "ESTABILIDADE" in textos
+    assert "Risco financeiro" in textos
 
 
 def test_cabecalho_mostra_status_da_cotacao_e_complementares():

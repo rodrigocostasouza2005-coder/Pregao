@@ -1150,6 +1150,24 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
 _TTL_PERFIL_INSTITUCIONAL = 24 * 60 * 60  # 24h
 
 
+def _conselho_executivo_yf(info: dict) -> list:
+    """Nomes/cargos REAIS do board executivo (yfinance `companyOfficers`)
+    - confirmado contra rede real (PETR4/WEGE3/ITUB4, auditoria
+    2026-12-03) que nome/cargo vêm corretos, mas remuneração
+    (`exercisedValue`/`unexercisedValue`/`totalPay`) vem SEMPRE ZERADA
+    para tickers brasileiros (placeholder do schema da lib, não dado
+    real) - por isso só nome/cargo são repassados aqui, nunca os campos
+    de remuneração (mostrar R$ 0 fixo como se fosse dado real violaria a
+    regra de nunca inventar/fabricar informação)."""
+    oficiais = []
+    for item in info.get("companyOfficers") or []:
+        nome = (item or {}).get("name")
+        if not nome:
+            continue
+        oficiais.append({"nome": nome, "cargo": (item or {}).get("title")})
+    return oficiais
+
+
 @st.cache_data(ttl=_TTL_PERFIL_INSTITUCIONAL, show_spinner=False)
 def obter_perfil_institucional(ticker: str) -> dict:
     """Descricao institucional da empresa via yfinance (mesmo tk.info ja'
@@ -1165,13 +1183,26 @@ def obter_perfil_institucional(ticker: str) -> dict:
     so' quando o tk.info em si veio vazio (Yahoo bloqueado/sem dado
     nenhum pro ticker), nunca quando so' 1 campo individual falta (ex:
     funcionarios ausente pra uma empresa estrangeira/BDR) - mesmo
-    principio de obter_indicadores."""
+    principio de obter_indicadores.
+
+    'concentracao_acionaria'/'conselho_executivo' (2026-12-07, Fase 2 da
+    reformulação do Perfil da Empresa - ver docs/auditoria-perfil-
+    empresa-reformulacao-20261203.md, bloco C "qualidade da gestão"):
+    `heldPercentInsiders`/`heldPercentInstitutions`/`companyOfficers` já
+    vinham no MESMO tk.info acima, zero requisição nova - confirmados
+    reais contra rede (PETR4/WEGE3/ITUB4), só nunca eram repassados.
+    0.0 é tratado como percentual real (ex.: zero concentração de
+    insider), não como ausência - mesma convenção de _fracao_para_pct
+    (diferente de margem/EBITDA, onde 0.0 costuma ser ausência de
+    conceito contábil)."""
     symbol = _para_symbol_yf(ticker)
     info = _tk_info_com_retry(symbol)
     if not info:
         return {
             "disponivel": False, "resumo_negocio": None, "setor": None, "industria": None,
             "pais": None, "website": None, "funcionarios": None, "fonte": None, "consultado_em": None,
+            "concentracao_acionaria": {"insiders_pct": None, "institucionais_pct": None},
+            "conselho_executivo": [],
         }
     return {
         "disponivel": True,
@@ -1183,6 +1214,11 @@ def obter_perfil_institucional(ticker: str) -> dict:
         "funcionarios": info.get("fullTimeEmployees"),
         "fonte": "yfinance (tk.info - mesmo dado que a empresa registra publicamente)",
         "consultado_em": datetime.now(timezone.utc).isoformat(),
+        "concentracao_acionaria": {
+            "insiders_pct": _fracao_para_pct(info.get("heldPercentInsiders")),
+            "institucionais_pct": _fracao_para_pct(info.get("heldPercentInstitutions")),
+        },
+        "conselho_executivo": _conselho_executivo_yf(info),
     }
 
 
