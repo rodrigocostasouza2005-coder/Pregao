@@ -632,7 +632,31 @@ def _cobertura_comite(consolidado: dict) -> dict:
     usa pra "sem base pra opinar"). É LEITURA do que o Comitê gravou -
     esta tela não cria um critério de qualidade novo nem reclassifica
     nenhum parecer; `especialistas_sem_parecer` existe pra o painel de
-    evidências dizer QUEM ficou sem base, nunca pra esconder isso."""
+    evidências dizer QUEM ficou sem base, nunca pra esconder isso.
+
+    CAMADA DIFERENTE de "especialista(s) acionado(s)" (confiança/resumo
+    executivo, ver data/coordenador_central/consolidacao.py:_confianca e
+    _resumo_executivo) - achado real de confusão na tela (BPAC11,
+    auditoria 2026-12-07): as duas contagens ficam próximas e PARECEM a
+    mesma pergunta, mas não são.
+
+    `n_total` aqui é FIXO em 7 (os 7 papéis/assentos do Comitê que
+    pareceres.montar_pareceres sempre preenche: market_researcher,
+    earnings_reviewer, valuation_comparables, macro_analyst,
+    model_builder, valuation_reviewer, bear_case - ver pareceres.py:
+    `analistas` sempre tem esses 7 itens, mesmo quando o papel não teve
+    dado pra opinar e o parecer dele sai "INSUFICIENTE").
+
+    O "de 6" (ou outro N) do resumo executivo/confiança é a CAMADA DE
+    COLETA DE DADOS: quantos especialistas foram de fato ACIONADOS nesta
+    rodada (resultados de executor.py, que pode variar por ticker -
+    ex.: model_builder/valuation_reviewer entram como "pulado" quando
+    bloqueados por dado ausente, encolhendo esse denominador). Os dois
+    números medem coisas genuinamente diferentes (papéis fixos do
+    Comitê x chamadas de coleta de dado realmente disparadas) - não é
+    bug de cálculo, é falta de rótulo que deixe isso claro lado a lado;
+    por isso a correção aqui é só de rótulo/nota (ver chamadas abaixo),
+    nunca de lógica."""
     analistas = ((consolidado or {}).get("pareceres_analistas") or {}).get("analistas") or []
     com_parecer, sem_parecer = [], []
     for analista in analistas:
@@ -861,7 +885,8 @@ def _render_veredito(ticker: str, comite: dict, prefs: dict):
     metricas += [
         ("SCORE", html.escape(str(sinal.get("score"))) if sinal.get("score") is not None else "—",
          "sinal quantitativo"),
-        ("COBERTURA", f"{cobertura['n_com_parecer']}/{cobertura['n_total']}", "especialistas com parecer"),
+        ("COBERTURA", f"{cobertura['n_com_parecer']}/{cobertura['n_total']}",
+         "pareceres do Comitê · 7 papéis fixos"),
         (_ROTULO_PRECO_ALVO["preco_alvo_pl_setorial"],
          _reais(sinal.get("preco_alvo_pl_setorial"), fmt, fallback="não calculado", moeda=moeda),
          "múltiplo relativo" + (" · também usado como preço justo" if duplicata_pl else "")),
@@ -880,6 +905,23 @@ def _render_veredito(ticker: str, comite: dict, prefs: dict):
         st.markdown(
             f"<div class='v360-texto' style='margin-top:0.3rem;'>"
             f"{html.escape(str(consolidado['resumo_executivo']))}</div>",
+            unsafe_allow_html=True,
+        )
+        # Achado real (BPAC11, auditoria 2026-12-07): esta frase ("X de Y
+        # especialista(s) acionado(s)...") e a COBERTURA acima ("X/7") usam
+        # denominadores diferentes de propósito (ver docstring de
+        # _cobertura_comite) - sem este aviso, 2 números parecidos lado a
+        # lado parecem contradição/erro de conta, não são.
+        st.markdown(
+            "<div class='v360-nota' title='COBERTURA mede os 7 papéis fixos de parecer do Comitê "
+            "(market/earnings/valuation/macro/model builder/valuation reviewer/bear case) - sempre 7, "
+            "mesmo quando um papel não teve dado pra opinar. Esta frase mede uma camada diferente: quantos "
+            "especialistas de COLETA DE DADO foram de fato acionados nesta rodada especifica (pode variar "
+            "por ticker, ex.: model builder/valuation reviewer pulados por payout ausente). Não é a mesma "
+            "pergunta, e os dois números corretos podem divergir.'>"
+            "ⓘ \"Especialista(s) acionado(s)\" acima é a camada de coleta de dado - "
+            "diferente da COBERTURA de pareceres do Comitê (7 papéis fixos, ver acima/abaixo)."
+            "</div>",
             unsafe_allow_html=True,
         )
     if sinal.get("justificativa"):
@@ -1095,6 +1137,23 @@ def _render_visao_executiva(ticker: str, perfil: dict | None, motivo_perfil: str
         if {"posicao_competitiva", "vantagens_competitivas", "concorrentes"} <= omitir:
             ds.vazio("Posicionamento competitivo não avaliado: as 3 perguntas deste bloco só têm "
                      "resposta a partir de relatório de casa monitorada (ver a nota de cobertura acima).")
+
+    # Bloco C/E (2026-12-07, reformulação do Perfil da Empresa - ver
+    # docs/auditoria-perfil-empresa-reformulacao-20261203.md): qualidade
+    # da gestão (concentração acionária + conselho executivo real,
+    # yfinance; série completa de ROIC trimestral, CVM) e risco
+    # financeiro (beta + alertas deterministicos de qualidade) - dado
+    # real já calculado em outro módulo do projeto, nunca exposto nesta
+    # tela antes desta missão. Mesmos renderizadores públicos de
+    # ui/coordenador_tab.py usados pelos demais blocos acima.
+    linha3_esq, linha3_dir = st.columns(2, gap="medium")
+    with linha3_esq:
+        ds.secao("Qualidade da gestão", "governança e alocação de capital")
+        comite_ui.render_perfil_governanca(perfil.get("governanca") or {})
+        comite_ui.render_perfil_alocacao_capital(perfil.get("alocacao_capital_historica") or {})
+    with linha3_dir:
+        ds.secao("Risco financeiro", "beta e alertas determinísticos de qualidade")
+        comite_ui.render_perfil_risco_financeiro(perfil.get("risco_financeiro") or {})
 
 
 # ============================================================
@@ -2022,7 +2081,10 @@ def _render_pareceres(ticker: str, comite: dict):
 
     coluna_lista, coluna_parecer = st.columns([0.27, 0.73], gap="medium")
     with coluna_lista:
-        ds.secao("Especialistas", f"{cobertura['n_com_parecer']} de {cobertura['n_total']} com parecer")
+        ds.secao(
+            "Especialistas",
+            f"{cobertura['n_com_parecer']} de {cobertura['n_total']} pareceres · 7 papéis fixos do Comitê",
+        )
         with st.container(key="v360_especialista"):
             escolhido = st.radio(
                 "Especialista", list(rotulos), format_func=rotulos.get,

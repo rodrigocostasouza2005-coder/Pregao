@@ -163,15 +163,25 @@ SIMBOLO_IBOVESPA = "^BVSP"  # usado na comparacao de desempenho no grafico
 
 # --- Classificacao setorial + fallback do Ibovespa (aba MERCADO) -------
 # A partir de 2026-09-28 (ver data/ibovespa.py), a LISTA de tickers real
-# vem direto da API oficial da B3 (composicao verdadeira, ~76 papeis,
-# atualizada automaticamente) - este dict nao e' mais "a composicao".
-# Ele agora serve dois papeis: (1) mapa ticker->setor pra aba MERCADO
-# (a B3 nao retorna classificacao setorial nesse endpoint, entao setor
-# continua sendo curadoria manual - ticker novo sem entrada aqui cai em
-# "Outros", nao inventa setor); (2) fallback de universo de tickers se a
-# B3 estiver fora do ar (ver data/ibovespa.py:obter_composicao_oficial).
-# Atualize conforme rebalanceamentos (https://www.b3.com.br, composicao
-# da carteira teorica do IBOV) - e' so' um dict.
+# do IBOVESPA vem direto da API oficial da B3 (composicao verdadeira,
+# ~76 papeis, atualizada automaticamente) - este dict nao e' mais "a
+# composicao do Ibovespa". Ele agora serve dois papeis: (1) mapa
+# ticker->setor pra aba MERCADO e pra qualquer consumidor que precise de
+# classificacao setorial/comparaveis (a B3 nao retorna classificacao
+# setorial nesse endpoint, entao setor continua sendo curadoria manual -
+# ticker novo sem entrada aqui cai em "Outros", nao inventa setor); (2)
+# fallback de universo de tickers se a B3 estiver fora do ar (ver
+# data/ibovespa.py:obter_composicao_oficial).
+#
+# Expansão pra alem do Ibovespa (2026-12-07): desde essa missao, este
+# dict NAO cobre so' o Ibovespa - inclui tambem todo ticker do IBrA
+# (Indice Brasil Amplo, indice real da B3, superset confirmado do IBrX
+# 100 e do Ibovespa) que ainda nao tivesse entrada aqui, pra cobrir
+# empresas listadas na B3 mas fora do Ibovespa (ex: TFCO4/Track & Field -
+# ver bloco "Expansão do universo curado" logo abaixo das linhas
+# originais do Ibovespa, pro racional completo e a lista ticker-a-
+# ticker). Atualize conforme rebalanceamentos (https://www.b3.com.br,
+# composicao das carteiras teoricas IBOV/IBrA) - e' so' um dict.
 IBOVESPA_SETORES = {
     "PETR4": "Petróleo e Gás", "PETR3": "Petróleo e Gás", "PRIO3": "Petróleo e Gás",
     "BRAV3": "Petróleo e Gás", "UGPA3": "Petróleo e Gás", "CSAN3": "Petróleo e Gás",
@@ -217,6 +227,73 @@ IBOVESPA_SETORES = {
     "MULT3": "Shoppings e Imóveis", "IGTI11": "Shoppings e Imóveis", "ALOS3": "Shoppings e Imóveis",
     "CVCB3": "Turismo e Lazer",
     "COGN3": "Educação", "YDUQ3": "Educação",
+    # --- Expansão do universo curado para alem do Ibovespa (2026-12-07) ---
+    # Até aqui, as linhas acima cobriam só a composição do Ibovespa (~85
+    # papéis). Achado real levantado pelo Rodrigo: Track & Field (TFCO4) é
+    # listada na B3, mas nunca esteve no Ibovespa - ficava fora de
+    # classificação setorial/comparáveis/radar por esse motivo, não por
+    # bug. Critério objetivo escolhido pra decidir QUAIS tickers somar
+    # (não subjetivo, não "cabe o exemplo do Rodrigo"): IBrA (Índice
+    # Brasil Amplo), índice real e oficialmente mantido pela B3,
+    # confirmado via chamada real ao MESMO endpoint público já usado por
+    # data/ibovespa.py (GetPortfolioDay, index=IBRA em vez de IBOV),
+    # coletado em 2026-12-07 - 148 tickers, superset estrito confirmado
+    # dos 100 tickers do IBrX 100 (index=IBXX, também testado na mesma
+    # sessão) e do Ibovespa. TFCO4 NÃO está no IBrX 100 (só 100 papéis
+    # mais negociados) - por isso o critério usado é o IBrA, não o IBrX
+    # 100: é o índice real mais amplo da B3 que inclui o exemplo concreto
+    # do Rodrigo sem precisar de nenhum critério ad-hoc. As 65 linhas
+    # abaixo são exatamente IBrA − (tickers já cobertos acima) - cada uma
+    # confirmada via yfinance real (nome da empresa + setor/indústria do
+    # provedor, sem nenhuma falha de resolução) antes de entrar aqui.
+    # Classificadas SEMPRE num dos 21 rótulos de setor já existentes
+    # acima (nenhum rótulo novo criado) - alguns casos sem fonte de
+    # classificação setorial oficial exigiram julgamento documentado:
+    # ARML3/MILS3 (locação de equipamento pesado) ao lado de VAMO3 em
+    # "Transporte e Logística"; AUAU3/GRND3/MOVI3/SBFG3/VULC3 ao lado de
+    # RENT3/ALPA4 em "Varejo" (mesmo precedente já usado pra ALPA4);
+    # DXCO3/RANI3 em "Papel e Celulose" (insumo florestal); UNIP6
+    # (petroquímicos) em "Petróleo e Gás" ao lado de UGPA3/CSAN3 (mesmo
+    # precedente de cadeia de valor ampla já usado nesse rótulo); OPCT3
+    # (serviços marítimos ambientais) em "Bens de Capital e Industrial"
+    # em vez de "Petróleo e Gás" - de propósito, pra não aplicar o guard
+    # de commodity cíclica (ver valuation_setorial.py:_TERMOS_COMMODITY) a
+    # uma empresa de serviço/contrato, não de preço de matéria-prima;
+    # JHSF3/LOGG3 em "Shoppings e Imóveis" (imóveis comerciais, mesmo sem
+    # ser "shopping" no sentido estrito). Ver PR de expansão pra lista
+    # completa do racional ticker-a-ticker.
+    "ABCB4": "Bancos", "BMGB4": "Bancos", "BRSR6": "Bancos", "ITUB3": "Bancos",
+    "PINE4": "Bancos",
+    "BRBI11": "Bancos e Serviços Financeiros",
+    "IRBR3": "Seguros",
+    "ALUP11": "Energia Elétrica",
+    "ORVR3": "Saneamento", "SAPR11": "Saneamento",
+    "DESK3": "Telecomunicações",
+    "CAML3": "Agro e Alimentos", "MDIA3": "Agro e Alimentos",
+    "SLCE3": "Agro e Alimentos", "SOJA3": "Agro e Alimentos",
+    "TTEN3": "Agro e Alimentos",
+    "DXCO3": "Papel e Celulose", "RANI3": "Papel e Celulose",
+    "FRAS3": "Bens de Capital e Industrial", "GGPS3": "Bens de Capital e Industrial",
+    "KEPL3": "Bens de Capital e Industrial", "LEVE3": "Bens de Capital e Industrial",
+    "MYPK3": "Bens de Capital e Industrial", "OPCT3": "Bens de Capital e Industrial",
+    "POMO3": "Bens de Capital e Industrial", "PRNR3": "Bens de Capital e Industrial",
+    "RAPT4": "Bens de Capital e Industrial", "TUPY3": "Bens de Capital e Industrial",
+    "ARML3": "Transporte e Logística", "HBSA3": "Transporte e Logística",
+    "JSLG3": "Transporte e Logística", "MILS3": "Transporte e Logística",
+    "SIMH3": "Transporte e Logística", "TGMA3": "Transporte e Logística",
+    "DASA3": "Saúde", "PGMN3": "Saúde", "PNVL3": "Saúde", "QUAL3": "Saúde",
+    "SAUD3": "Saúde",
+    "BMOB3": "Tecnologia", "CASH3": "Tecnologia", "INTB3": "Tecnologia",
+    "VLID3": "Tecnologia",
+    "EVEN3": "Construção Civil", "LAVV3": "Construção Civil",
+    "MDNE3": "Construção Civil", "PLPL3": "Construção Civil",
+    "JHSF3": "Shoppings e Imóveis", "LOGG3": "Shoppings e Imóveis",
+    "AUAU3": "Varejo", "GMAT3": "Varejo", "GRND3": "Varejo", "LJQQ3": "Varejo",
+    "MOVI3": "Varejo", "RIAA3": "Varejo", "SBFG3": "Varejo", "TFCO4": "Varejo",
+    "VULC3": "Varejo",
+    "ANIM3": "Educação", "SEER3": "Educação", "VTRU3": "Educação",
+    "CBAV3": "Mineração e Siderurgia", "FESA4": "Mineração e Siderurgia",
+    "RECV3": "Petróleo e Gás", "UNIP6": "Petróleo e Gás",
 }
 # Tickers removidos por delisting/deslistagem sem substituto real
 # (confirmado via WebSearch + yfinance, 2026-09-28 - achado a partir de

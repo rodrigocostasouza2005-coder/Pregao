@@ -203,14 +203,15 @@ def _universo_tickers(filtro: str, prefs: dict, setor: str = None) -> list:
         return list(prefs.get("watchlist") or [])
     if filtro == "SETOR" and setor:
         # classificacao setorial so' existe pros tickers curados em
-        # config.IBOVESPA_SETORES (84 hoje) - nao foi pedido classificar
-        # setor pro universo completo (500+), intocado de proposito.
+        # config.IBOVESPA_SETORES (150 apos a expansao Ibovespa+IBrA de
+        # 2026-12-07) - nao foi pedido classificar setor pro universo
+        # completo (500+), intocado de proposito.
         return [t for t, s in config.IBOVESPA_SETORES.items() if s == setor]
     # TODOS (ou SETOR sem setor escolhido ainda): universo completo do
     # calendario (reforma estrutural 2026-10-24, ver data/eventos.py:
     # universo_calendario) - CVM/FCA (acoes/units, ~509) + BDRs curados +
     # watchlists reais de todos os usuarios. Antes era so'
-    # config.IBOVESPA_SETORES.keys() (84 fixos).
+    # config.IBOVESPA_SETORES.keys() (84 fixos na epoca; 150 hoje).
     return universo_calendario()
 
 

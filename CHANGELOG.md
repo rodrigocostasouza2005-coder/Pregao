@@ -1,5 +1,52 @@
 # CHANGELOG — PREGÃO
 
+## 2026-12-07 — Universo curado expandido para além do Ibovespa (IBrA)
+
+Pedido do Rodrigo: `config.IBOVESPA_SETORES` (85 tickers/21 setores) é o
+universo "curado" usado em quase todo o app (classificação setorial,
+guard de setor financeiro, classificação commodity/growth do DCF,
+comparáveis setoriais do radar, universo do Comitê noturno) - mas cobria
+só o Ibovespa, deixando fora ações reais da B3 fora do índice. Exemplo
+concreto dado: Track & Field (TFCO4), listada na B3, nunca esteve no
+Ibovespa.
+
+- **Critério escolhido (objetivo, não ad-hoc)**: IBrA (Índice Brasil
+  Amplo), índice real mantido pela B3 - confirmado via chamada real ao
+  mesmo endpoint público já usado por `data/ibovespa.py`
+  (`GetPortfolioDay`, `index=IBRA`), coletado em 2026-12-07. IBrX 100
+  (`index=IBXX`) foi testado primeiro (sugestão inicial do pedido) e
+  confirmado como **superset exato do Ibovespa, mas SEM TFCO4** (só as
+  100 ações mais negociadas) - por isso o IBrA foi escolhido no lugar:
+  é um índice real e mais amplo da B3 (148 tickers, superset estrito
+  confirmado do IBrX 100), e inclui TFCO4 sem precisar de nenhum
+  critério inventado pra "caber" o exemplo.
+- **65 tickers novos** adicionados (IBrA menos os que já estavam
+  cobertos), cada um confirmado via yfinance real (nome da empresa +
+  setor/indústria do provedor como referência cruzada) antes de entrar -
+  zero falha de resolução. Todos classificados nos 21 rótulos de setor
+  já existentes (nenhum rótulo novo criado, pra não quebrar nada que
+  itera um conjunto fixo de setores). `TFCO4` entrou como `"Varejo"`
+  (mesmo precedente de ALPA4/AZZA3/CEAB3/VIVA3).
+- **Regressão testada com dado real**: suíte completa (3260 testes) sem
+  nenhuma falha. Checado também, com execução real (não só leitura de
+  código): `valuation_setorial.metodo_adequado` roteia corretamente os
+  novos bancos/seguradora/financeira (ABCB4/IRBR3/BRBI11) pro P/VP
+  Gordon e os novos commodity (CBAV3/UNIP6) e growth (TFCO4) pro
+  `TETO_MACRO_COMMODITY`/`TETO_MACRO_GROWTH`; `radar.py:comparaveis_setor`
+  agora encontra 17 pares reais de Varejo pra TFCO4 (antes: nenhum,
+  "ticker sem setor cadastrado"). `web/contratos/ibovespa.json`
+  reexportado (`scripts/exportar_contratos_web.py`).
+- **Custo do Comitê noturno (achado, não mudança de código)**:
+  `jobs/comite_noturno.py` NÃO usa `IBOVESPA_SETORES` pra decidir
+  quantos/quais tickers processar por noite - o universo da rodada é
+  watchlists dos usuários ∪ carteiras recomendadas vigentes (Itaú/
+  Genial/Safra), sempre limitado a `LIMITE_TICKERS_RODADA = 20` por
+  rodada, independente do tamanho de `IBOVESPA_SETORES`. Expandir o
+  dict não aumenta o custo/escala do job noturno - só faz com que um
+  ticker novo (ex: TFCO4), SE entrar numa watchlist ou carteira
+  recomendada, receba classificação setorial correta em vez de cair em
+  "Outros"/sem guard de setor financeiro.
+
 ## 2026-11-16 — CARTEIRA RECOMENDADA: ALPA4 "não classificado" + auditoria de dados/formatação
 
 Investigação de 2 problemas reais reportados pelo Rodrigo direto da tela de produção (4 ativos: PETR4, ALPA4, EMBJ3, VIVA3, todos COMPRA/ALTA confiança).

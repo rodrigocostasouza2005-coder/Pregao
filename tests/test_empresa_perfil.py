@@ -28,6 +28,23 @@ def _limpar_cache_perfil_empresa():
     obter_perfil_empresa.clear()
     yield
 
+
+@pytest.fixture(autouse=True)
+def _mock_contexto_ticker_padrao():
+    """Autouse (2026-12-07, blocos C/D/E da reformulação do Perfil):
+    NENHUM teste deste arquivo pode bater CVM/radar real via
+    data/empresa_perfil.py:_momento_mercado (usa
+    data.market_makers.contexto_ticker) - mesmo padrão das demais fontes
+    já mockadas por _mock_tudo (ver docstring do módulo). Default "sem
+    catalisador"; testes que querem verificar o caminho com catalisador
+    real sobrescrevem com seu próprio
+    `with patch.object(perfil_mod, "contexto_ticker", ...)`."""
+    with patch.object(perfil_mod, "contexto_ticker", return_value={
+        "ticker": "TEST3", "gerado_em": "2026-11-12T10:00:00+00:00",
+        "catalisadores": [], "mudancas": [], "riscos": [], "interpretacao": None,
+    }):
+        yield
+
 _PERFIL_INST_COMPLETO = {
     "disponivel": True,
     "resumo_negocio": "A Empresa Teste atua na producao e distribuicao de commodities agricolas no Brasil.",
@@ -368,6 +385,181 @@ def test_noticias_indisponivel_vira_lista_vazia_com_flag_propria():
 
 
 # ============================================================
+# Blocos C/D/E (2026-12-07, reformulacao do Perfil da Empresa) -
+# governanca/alocacao_capital_historica/momento_mercado/risco_financeiro:
+# dado REAL ja calculado em outro modulo (yfinance/CVM), nunca repassado
+# ao Perfil antes desta missao - ver docs/auditoria-perfil-empresa-
+# reformulacao-20261203.md.
+# ============================================================
+
+def test_governanca_disponivel_repassa_concentracao_e_conselho():
+    perfil_inst = dict(_PERFIL_INST_COMPLETO)
+    perfil_inst["concentracao_acionaria"] = {"insiders_pct": 0.1, "institucionais_pct": 55.4}
+    perfil_inst["conselho_executivo"] = [{"nome": "Fulano de Tal", "cargo": "Diretor-Presidente"}]
+    m1, m2, m3, m4 = _mock_tudo(perfil_inst=perfil_inst)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    governanca = perfil["governanca"]
+    assert governanca["disponivel"] is True
+    assert governanca["motivo_indisponivel"] is None
+    assert governanca["concentracao_acionaria"]["insiders_pct"] == 0.1
+    assert governanca["concentracao_acionaria"]["institucionais_pct"] == 55.4
+    assert governanca["conselho_executivo"] == [{"nome": "Fulano de Tal", "cargo": "Diretor-Presidente"}]
+
+
+def test_governanca_indisponivel_quando_sem_concentracao_e_sem_conselho():
+    perfil_inst = dict(_PERFIL_INST_COMPLETO)
+    perfil_inst["concentracao_acionaria"] = {"insiders_pct": None, "institucionais_pct": None}
+    perfil_inst["conselho_executivo"] = []
+    m1, m2, m3, m4 = _mock_tudo(perfil_inst=perfil_inst)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    governanca = perfil["governanca"]
+    assert governanca["disponivel"] is False
+    assert governanca["motivo_indisponivel"]  # nunca None quando indisponivel
+
+
+def test_governanca_concentracao_zero_e_tratada_como_dado_real_nao_ausencia():
+    # 0.0 e' uma concentracao real (ex: zero participacao de insider),
+    # nao ausencia de dado - mesma convencao de _fracao_para_pct.
+    perfil_inst = dict(_PERFIL_INST_COMPLETO)
+    perfil_inst["concentracao_acionaria"] = {"insiders_pct": 0.0, "institucionais_pct": None}
+    perfil_inst["conselho_executivo"] = []
+    m1, m2, m3, m4 = _mock_tudo(perfil_inst=perfil_inst)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    governanca = perfil["governanca"]
+    assert governanca["disponivel"] is True
+    assert governanca["concentracao_acionaria"]["insiders_pct"] == 0.0
+
+
+def test_alocacao_capital_historica_repassa_serie_completa_nao_so_ponto_recente():
+    comparacao = _comparacao_completa()
+    comparacao["indicadores_adicionais"] = {
+        "disponivel": True, "roe": 18.0, "roic": 3.9, "roic_disponivel": True,
+        "roic_tendencia": "RECUPERACAO",
+        "roic_serie": {"disponivel": True, "motivo": None, "serie": [3.1, 3.4, 3.6, 3.9],
+                       "tendencia": "RECUPERACAO", "trimestres_com_dre_disponivel": 4},
+        "riscos_mercado": [],
+    }
+    m1, m2, m3, m4 = _mock_tudo(comparacao=comparacao)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    alocacao = perfil["alocacao_capital_historica"]
+    assert alocacao["disponivel"] is True
+    assert alocacao["roic_serie_pct"] == [3.1, 3.4, 3.6, 3.9]  # serie completa, nao so' o ultimo ponto
+    assert alocacao["roic_tendencia"] == "RECUPERACAO"
+    assert alocacao["trimestres_com_dre_disponivel"] == 4
+
+
+def test_alocacao_capital_historica_indisponivel_mostra_motivo_explicito():
+    comparacao = _comparacao_completa()
+    comparacao["indicadores_adicionais"] = {
+        "disponivel": False, "roe": None, "roic": None, "roic_disponivel": False,
+        "roic_motivo": "banco/seguradora - plano de contas incompativel",
+        "roic_tendencia": None,
+        "roic_serie": {"disponivel": False, "motivo": "banco/seguradora - plano de contas incompativel",
+                       "serie": [], "tendencia": None, "trimestres_com_dre_disponivel": 0},
+        "riscos_mercado": [],
+    }
+    m1, m2, m3, m4 = _mock_tudo(comparacao=comparacao)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    alocacao = perfil["alocacao_capital_historica"]
+    assert alocacao["disponivel"] is False
+    assert alocacao["motivo_indisponivel"] == "banco/seguradora - plano de contas incompativel"
+    assert alocacao["roic_serie_pct"] == []
+
+
+def test_momento_mercado_repassa_catalisadores_reais():
+    catalisadores = [
+        {"ticker": "TEST3", "empresa": "Empresa Teste", "categoria": "Resultado corporativo",
+         "data": "2026-12-20", "status": "CONFIRMADO", "status_label": "confirmado",
+         "fonte_label": "CVM", "fonte_url": "https://cvm.gov.br/doc1", "confirmado": True},
+    ]
+    with patch.object(perfil_mod, "contexto_ticker", return_value={
+        "ticker": "TEST3", "gerado_em": "2026-11-12T10:00:00+00:00",
+        "catalisadores": catalisadores, "mudancas": [], "riscos": [], "interpretacao": None,
+    }):
+        m1, m2, m3, m4 = _mock_tudo()
+        with m1, m2, m3, m4:
+            perfil = obter_perfil_empresa("TEST3")
+    momento = perfil["momento_mercado"]
+    assert momento["disponivel"] is True
+    assert momento["catalisadores"] == catalisadores
+
+
+def test_momento_mercado_sem_catalisador_e_resultado_real_nao_indisponibilidade():
+    # Lista vazia com disponivel=True e' um FATO real (nenhum evento na
+    # janela de 60 dias) - nunca confundido com a fonte ter falhado.
+    m1, m2, m3, m4 = _mock_tudo()
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    momento = perfil["momento_mercado"]
+    assert momento["disponivel"] is True
+    assert momento["motivo_indisponivel"] is None
+    assert momento["catalisadores"] == []
+
+
+def test_momento_mercado_falha_na_consulta_marca_indisponivel_com_motivo():
+    with patch.object(perfil_mod, "contexto_ticker", side_effect=RuntimeError("CVM fora do ar")):
+        m1, m2, m3, m4 = _mock_tudo()
+        with m1, m2, m3, m4:
+            perfil = obter_perfil_empresa("TEST3")
+    momento = perfil["momento_mercado"]
+    assert momento["disponivel"] is False
+    assert momento["motivo_indisponivel"]  # motivo explicito, nunca None/vazio
+    assert momento["catalisadores"] == []
+
+
+def test_risco_financeiro_repassa_beta_e_alertas_de_qualidade():
+    indicadores = dict(_INDICADORES_COMPLETOS)
+    indicadores["beta"] = 1.35
+    comparacao = _comparacao_completa()
+    comparacao["indicadores_adicionais"] = {
+        "disponivel": True, "roe": 18.0, "roic": 15.0, "roic_disponivel": True,
+        "riscos_mercado": ["Dívida líquida/EBITDA acima de 4x."],
+    }
+    m1, m2, m3, m4 = _mock_tudo(comparacao=comparacao, indicadores=indicadores)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    risco = perfil["risco_financeiro"]
+    assert risco["disponivel"] is True
+    assert risco["beta"] == 1.35
+    assert risco["alertas_qualidade"] == ["Dívida líquida/EBITDA acima de 4x."]
+    assert risco["alertas_disponivel"] is True
+
+
+def test_risco_financeiro_zero_alertas_com_checagem_real_e_sinal_positivo_explicito():
+    # 0 alertas porque riscos_mercado foi CALCULADO (disponivel=True) e'
+    # diferente de "nao sabemos" - alertas_disponivel distingue os dois.
+    comparacao = _comparacao_completa()
+    comparacao["indicadores_adicionais"] = {
+        "disponivel": True, "roe": 18.0, "roic": 15.0, "roic_disponivel": True, "riscos_mercado": [],
+    }
+    m1, m2, m3, m4 = _mock_tudo(comparacao=comparacao)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    risco = perfil["risco_financeiro"]
+    assert risco["disponivel"] is True
+    assert risco["alertas_qualidade"] == []
+    assert risco["alertas_disponivel"] is True
+
+
+def test_risco_financeiro_indisponivel_quando_sem_beta_e_sem_indicadores_adicionais():
+    indicadores = dict(_INDICADORES_COMPLETOS)
+    indicadores["beta"] = None
+    comparacao = {"disponivel": False, "motivo": "research consolidado indisponivel"}
+    m1, m2, m3, m4 = _mock_tudo(comparacao=comparacao, indicadores=indicadores)
+    with m1, m2, m3, m4:
+        perfil = obter_perfil_empresa("TEST3")
+    risco = perfil["risco_financeiro"]
+    assert risco["disponivel"] is False
+    assert risco["motivo_indisponivel"]
+    assert risco["alertas_disponivel"] is False
+
+
+# ============================================================
 # Resiliencia: nenhuma excecao de dependencia propaga
 # ============================================================
 
@@ -375,9 +567,14 @@ def test_excecao_em_qualquer_fonte_nunca_propaga():
     with patch.object(perfil_mod, "comparar_ticker", side_effect=RuntimeError("falha")), \
          patch.object(perfil_mod, "obter_indicadores", side_effect=RuntimeError("falha")), \
          patch.object(perfil_mod, "obter_perfil_institucional", side_effect=RuntimeError("falha")), \
-         patch.object(perfil_mod, "obter_noticias", side_effect=RuntimeError("falha")):
+         patch.object(perfil_mod, "obter_noticias", side_effect=RuntimeError("falha")), \
+         patch.object(perfil_mod, "contexto_ticker", side_effect=RuntimeError("falha")):
         perfil = obter_perfil_empresa("TEST3")  # nao deve lancar
     assert perfil["ticker"] == "TEST3"
     assert perfil["research"]["disponivel"] is False
     assert perfil["noticias_disponivel"] is False
+    assert perfil["governanca"]["disponivel"] is False
+    assert perfil["alocacao_capital_historica"]["disponivel"] is False
+    assert perfil["momento_mercado"]["disponivel"] is False
+    assert perfil["risco_financeiro"]["disponivel"] is False
     assert len(perfil["perguntas"]) == 18
