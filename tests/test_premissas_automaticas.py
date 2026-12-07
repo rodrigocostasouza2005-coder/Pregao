@@ -83,8 +83,17 @@ _FUNDAMENTOS_MGLU3 = {
 
 @pytest.fixture(autouse=True)
 def _macro_mockado():
+    # prices.obter_payout_calculado (fallback real de payout, 2026-12-07)
+    # mockado como INDISPONÍVEL por padrão - mesmo comportamento de antes
+    # desta missão pros testes existentes que removem payout_ratio
+    # deliberadamente (ainda bloqueiam, "zero rede real" preservado).
+    # Testes específicos do fallback (ver seção dedicada abaixo) sobrescrevem
+    # este mock pra simular sucesso.
     with patch.object(pa.macro, "obter_curva_pre", return_value=_CURVA_PRE_FAKE), \
-         patch.object(pa.macro, "obter_focus_ipca", return_value=_FOCUS_IPCA_FAKE):
+         patch.object(pa.macro, "obter_focus_ipca", return_value=_FOCUS_IPCA_FAKE), \
+         patch.object(pa.prices, "obter_payout_calculado",
+                       return_value={"payout_ratio_calculado": None, "disponivel": False,
+                                     "motivo": "mock padrão de teste - sem fallback real"}):
         yield
 
 
@@ -416,6 +425,88 @@ def test_montar_premissas_pvp_gordon_rejeicao_modelo_quando_payout_consome_mais_
     assert premissas["motivo_bloqueio"] is not None
     assert "negativo" in premissas["motivo_bloqueio"]
     assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+
+
+# ============================================================
+# Fallback real de payout (2026-12-07, achado real BPAC11 - Banco BTG
+# Pactual): tk.info não reporta 'payoutRatio' pra este ticker
+# (confirmado com rede real), o que bloqueava o P/VP Gordon (método
+# correto pro setor financeiro) e fazia o Comitê cair pro fallback
+# mecânico de P/L setorial. data/prices.py:obter_payout_calculado
+# (dividendos pagos ÷ lucro líquido, income_stmt/cashflow) é tentado
+# ANTES de desistir - fallback REAL, nunca aproximação inventada, e só
+# chamado quando payout_ratio (tk.info) já veio None (zero custo extra
+# pro caso comum, ver _payout_real). Fundamentos de BPAC11 abaixo
+# (exceto payout_ratio, deliberadamente None) são os mesmos medidos com
+# rede real em 2026-12-07 (ver docs/relatório desta missão).
+# ============================================================
+
+_FUNDAMENTOS_BPAC11_SEM_PAYOUT = {
+    "setor": "Serviços Financeiros Diversos", "beta": 1.7810721336729973, "roe": 24.363,
+    "payout_ratio": None, "preco": 33.57, "pvp": 3.3456762,
+    "moeda": "BRL", "moeda_fonte": "BRL", "consultado_em": "2026-12-07T10:00:00-03:00",
+}
+
+
+def test_payout_real_usa_primario_quando_disponivel_e_nunca_chama_fallback():
+    with patch.object(pa.prices, "obter_payout_calculado") as mock_fallback:
+        info = pa._payout_real("PETR4", _FUNDAMENTOS_PETR4)
+    assert info == {"payout": pytest.approx(0.3339), "fonte": None}
+    mock_fallback.assert_not_called()
+
+
+def test_payout_real_cai_pro_fallback_quando_primario_ausente():
+    with patch.object(pa.prices, "obter_payout_calculado",
+                       return_value={"payout_ratio_calculado": 0.2520728, "disponivel": True,
+                                     "fonte": "yfinance — income_stmt/cashflow, fallback real"}):
+        info = pa._payout_real("BPAC11", _FUNDAMENTOS_BPAC11_SEM_PAYOUT)
+    assert info["payout"] == pytest.approx(0.2520728)
+    assert "fallback real" in info["fonte"]
+
+
+def test_payout_real_none_quando_primario_e_fallback_indisponiveis():
+    with patch.object(pa.prices, "obter_payout_calculado",
+                       return_value={"payout_ratio_calculado": None, "disponivel": False, "motivo": "indisponível"}):
+        info = pa._payout_real("BPAC11", _FUNDAMENTOS_BPAC11_SEM_PAYOUT)
+    assert info == {"payout": None, "fonte": None}
+
+
+def test_payout_real_nunca_propaga_excecao_do_fallback():
+    """Mesmo princípio de isolamento do resto do Coordenador Central: uma
+    falha inesperada no fallback (ex.: Yahoo bloqueado) nunca derruba o
+    fluxo - vira ausência explícita, igual a qualquer outro dado faltando."""
+    with patch.object(pa.prices, "obter_payout_calculado", side_effect=RuntimeError("yfinance indisponível")):
+        info = pa._payout_real("BPAC11", _FUNDAMENTOS_BPAC11_SEM_PAYOUT)
+    assert info == {"payout": None, "fonte": None}
+
+
+def test_montar_premissas_pvp_gordon_desbloqueado_por_fallback_de_payout_bpac11():
+    """Caso real da missão: BPAC11 (banco) tem payout_ratio ausente no
+    tk.info - sem o fallback, isso bloqueava o P/VP Gordon (DADO_AUSENTE,
+    "payout (payoutRatio)" em faltantes) e o Comitê caía pro P/L
+    setorial mecânico. Com o fallback real disponível, o payout deixa de
+    ser o bloqueador."""
+    with patch.object(pa.prices, "obter_payout_calculado",
+                       return_value={"payout_ratio_calculado": 0.2520728, "disponivel": True,
+                                     "fonte": "yfinance — income_stmt/cashflow, ano fiscal 2025 — fallback real "
+                                              "usado porque tk.info não reportou payoutRatio."}):
+        premissas = pa.montar_premissas_pvp_gordon("BPAC11", _FUNDAMENTOS_BPAC11_SEM_PAYOUT)
+    assert premissas["motivo_bloqueio"] is None
+    assert premissas["tipo_bloqueio"] is None
+    assert premissas["g"] is not None
+    assert premissas["fonte_payout_fallback"] is not None
+    assert "fallback real" in premissas["fonte_payout_fallback"]
+    assert "fallback real" in premissas["fonte_premissas"]
+
+
+def test_montar_premissas_pvp_gordon_ainda_bloqueia_quando_fallback_tambem_indisponivel():
+    """Controle negativo: sem payout_ratio E sem fallback disponível,
+    continua bloqueando por DADO_AUSENTE - o fallback nunca inventa valor
+    quando a fonte real (income_stmt/cashflow) também não tem o dado."""
+    premissas = pa.montar_premissas_pvp_gordon("BPAC11", _FUNDAMENTOS_BPAC11_SEM_PAYOUT)
+    assert premissas["motivo_bloqueio"] is not None
+    assert "payout" in premissas["motivo_bloqueio"]
+    assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_DADO_AUSENTE
 
 
 # ============================================================

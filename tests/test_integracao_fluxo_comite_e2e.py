@@ -85,8 +85,18 @@ _FOCUS_IPCA_FAKE = pd.DataFrame({
 
 @pytest.fixture(autouse=True)
 def _macro_mockado():
+    # prices.obter_payout_calculado (fallback real de payout, 2026-12-07,
+    # ver data/coordenador_central/premissas_automaticas.py:_payout_real):
+    # chamado SEMPRE que payout_ratio vier None nos fundamentos (inclusive
+    # nesta fixture de mock, que deliberadamente não tem payout_ratio) -
+    # mockado indisponível aqui pra manter a fronteira de mock já
+    # declarada no docstring deste arquivo (zero rede real nova de
+    # yfinance além da já listada em "O QUE É MOCKADO").
     with patch.object(premissas_automaticas.macro, "obter_curva_pre", return_value=_CURVA_PRE_FAKE), \
-         patch.object(premissas_automaticas.macro, "obter_focus_ipca", return_value=_FOCUS_IPCA_FAKE):
+         patch.object(premissas_automaticas.macro, "obter_focus_ipca", return_value=_FOCUS_IPCA_FAKE), \
+         patch.object(premissas_automaticas.prices, "obter_payout_calculado",
+                       return_value={"payout_ratio_calculado": None, "disponivel": False,
+                                     "motivo": "mock de teste - sem fallback real"}):
         yield
 
 
