@@ -1648,3 +1648,64 @@ def test_obter_fundamentos_avancados_todos_none_quando_fonte_falha():
     assert resultado["fco"] is None
     assert resultado["cagr_receita_3a_pct"] is None
     assert resultado["anos_disponiveis_receita"] == []
+
+
+# ============================================================
+# obter_payout_calculado (2026-12-07, achado real BPAC11): fallback REAL
+# (nunca aproximação inventada) pra payout_ratio quando tk.info não
+# reporta payoutRatio - dividendos pagos (cashflow) ÷ lucro líquido
+# (income_stmt), mesmo ano fiscal. Validado com rede real contra
+# BPAC11 (payoutRatio ausente no tk.info, fallback calculou ~25,2%) e,
+# como controle, PETR4/WEGE3 (payoutRatio já presente - o fallback
+# nunca chega a ser necessário pra eles, ver
+# tests/test_premissas_automaticas.py:_payout_real).
+# ============================================================
+
+def test_obter_payout_calculado_com_dividendos_e_lucro_presentes():
+    prices_mod.obter_payout_calculado.clear()
+    colunas = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31")]
+    income_stmt = pd.DataFrame({"Net Income": [15947050000.0, 11789387000.0]}, index=colunas).T
+    cashflow = pd.DataFrame({"Cash Dividends Paid": [-4019818000.0, -2995000000.0]}, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_payout_calculado("BPAC11")
+    assert resultado["disponivel"] is True
+    assert resultado["payout_ratio_calculado"] == pytest.approx(4019818000.0 / 15947050000.0)
+    assert resultado["ano_fiscal"] == 2025
+    assert "fallback" in resultado["fonte"].lower()
+
+
+def test_obter_payout_calculado_none_quando_net_income_ausente():
+    prices_mod.obter_payout_calculado.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    cashflow = pd.DataFrame({"Cash Dividends Paid": [-100.0]}, index=colunas).T
+    dfs = {"income_stmt": pd.DataFrame(), "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_payout_calculado("TESTE")
+    assert resultado["disponivel"] is False
+    assert resultado["payout_ratio_calculado"] is None
+
+
+def test_obter_payout_calculado_none_quando_dividendos_ausentes():
+    prices_mod.obter_payout_calculado.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    income_stmt = pd.DataFrame({"Net Income": [1000.0]}, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": pd.DataFrame()}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_payout_calculado("TESTE")
+    assert resultado["disponivel"] is False
+    assert resultado["payout_ratio_calculado"] is None
+
+
+def test_obter_payout_calculado_none_quando_lucro_liquido_negativo_ou_zero():
+    """Payout sobre lucro negativo/zero nao tem leitura real - nunca estimado
+    (mesmo principio de 'nunca presumir' do resto do modulo)."""
+    prices_mod.obter_payout_calculado.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    income_stmt = pd.DataFrame({"Net Income": [-500.0]}, index=colunas).T
+    cashflow = pd.DataFrame({"Cash Dividends Paid": [-100.0]}, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_payout_calculado("TESTE")
+    assert resultado["disponivel"] is False
+    assert resultado["payout_ratio_calculado"] is None

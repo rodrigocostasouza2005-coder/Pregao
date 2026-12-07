@@ -1144,6 +1144,71 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
     }
 
 
+# obter_payout_calculado (2026-12-07, achado real de auditoria da Visão
+# 360 pra BPAC11): `obter_indicadores` só expõe 'payout_ratio' =
+# info.get('payoutRatio') - pra BPAC11 (confirmado com rede real: tk.info
+# não reporta payoutRatio pra este ticker) isso bloqueia o DCF/P/VP
+# Gordon automático em premissas_automaticas.py (payout entra em
+# 'faltantes'), e o Comitê cai pro fallback mecânico de P/L setorial
+# (preco_alvo_modelo = PL_SETORIAL) mesmo sendo banco/P/VP Gordon o
+# método correto pro setor.
+#
+# Fallback REAL (nunca aproximação inventada): payout = |dividendos
+# pagos| / lucro líquido, ambos do MESMO ano fiscal (índice 0, mais
+# recente) de income_stmt/cashflow - reaproveita EXATAMENTE
+# _fundamentos_anuais_com_retry (mesmo coletor/telemetria de Saúde dos
+# Dados de obter_fundamentos_avancados, nenhum coletor novo) e
+# _linha_anual já definidos acima. Testado com rede real 2026-12-07:
+# BPAC11 (Cash Dividends Paid/Net Income existem, payout ≈ 25,2% -
+# resultado plausível pra um banco) e, como controle, PETR4/WEGE3 (onde
+# o caminho primário via tk.info JÁ FUNCIONA e por isso esta função nunca
+# chega a ser chamada - gate em payout_ratio is None, ver
+# premissas_automaticas.py).
+#
+# Só retorna valor quando Net Income > 0 (payout sobre lucro
+# negativo/zero não tem leitura real - nunca estimado, mesmo princípio
+# de 'nunca presumir' do resto do módulo).
+@st.cache_data(ttl=_TTL_INDICADORES, show_spinner=False)
+def obter_payout_calculado(ticker: str) -> dict:
+    """Payout real calculado via income_stmt (Net Income) / cashflow
+    (Cash Dividends Paid), ano fiscal mais recente - fallback REAL pra
+    quando tk.info não reporta 'payoutRatio' (ver bloco de comentário
+    acima pro racional completo e a evidência de rede real).
+
+    Retorna {'payout_ratio_calculado', 'disponivel', 'fonte'/'motivo',
+    'ano_fiscal'}. Nunca deve ser preferido sobre payout_ratio (tk.info)
+    quando este já existir - é estritamente um fallback, decisão de
+    quem chama (ver premissas_automaticas.py)."""
+    symbol = _para_symbol_yf(ticker)
+    dfs = _fundamentos_anuais_com_retry(symbol)
+    income, cashflow = dfs.get("income_stmt"), dfs.get("cashflow")
+    net_income = _linha_anual(income, "Net Income")
+    dividendos_pagos = _linha_anual(cashflow, "Cash Dividends Paid")
+    ano_fiscal = None
+    if income is not None and not income.empty:
+        try:
+            ano_fiscal = income.columns[0].year
+        except (IndexError, AttributeError):
+            ano_fiscal = None
+    if net_income is None or dividendos_pagos is None or net_income <= 0:
+        motivo = (
+            "Net Income e/ou Cash Dividends Paid indisponíveis em income_stmt/cashflow, ou lucro "
+            "líquido do ano fiscal mais recente <= 0 (payout não tem leitura real nesse caso)."
+        )
+        return {"payout_ratio_calculado": None, "disponivel": False, "motivo": motivo, "ano_fiscal": ano_fiscal}
+    payout = abs(dividendos_pagos) / net_income
+    return {
+        "payout_ratio_calculado": payout,
+        "disponivel": True,
+        "fonte": (
+            "yfinance — income_stmt (Net Income) / cashflow (Cash Dividends Paid), "
+            f"ano fiscal {ano_fiscal or 'mais recente'} — fallback real usado porque tk.info "
+            "não reportou payoutRatio."
+        ),
+        "ano_fiscal": ano_fiscal,
+    }
+
+
 # descricao institucional muda raramente (setor/negocio da empresa, nao
 # um indicador de mercado) - TTL bem mais longo que _TTL_INDICADORES,
 # reduz ainda mais quanto bate no Yahoo pro mesmo tk.info

@@ -76,7 +76,7 @@ from datetime import datetime
 from math import isfinite
 
 import config
-from data import macro
+from data import macro, prices
 from data.coordenador_central.valuation_setorial import (
     CLASSIFICACAO_G_TETO_MACRO_COMMODITY,
     CLASSIFICACAO_G_TETO_MACRO_GROWTH,
@@ -137,6 +137,32 @@ def _moeda_normalizada(valor):
 def _moeda_compativel(moeda_cotacao, moeda_fonte):
     a, b = _moeda_normalizada(moeda_cotacao), _moeda_normalizada(moeda_fonte)
     return bool(a and b and a == b)
+
+
+def _payout_real(ticker: str, fundamentos: dict) -> dict:
+    """payout_ratio (tk.info) primeiro; só quando vier None, tenta o
+    fallback REAL de data/prices.py:obter_payout_calculado (dividendos
+    pagos ÷ lucro líquido, income_stmt/cashflow - ver docstring lá pro
+    racional e a evidência de rede real com BPAC11/PETR4/WEGE3,
+    2026-12-07). Nunca substitui payout_ratio quando ele já existe -
+    zero custo de rede extra pro caso comum (maioria dos tickers já tem
+    payoutRatio via tk.info).
+
+    Retorna {'payout', 'fonte'} - 'fonte' é None quando usou o caminho
+    primário (nada a dizer, já é o padrão do resto do módulo) e um texto
+    explícito quando usou o fallback, pra `fonte_premissas` NUNCA
+    apresentar o número calculado como se fosse o mesmo campo direto do
+    yfinance."""
+    payout = _num(fundamentos.get("payout_ratio"))
+    if payout is not None:
+        return {"payout": payout, "fonte": None}
+    try:
+        calculado = prices.obter_payout_calculado(ticker)
+    except Exception:
+        return {"payout": None, "fonte": None}
+    if not calculado.get("disponivel"):
+        return {"payout": None, "fonte": None}
+    return {"payout": calculado.get("payout_ratio_calculado"), "fonte": calculado.get("fonte")}
 
 
 def _bloqueado(motivo: str, moeda=None, data_base=None, tipo: str = TIPO_BLOQUEIO_DADO_AUSENTE,
@@ -287,7 +313,9 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
 
     beta = _num(fundamentos.get("beta"))
     roe_pct = _num(fundamentos.get("roe"))
-    payout = _num(fundamentos.get("payout_ratio"))
+    payout_info = _payout_real(ticker, fundamentos)
+    payout = payout_info["payout"]
+    fonte_payout = payout_info["fonte"]
     fcf_base = _num(fundamentos.get("fluxo_caixa_livre"))
     preco = _num(fundamentos.get("preco"))
     valor_mercado = _num(fundamentos.get("valor_mercado"))
@@ -299,7 +327,7 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
     if roe_pct is None:
         faltantes.append("ROE")
     if payout is None:
-        faltantes.append("payout (payoutRatio)")
+        faltantes.append("payout (payoutRatio, com fallback real de dividendos ÷ lucro líquido também indisponível)")
     if fcf_base is None:
         faltantes.append("FCF (fluxo de caixa livre)")
     if preco is None or valor_mercado is None:
@@ -377,6 +405,8 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
             + str(classificacao.get("justificativa_g") or "") +
             " g_base usado = teto macro direto (ver valuation_setorial.py)."
         )
+    if fonte_payout:
+        fonte_extra += f" Payout: {fonte_payout}"
     return {
         "fcf_base": fcf_base,
         "wacc": ke,
@@ -396,6 +426,7 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
         "metodo_wacc": "KE_PURO_FCFE_APROXIMADO",
         "classificacao_g": classificacao_g,
         "g_roe_rejeitado_para_teto_macro": g_roe_rejeitado_para_teto,
+        "fonte_payout_fallback": fonte_payout,
         "_diagnostico": {
             "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
             "roe": roe_pct / 100, "payout": payout, "g_roe": g_info["g_roe"], "g_teto": g_info["teto"],
@@ -423,7 +454,9 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
 
     beta = _num(fundamentos.get("beta"))
     roe_pct = _num(fundamentos.get("roe"))
-    payout = _num(fundamentos.get("payout_ratio"))
+    payout_info = _payout_real(ticker, fundamentos)
+    payout = payout_info["payout"]
+    fonte_payout = payout_info["fonte"]
     vpa = vpa_implicito(fundamentos.get("preco"), fundamentos.get("pvp"))
 
     faltantes = []
@@ -432,7 +465,7 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
     if roe_pct is None:
         faltantes.append("ROE")
     if payout is None:
-        faltantes.append("payout (payoutRatio)")
+        faltantes.append("payout (payoutRatio, com fallback real de dividendos ÷ lucro líquido também indisponível)")
     if vpa is None:
         faltantes.append("valor patrimonial por ação (cotação ÷ P/VP)")
 
@@ -458,17 +491,21 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
         return _bloqueado(g_info["motivo"], moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO)
     g_base = g_info["g_base"]
 
+    fonte_extra_pvp = "VPA = cotação ÷ P/VP (yfinance)."
+    if fonte_payout:
+        fonte_extra_pvp += f" Payout: {fonte_payout}"
     return {
         "roe": roe_pct / 100,
         "ke": ke,
         "g": g_base,
         "vpa": vpa,
         "moeda": moeda,
-        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, "VPA = cotação ÷ P/VP (yfinance)."),
+        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, fonte_extra_pvp),
         "data_base": str(consultado_em or ""),
         "tipo_bloqueio": None,
         "motivo_bloqueio": None,
         "_metodo": METODO_PVP_GORDON,
+        "fonte_payout_fallback": fonte_payout,
         "_diagnostico": {
             "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
             "payout": payout, "g_roe": g_info["g_roe"], "g_teto": g_info["teto"],
