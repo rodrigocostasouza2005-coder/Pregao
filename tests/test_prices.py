@@ -1709,3 +1709,79 @@ def test_obter_payout_calculado_none_quando_lucro_liquido_negativo_ou_zero():
         resultado = prices_mod.obter_payout_calculado("TESTE")
     assert resultado["disponivel"] is False
     assert resultado["payout_ratio_calculado"] is None
+
+
+def test_fundamentos_anuais_com_retry_cache_compartilhado_entre_avancados_e_payout():
+    """Teste de regressão - achado real de revisão independente da PR #413
+    (2026-12-07): obter_fundamentos_avancados e obter_payout_calculado
+    chamavam _fundamentos_anuais_com_retry de forma INDEPENDENTE, cada
+    uma com seu próprio @st.cache_data por cima (namespaces de cache
+    diferentes, por serem funções Python diferentes) - no MESMO render
+    (ex: ui/visao_360_tab.py chama obter_fundamentos_avancados e, logo
+    depois, via montar_premissas_pvp_gordon -> _payout_real, chama
+    obter_payout_calculado) isso disparava 2 chamadas de rede reais ao
+    Yahoo pro MESMO ticker, dobrando a exposição a rate-limit
+    EXATAMENTE pros tickers (BPAC11 e similares) que esta PR existe pra
+    ajudar.
+
+    Corrigido cacheando _fundamentos_anuais_com_retry diretamente (por
+    symbol, @st.cache_data) - as duas funções de cima agora compartilham
+    a MESMA entrada de cache. Este teste NÃO mocka _fundamentos_anuais_
+    com_retry (como os testes acima fazem) - mocka yf.Ticker, um nível
+    abaixo, pra contar quantas vezes a "chamada de rede" de fato
+    aconteceria."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    prices_mod.obter_payout_calculado.clear()
+    prices_mod._fundamentos_anuais_com_retry.clear()
+
+    colunas = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"),
+               pd.Timestamp("2023-12-31"), pd.Timestamp("2022-12-31")]
+    income_stmt = pd.DataFrame({
+        "Total Revenue": [100.0, 90.0, 85.0, 70.0],
+        "EBIT": [20.0, 18.0, 16.0, 14.0],
+        "Interest Expense": [5.0, 4.0, 3.0, 2.0],
+        "Net Income": [15947050000.0, 11789387000.0, 10000000000.0, 9000000000.0],
+    }, index=colunas).T
+    balance_sheet = pd.DataFrame({"Total Assets": [1000.0, 900.0, 850.0, 800.0]}, index=colunas).T
+    cashflow = pd.DataFrame({
+        "Operating Cash Flow": [30.0, 28.0, 25.0, 20.0],
+        "Cash Dividends Paid": [-4019818000.0, -2995000000.0, -2500000000.0, -2000000000.0],
+    }, index=colunas).T
+
+    instanciacoes_ticker = []
+
+    class _TickerFakeComContador:
+        def __init__(self, symbol, session=None):
+            instanciacoes_ticker.append(symbol)
+
+        @property
+        def income_stmt(self):
+            return income_stmt
+
+        @property
+        def balance_sheet(self):
+            return balance_sheet
+
+        @property
+        def cashflow(self):
+            return cashflow
+
+    with patch.object(prices_mod.yf, "Ticker", _TickerFakeComContador), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado_avancados = prices_mod.obter_fundamentos_avancados("BPAC11")
+        resultado_payout = prices_mod.obter_payout_calculado("BPAC11")
+
+    assert len(instanciacoes_ticker) == 1, (
+        "_fundamentos_anuais_com_retry deveria compartilhar cache entre "
+        "obter_fundamentos_avancados e obter_payout_calculado pro mesmo ticker "
+        f"(1 chamada de rede esperada) - yf.Ticker foi instanciado "
+        f"{len(instanciacoes_ticker)}x: {instanciacoes_ticker}"
+    )
+    # as duas funcoes de cima continuam com seu proprio contrato de retorno -
+    # so' a busca de rede de baixo nivel passou a ser compartilhada. ev_ebit
+    # fica None pra BPAC11 de proposito (guard de setor financeiro, ver
+    # _setor_financeiro) - giro_ativos/fco NAO tem esse guard.
+    assert resultado_avancados["giro_ativos"] == pytest.approx(0.1)
+    assert resultado_avancados["fco"] == pytest.approx(30.0)
+    assert resultado_payout["disponivel"] is True

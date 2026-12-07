@@ -1000,6 +1000,7 @@ def _linha_anual(df, nome_linha: str, indice: int = 0):
         return None
 
 
+@st.cache_data(ttl=_TTL_INDICADORES, show_spinner=False)
 def _fundamentos_anuais_com_retry(symbol: str) -> dict:
     """income_stmt/balance_sheet/cashflow (anual) com 2 tentativas - MESMA
     técnica de _tk_info_com_retry (curl_cffi/impersonate='chrome' primeiro,
@@ -1010,7 +1011,22 @@ def _fundamentos_anuais_com_retry(symbol: str) -> dict:
     DataFrames veio não-vazio (mesmo critério frouxo de _tk_info_com_retry
     - cada campo individual ausente é decidido por quem usa o retorno,
     não aqui). Nunca lança excecao - retorna os 3 como None se as 2
-    tentativas falharem."""
+    tentativas falharem.
+
+    CACHEADA por symbol (@st.cache_data, mesmo TTL de _TTL_INDICADORES) -
+    achado real de revisão independente da PR #413 (2026-12-07):
+    obter_fundamentos_avancados e obter_payout_calculado chamavam esta
+    função de forma independente, cada uma com seu próprio
+    @st.cache_data por cima (namespaces de cache diferentes por serem
+    funções Python diferentes), então no MESMO render (ex: visao_360_tab
+    chama obter_fundamentos_avancados e depois, via
+    montar_premissas_pvp_gordon -> _payout_real, obter_payout_calculado)
+    a chamada de rede real ao Yahoo pro MESMO ticker acontecia 2x -
+    dobrando a exposição a rate-limit exatamente pros tickers (BPAC11 e
+    similares) que esta PR existe pra ajudar. Cacheando aqui, as duas
+    funções de cima compartilham a MESMA entrada de cache por symbol -
+    cada uma mantém seu formato de retorno próprio, só a busca de rede de
+    baixo nível passa a ser única por (symbol, janela de TTL)."""
     ultima_excecao = None
     teve_retorno_vazio_sem_excecao = False
     for sessao in (cffi_requests.Session(impersonate="chrome"), None):
