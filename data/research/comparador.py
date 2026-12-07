@@ -498,6 +498,52 @@ def _roic_mais_recente(ticker: str) -> tuple:
     return roic, True, None, tendencia
 
 
+def _roic_serie_historica(ticker: str) -> dict:
+    """Série histórica trimestral REAL de ROIC (CVM) - hoje só o ponto
+    mais recente chegava a este módulo (ver _roic_mais_recente); a série
+    completa já existe em data/market_researcher.py:historico_fundamentos
+    (mesma fonte, mesma função) e nunca era repassada (achado da
+    auditoria 2026-12-03, bloco C "alocação de capital histórica" -
+    ROIC sustentado/crescente é o proxy quantitativo padrão de boa
+    alocação de capital; ainda é um proxy, não "o que a diretoria
+    decidiu fazer com o capital" em texto).
+
+    Chama historico_fundamentos de novo (além da chamada já feita dentro
+    de _roic_mais_recente) - custo real é baixo: as consultas à CVM por
+    trimestre (Balanço/DFC/DRE) já são cacheadas em
+    data/earnings/cvm_*.py, então a segunda chamada reaproveita esse
+    cache em vez de bater na CVM de novo (mesmo raciocínio de "mesmo
+    tk.info, zero requisição nova" já usado em obter_perfil_institucional).
+    Trimestre sem balanço/fluxo de caixa disponível é omitido da série
+    (nunca interpolado, mesmo princípio de serie_historica_br) - por
+    isso 'trimestres_com_dre_disponivel' (todos os trimestres com DRE)
+    pode ser maior que len(serie) (só os que também tinham ROIC
+    calculável)."""
+    try:
+        historico = historico_fundamentos(ticker)
+    except Exception as exc:
+        return {
+            "disponivel": False,
+            "motivo": f"consulta de série histórica de ROIC falhou: {exc!r}",
+            "serie": [], "tendencia": None, "trimestres_com_dre_disponivel": 0,
+        }
+    if not historico.get("disponivel"):
+        return {
+            "disponivel": False,
+            "motivo": historico.get("motivo") or _MOTIVO_ROIC_SEM_DADO_CVM,
+            "serie": [], "tendencia": None, "trimestres_com_dre_disponivel": 0,
+        }
+    roic_info = historico.get("roic_pct") or {}
+    serie = [v for v in (roic_info.get("serie") or []) if v is not None]
+    return {
+        "disponivel": bool(serie),
+        "motivo": None if serie else _MOTIVO_ROIC_SEM_DADO_CVM,
+        "serie": serie,
+        "tendencia": roic_info.get("tendencia") if serie else None,
+        "trimestres_com_dre_disponivel": len(historico.get("periodos") or []),
+    }
+
+
 def _indicadores_fundamentalistas(ticker: str) -> dict:
     """Indicadores da EMPRESA (nao e' de uma casa especifica - diferente
     de `projecoes` por casa, que vem do relatorio de cada uma). ROE e'
@@ -516,7 +562,8 @@ def _indicadores_fundamentalistas(ticker: str) -> dict:
         return {
             "disponivel": False, "motivo": f"consulta de indicadores fundamentalistas falhou: {exc!r}",
             "roe": None, "roic": None, "roic_disponivel": False, "roic_motivo": _MOTIVO_ROIC_SEM_DADO_CVM,
-            "roic_tendencia": None, "riscos_mercado": [], "fonte": None, "consultado_em": None,
+            "roic_tendencia": None, "roic_serie": _roic_serie_historica(ticker), "riscos_mercado": [],
+            "fonte": None, "consultado_em": None,
         }
     roic, roic_disponivel, roic_motivo, roic_tendencia = _roic_mais_recente(ticker)
     return {
@@ -526,6 +573,10 @@ def _indicadores_fundamentalistas(ticker: str) -> dict:
         "roic_disponivel": roic_disponivel,
         "roic_motivo": roic_motivo,
         "roic_tendencia": roic_tendencia,
+        # roic_serie (2026-12-07, bloco C do Perfil da Empresa): série
+        # completa (ver _roic_serie_historica acima), não só o ponto mais
+        # recente - proxy de alocação de capital ao longo do tempo.
+        "roic_serie": _roic_serie_historica(ticker),
         "riscos_mercado": linha.get("alerta_qualidade") or [],
         "fonte": "yfinance (ROE - data/prices.py:obter_indicadores) + CVM (ROIC, quando disponível - "
                  "data/earnings/reviewer.py, via data/market_researcher.py:historico_fundamentos)",

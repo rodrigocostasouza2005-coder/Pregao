@@ -23,6 +23,22 @@ o projeto ja coleta/calcula:
   data/veiculo/link) - NUNCA o resumo editorial (isso exigiria uma
   chamada de IA nova por noticia, fora do escopo de uma camada de
   consolidacao "funcao pura").
+- data/market_makers.py:contexto_ticker (NOVO 2026-12-07) - catalisadores
+  reais dos proximos 60 dias (CVM: resultado corporativo + proventos
+  anunciados), mesma fonte do RADAR/Morning Call.
+
+REFORMULACAO 2026-12-07 (blocos C/D/E do pedido - ver docs/auditoria-
+perfil-empresa-reformulacao-20261203.md): 4 campos NOVOS no retorno de
+obter_perfil_empresa, cada um dado REAL ja calculado em outro modulo do
+projeto e nunca repassado ao Perfil antes desta missao - "governanca"
+(concentracao acionaria + conselho executivo, yfinance), "alocacao_
+capital_historica" (serie completa de ROIC trimestral, CVM - antes so' o
+ponto mais recente chegava aqui), "momento_mercado" (catalisadores,
+CVM) e "risco_financeiro" (beta + alertas deterministicos de qualidade -
+ja existiam no research consolidado/indicadores, nunca repassados ao
+Perfil). Mesmo contrato disponivel/motivo_indisponivel/fonte das 18
+perguntas abaixo - nunca fabricado, "Nao disponivel" explicito quando
+a fonte real nao cobre o ticker.
 
 AS 18 PERGUNTAS (pedido literal do Rodrigo) sao respondidas, cada uma,
 com um "dado" estruturado (nunca texto livre inventado), a FONTE exata
@@ -43,6 +59,7 @@ from datetime import datetime, timezone
 
 import streamlit as st
 
+from data.market_makers import contexto_ticker
 from data.news import obter_noticias
 from data.prices import obter_indicadores, obter_perfil_institucional
 from data.research.comparador import comparar_ticker
@@ -320,6 +337,126 @@ def _perguntas(estado_atual_por_casa: dict, indicadores: dict, perfil_inst: dict
     return perguntas
 
 
+# ============================================================
+# BLOCOS C/D/E (2026-12-07) - dado REAL já calculado em outro módulo do
+# projeto, nunca repassado ao Perfil da Empresa (categoria "a" da
+# auditoria 2026-12-03, docs/auditoria-perfil-empresa-reformulacao-
+# 20261203.md): zero coletor novo, zero chamada de IA nova - só
+# consolidação do que já existe, seguindo o MESMO contrato
+# disponivel/motivo_indisponivel/fonte/consultado_em do resto do módulo.
+# ============================================================
+
+_MOTIVO_SEM_GOVERNANCA = "a fonte de dados institucionais não trouxe concentração acionária nem conselho executivo para este ativo"
+
+
+def _governanca(perfil_inst: dict) -> dict:
+    """Bloco C (qualidade da gestão) - concentração acionária
+    (heldPercentInsiders/heldPercentInstitutions) e nomes/cargos reais
+    do board executivo (companyOfficers), ambos já calculados por
+    data/prices.py:obter_perfil_institucional (mesmo tk.info, zero
+    requisição nova) e nunca repassados ao Perfil até esta missão.
+    `disponivel`=True mesmo quando só 1 dos 2 itens veio (ex.:
+    concentração presente, conselho vazio) - cada item se explica sozinho
+    pro usuário; só vira False quando NENHUM dos 2 veio."""
+    perfil_inst = perfil_inst or {}
+    concentracao = perfil_inst.get("concentracao_acionaria") or {}
+    conselho = perfil_inst.get("conselho_executivo") or []
+    tem_concentracao = any(v is not None for v in concentracao.values())
+    disponivel = tem_concentracao or bool(conselho)
+    return {
+        "disponivel": disponivel,
+        "motivo_indisponivel": None if disponivel else _MOTIVO_SEM_GOVERNANCA,
+        "concentracao_acionaria": concentracao if tem_concentracao else {"insiders_pct": None, "institucionais_pct": None},
+        "conselho_executivo": conselho,
+        "fonte": "yfinance (tk.info - concentração acionária e conselho executivo real)",
+        "consultado_em": perfil_inst.get("consultado_em"),
+    }
+
+
+def _alocacao_capital_historica(indicadores_adicionais: dict) -> dict:
+    """Bloco C (qualidade da gestão) - série completa de ROIC trimestral
+    real (CVM), proxy quantitativo padrão de alocação de capital
+    histórica (ROIC sustentado/crescente = alocação eficiente) - ainda é
+    um proxy, não "o que a diretoria decidiu fazer com o capital" em
+    texto. Antes desta missão só o ponto mais recente chegava até aqui
+    (ver data/research/comparador.py:_roic_mais_recente); a série
+    completa já era calculada por _roic_serie_historica e nunca
+    repassada."""
+    roic_serie = (indicadores_adicionais or {}).get("roic_serie") or {}
+    disponivel = bool(roic_serie.get("disponivel"))
+    return {
+        "disponivel": disponivel,
+        "motivo_indisponivel": None if disponivel else (roic_serie.get("motivo") or _MOTIVO_ROIC_SEM_DADO_CVM_PERFIL),
+        "roic_serie_pct": roic_serie.get("serie") or [],
+        "roic_tendencia": roic_serie.get("tendencia"),
+        "trimestres_com_dre_disponivel": roic_serie.get("trimestres_com_dre_disponivel") or 0,
+        "fonte": "CVM (série trimestral real de ROIC, via data/research/comparador.py:_roic_serie_historica)",
+    }
+
+
+_MOTIVO_ROIC_SEM_DADO_CVM_PERFIL = (
+    "ROIC indisponível para este ticker nesta checagem: Balanço Patrimonial/Fluxo de Caixa/DRE "
+    "da CVM não cobrem os dados necessários para nenhum trimestre recente"
+)
+
+
+def _momento_mercado(ticker: str) -> dict:
+    """Bloco D (momento atual) - catalisadores dos próximos 60 dias
+    (resultado corporativo confirmado/estimado, proventos já anunciados
+    na CVM) já calculados por data/market_makers.py:contexto_ticker
+    (mesma fonte usada pelo RADAR/Morning Call) e nunca repassados ao
+    Perfil da Empresa até esta missão. Lista vazia é um resultado REAL
+    (nenhum evento na janela), não ausência de fonte - só vira
+    `disponivel`=False quando a própria consulta falha."""
+    try:
+        contexto = contexto_ticker(ticker)
+    except Exception as exc:
+        return {
+            "disponivel": False,
+            "motivo_indisponivel": f"consulta de catalisadores (CVM) falhou nesta checagem: {exc!r}",
+            "catalisadores": [],
+        }
+    return {
+        "disponivel": True,
+        "motivo_indisponivel": None,
+        "catalisadores": contexto.get("catalisadores") or [],
+        "fonte": "CVM (calendário de eventos + proventos anunciados, via data/market_makers.py:contexto_ticker)",
+        "consultado_em": contexto.get("gerado_em"),
+    }
+
+
+_MOTIVO_SEM_RISCO_FINANCEIRO = (
+    "yfinance não reportou beta para este ticker e os alertas deterministicos de qualidade "
+    "não puderam ser calculados nesta checagem"
+)
+
+
+def _risco_financeiro(indicadores: dict, indicadores_adicionais: dict) -> dict:
+    """Bloco E (riscos da tese) - parte de risco FINANCEIRO: beta
+    (yfinance, sensibilidade a mercado) + alertas deterministicos de
+    qualidade (P/L negativo, margem líquida negativa, dívida líquida/
+    EBITDA alta - já calculados em data/radar.py:_alertas_qualidade, zero
+    IA) - ambos já existiam em outros módulos do projeto e nunca eram
+    repassados ao Perfil da Empresa. `alertas_disponivel` distingue
+    "0 alertas porque a checagem rodou e não achou nada" (sinal real,
+    positivo) de "alertas desconhecidos porque a checagem não rodou"
+    (nunca tratados como a mesma coisa)."""
+    indicadores = indicadores or {}
+    indicadores_adicionais = indicadores_adicionais or {}
+    beta = indicadores.get("beta")
+    alertas_disponivel = bool(indicadores_adicionais.get("disponivel"))
+    alertas = indicadores_adicionais.get("riscos_mercado") or []
+    disponivel = beta is not None or alertas_disponivel
+    return {
+        "disponivel": disponivel,
+        "motivo_indisponivel": None if disponivel else _MOTIVO_SEM_RISCO_FINANCEIRO,
+        "beta": beta,
+        "alertas_qualidade": alertas,
+        "alertas_disponivel": alertas_disponivel,
+        "fonte": "yfinance (beta) + alertas deterministicos de qualidade (data/radar.py, via research consolidado)",
+    }
+
+
 _TTL_PERFIL_EMPRESA = 60 * 60  # 1h - as fontes internas (indicadores/perfil
 # institucional/noticias) ja tem seu proprio cache (ate 24h); o gargalo
 # sem cache era comparar_ticker/listar_premissas (Supabase, sem
@@ -371,6 +508,20 @@ def obter_perfil_empresa(ticker: str) -> dict:
       "perguntas": dict com as 18 chaves (ver _perguntas) - cada uma
           {"pergunta", "fonte_primaria", "dado", "evidencias",
            "disponivel", "motivo_indisponivel"}.
+      "governanca": dict (bloco C - ver _governanca) - concentração
+          acionária (insiders/institucionais, yfinance) + conselho
+          executivo (nomes/cargos reais, yfinance). NOVO em 2026-12-07.
+      "alocacao_capital_historica": dict (bloco C - ver
+          _alocacao_capital_historica) - série completa de ROIC
+          trimestral real (CVM), proxy de alocação de capital histórica.
+          NOVO em 2026-12-07.
+      "momento_mercado": dict (bloco D - ver _momento_mercado) -
+          catalisadores dos próximos 60 dias (CVM, via
+          data/market_makers.py:contexto_ticker). NOVO em 2026-12-07.
+      "risco_financeiro": dict (bloco E - ver _risco_financeiro) - beta
+          (yfinance) + alertas deterministicos de qualidade (dívida/
+          margem/P-L, data/radar.py:_alertas_qualidade). NOVO em
+          2026-12-07.
     }"""
     ticker = (ticker or "").strip().upper()
     agora = datetime.now(timezone.utc).isoformat()
@@ -416,6 +567,17 @@ def obter_perfil_empresa(ticker: str) -> dict:
     noticias_disponivel = noticias is not None
     noticias_recentes = noticias or []
 
+    indicadores_adicionais = comparacao.get("indicadores_adicionais")
+
+    try:
+        momento_mercado = _momento_mercado(ticker)
+    except Exception as exc:
+        momento_mercado = {
+            "disponivel": False,
+            "motivo_indisponivel": f"consulta de catalisadores (CVM) falhou nesta checagem: {exc!r}",
+            "catalisadores": [],
+        }
+
     return {
         "ticker": ticker,
         "gerado_em": agora,
@@ -425,7 +587,7 @@ def obter_perfil_empresa(ticker: str) -> dict:
             "disponivel": comparacao.get("disponivel", False),
             "motivo": comparacao.get("motivo"),
             "casas": comparacao.get("casas") or [],
-            "indicadores_adicionais": comparacao.get("indicadores_adicionais"),
+            "indicadores_adicionais": indicadores_adicionais,
             "dispersao_precos_alvo": comparacao.get("dispersao_precos_alvo"),
             "divergencia_recomendacao": comparacao.get("divergencia_recomendacao"),
             "divergencia_premissas": comparacao.get("divergencia_premissas"),
@@ -435,4 +597,8 @@ def obter_perfil_empresa(ticker: str) -> dict:
         "noticias_disponivel": noticias_disponivel,
         "perguntas": _perguntas(estado_atual_por_casa, indicadores, perfil_inst, riscos_por_casa,
                                 divergencia_premissas),
+        "governanca": _governanca(perfil_inst),
+        "alocacao_capital_historica": _alocacao_capital_historica(indicadores_adicionais),
+        "momento_mercado": momento_mercado,
+        "risco_financeiro": _risco_financeiro(indicadores, indicadores_adicionais),
     }
