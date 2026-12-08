@@ -216,6 +216,20 @@ def test_g_sustentavel_motivo_quando_campo_faltando():
     assert pa._g_sustentavel(5.0, 0.5, None)["motivo"] is not None
 
 
+def test_texto_g_limitado_por_teto_macro_none_quando_g_roe_nao_estoura():
+    assert pa.texto_g_limitado_por_teto_macro(0.05, 0.0690) is None  # g_roe < teto
+    assert pa.texto_g_limitado_por_teto_macro(0.0690, 0.0690) is None  # igual não é "estourar"
+    assert pa.texto_g_limitado_por_teto_macro(None, 0.0690) is None
+    assert pa.texto_g_limitado_por_teto_macro(0.18, None) is None
+
+
+def test_texto_g_limitado_por_teto_macro_cita_os_dois_numeros_quando_estoura():
+    texto = pa.texto_g_limitado_por_teto_macro(0.1822, 0.0690)
+    assert texto is not None
+    assert "6.90%" in texto
+    assert "18.22%" in texto
+
+
 # ============================================================
 # montar_premissas_dcf (não-financeira)
 # ============================================================
@@ -406,6 +420,52 @@ def test_montar_premissas_pvp_gordon_sucesso_com_dado_real_bbse3():
     # payout altíssimo (96,8%) -> g sustentável baixo, travado pelo ROE, não pelo teto macro
     assert premissas["g"] < 0.05
     assert premissas["_metodo"] == METODO_PVP_GORDON
+
+
+# ============================================================
+# Transparência: g_limitado_por_teto_macro (2026-12-07, Opção 2 de
+# docs/auditoria-pvp-gordon-bancos-20261207.md - "reforçar transparência,
+# sem mudar nenhum número"). O flag só nomeia o que `_g_sustentavel` já
+# fazia desde a PR #373 (g_base = min(g_roe, teto)) - nunca muda g_base,
+# nunca muda ke/vpa/preço justo.
+# ============================================================
+
+def test_montar_premissas_pvp_gordon_nao_sinaliza_teto_quando_g_roe_ja_e_menor_bbse3():
+    """BBSE3: payout altíssimo (96,8%) -> g_roe (≈2,2%) já fica bem abaixo
+    do teto macro - o teto NUNCA entra em jogo aqui, então o flag é False
+    e nenhum texto é produzido (mesmo caso real da auditoria: BBSE3 usa o
+    próprio g_roe, não o teto)."""
+    premissas = pa.montar_premissas_pvp_gordon("BBSE3", _FUNDAMENTOS_BBSE3)
+    diag = premissas["_diagnostico"]
+    assert diag["g_roe"] < diag["g_teto"]
+    assert premissas["g_limitado_por_teto_macro"] is False
+    assert premissas["texto_g_limitado_por_teto_macro"] is None
+    # g_base continua sendo o g_roe (comportamento inalterado desde a PR #373)
+    assert premissas["g"] == pytest.approx(diag["g_roe"])
+
+
+def test_montar_premissas_pvp_gordon_sinaliza_teto_quando_g_roe_estoura_bpac11():
+    """Caso real da missão (BPAC11, fallback de payout real - mesmo
+    cenário de test_montar_premissas_pvp_gordon_desbloqueado_por_fallback_
+    de_payout_bpac11 acima): ROE alto (24,36%) e payout baixo (25,2%)
+    fazem g_roe (≈18,2%) estourar bem acima do teto macro - exatamente o
+    achado da auditoria P/VP Gordon. O flag precisa ficar True e o texto
+    precisa citar os dois números (teto usado e o que o ROE sugeriria),
+    SEM mudar g_base (que continua sendo o teto, como já era antes desta
+    missão)."""
+    with patch.object(pa.prices, "obter_payout_calculado",
+                       return_value={"payout_ratio_calculado": 0.2520728, "disponivel": True,
+                                     "fonte": "yfinance — income_stmt/cashflow, ano fiscal 2025 — fallback real "
+                                              "usado porque tk.info não reportou payoutRatio."}):
+        premissas = pa.montar_premissas_pvp_gordon("BPAC11", _FUNDAMENTOS_BPAC11_SEM_PAYOUT)
+    diag = premissas["_diagnostico"]
+    assert diag["g_roe"] > diag["g_teto"]
+    assert premissas["g_limitado_por_teto_macro"] is True
+    assert premissas["g"] == pytest.approx(diag["g_teto"])  # g_base inalterado: continua o teto
+    texto = premissas["texto_g_limitado_por_teto_macro"]
+    assert texto is not None
+    assert "teto macro" in texto
+    assert "ROE" in texto
 
 
 def test_montar_premissas_pvp_gordon_bloqueia_sem_vpa():

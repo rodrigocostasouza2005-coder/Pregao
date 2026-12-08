@@ -9,6 +9,8 @@ da operação e o FCF não tem significado de FCFF. Zero rede, zero IA.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from data.coordenador_central import valuation_setorial as vs
@@ -148,6 +150,83 @@ def test_vpa_implicito_degrada_sem_inventar():
     assert vs.vpa_implicito(None, 2.0) is None
     assert vs.vpa_implicito(10.0, None) is None
     assert vs.vpa_implicito(10.0, 0) is None
+
+
+# ============================================================
+# Transparência: aviso quando Ke está muito acima do g usado (2026-12-07,
+# Opção 2 de docs/auditoria-pvp-gordon-bancos-20261207.md - "reforçar
+# transparência, sem mudar nenhum número"). NUNCA entra em
+# pvp_justo/preco_alvo/upside_pct - só nomeia explicitamente um gap Ke−g
+# já grande, explicando que é o método (Ke via CAPM com Rf à vista) sob
+# o regime de juros atual, não um defeito do papel específico.
+#
+# LIMIAR_KE_GAP_G_PP (15 p.p.) foi calibrado com dado real do pipeline
+# completo (data/radar.py:linha_valuation -> premissas_automaticas ->
+# calcular_pvp_justo_gordon), rede real, 2026-12-07, pra todo o universo
+# de bancos/seguradoras cobertos (config.IBOVESPA_SETORES) com ROE/payout
+# disponíveis nesta consulta - ver comentário de LIMIAR_KE_GAP_G_PP em
+# valuation_setorial.py pra distribuição completa. BPAC11 (gap real
+# medido: 20,6 p.p.) e PSSA3 (gap real medido: 13,8 p.p., o segundo
+# menor da distribuição) são os dois casos reais usados abaixo - nenhum
+# dos dois foi fabricado, ambos vêm do mesmo pipeline/dia da auditoria.
+# ============================================================
+
+# ROE/Ke/g/VPA reais do BPAC11 nesta consulta (2026-12-07, mesmo pipeline
+# da auditoria - payout via fallback real, ver test_premissas_automaticas.
+# py:test_montar_premissas_pvp_gordon_sinaliza_teto_quando_g_roe_estoura_
+# bpac11). Gap Ke−g ≈ 20,6 p.p. - bem acima do limiar.
+_BPAC11_ROE, _BPAC11_KE, _BPAC11_G, _BPAC11_VPA = 0.24363, 0.27501924424875734, 0.0689574, 16.743999344334167
+
+# ROE/Ke/g/VPA reais de PSSA3 (Porto Seguro) nesta consulta (2026-12-07,
+# mesmo pipeline/dia) - banco/seguradora real do universo coberto pelo
+# PREGÃO com o MENOR gap Ke−g medido além de CXSE3 (≈13,8 p.p.), portanto
+# abaixo do limiar de 15 p.p. - caso negativo real, não fabricado.
+_PSSA3_ROE, _PSSA3_KE, _PSSA3_G, _PSSA3_VPA = 0.23405, 0.20653623648537162, 0.0689574, 26.09399943878181
+
+
+def test_aviso_ke_gap_alto_dispara_com_gap_real_grande_bpac11():
+    resultado = vs.calcular_pvp_justo_gordon(
+        {"roe": _BPAC11_ROE, "ke": _BPAC11_KE, "g": _BPAC11_G, "vpa": _BPAC11_VPA, "moeda": "BRL"},
+        preco_atual=55.21,
+    )
+    assert resultado["disponivel"] is True
+    assert resultado["ke_gap_g_pp"] == pytest.approx(20.6, abs=0.1)
+    assert resultado["aviso_ke_gap_alto"] is True
+    assert resultado["aviso_ke_gap_texto"] is not None
+    assert "regime de juros" in resultado["aviso_ke_gap_texto"] or "juro real" in resultado["aviso_ke_gap_texto"]
+    # deixa explícito que é característica do método, não defeito do papel específico
+    assert "não é um defeito" in resultado["aviso_ke_gap_texto"]
+    assert "cara" in resultado["aviso_ke_gap_texto"]
+    # o aviso NUNCA altera o número calculado
+    pvp_esperado = (_BPAC11_ROE - _BPAC11_G) / (_BPAC11_KE - _BPAC11_G)
+    assert resultado["pvp_justo"] == pytest.approx(pvp_esperado)
+
+
+def test_aviso_ke_gap_alto_nao_dispara_com_gap_real_pequeno_pssa3():
+    """Caso negativo real (não fabricado): PSSA3, mesmo pipeline/dia do
+    BPAC11 acima, tem o gap Ke−g abaixo do limiar - o aviso não deve
+    aparecer, provando que o flag não é sempre-verdadeiro pro setor
+    financeiro inteiro."""
+    resultado = vs.calcular_pvp_justo_gordon(
+        {"roe": _PSSA3_ROE, "ke": _PSSA3_KE, "g": _PSSA3_G, "vpa": _PSSA3_VPA, "moeda": "BRL"},
+        preco_atual=41.89,
+    )
+    assert resultado["disponivel"] is True
+    assert resultado["ke_gap_g_pp"] == pytest.approx(13.76, abs=0.1)
+    assert resultado["ke_gap_g_pp"] < vs.LIMIAR_KE_GAP_G_PP
+    assert resultado["aviso_ke_gap_alto"] is False
+    assert resultado["aviso_ke_gap_texto"] is None
+
+
+def test_texto_aviso_ke_gap_alto_e_none_sem_os_dois_numeros():
+    assert vs.texto_aviso_ke_gap_alto(None, 0.05) is None
+    assert vs.texto_aviso_ke_gap_alto(0.20, None) is None
+
+
+def test_texto_aviso_ke_gap_alto_respeita_limiar_explicito():
+    # gap de exatamente 10 p.p. - não dispara com limiar 15, dispara com limiar 5
+    assert vs.texto_aviso_ke_gap_alto(0.15, 0.05, limiar_pp=15.0) is None
+    assert vs.texto_aviso_ke_gap_alto(0.15, 0.05, limiar_pp=5.0) is not None
     assert vs.vpa_implicito(0, 2.0) is None
     assert vs.vpa_implicito(True, 2.0) is None
 

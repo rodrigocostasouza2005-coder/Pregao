@@ -287,6 +287,26 @@ def _g_teto_macro(ipca_decimal) -> dict:
     return {"g_base": teto, "teto": teto, "motivo": None}
 
 
+def texto_g_limitado_por_teto_macro(g_roe, teto) -> str | None:
+    """Nota de transparência (2026-12-07, Opção 2 de docs/auditoria-pvp-
+    gordon-bancos-20261207.md item 8 - "reforçar transparência sem mudar
+    nenhum número"): None quando o teto NÃO está limitando `g` (ROE ×
+    (1 − payout) já é o valor usado, ou algum dos dois é indisponível);
+    caso contrário, o texto explicando que o crescimento perpétuo usado
+    não é o ROE do último ano, e sim o teto macro, mais prudente.
+
+    Só texto - nunca um número recalculado aqui (g_base continua sendo
+    `min(g_roe, teto)`, exatamente como antes desta missão)."""
+    if g_roe is None or teto is None or g_roe <= teto:
+        return None
+    return (
+        f"Crescimento (g) limitado pelo teto macro ({teto:.2%} a.a.) — o ROE do último ano "
+        f"sugeriria {g_roe:.2%} a.a. de crescimento sustentável, mas o modelo usa o teto por "
+        "prudência (crescimento sustentado pelo desempenho de um único ano não é tratado como "
+        "crescimento perpétuo)."
+    )
+
+
 def _fonte_capm_e_g(rf_info, ipca_info, extra: str) -> str:
     return (
         f"Automático — Ke via CAPM (Rf: curva prefixada ANBIMA, vértice "
@@ -490,6 +510,14 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
     if g_info["motivo"]:
         return _bloqueado(g_info["motivo"], moeda, consultado_em, tipo=TIPO_BLOQUEIO_REJEICAO_MODELO)
     g_base = g_info["g_base"]
+    # Transparência (2026-12-07, Opção 2 da auditoria P/VP Gordon bancos -
+    # ver texto_g_limitado_por_teto_macro acima): NUNCA muda g_base (já
+    # era min(g_roe, teto) desde a PR #373), só nomeia explicitamente
+    # quando é o teto - não o ROE × (1 − payout) do ano - quem está
+    # definindo o crescimento perpétuo usado no P/VP Gordon.
+    g_limitado_por_teto_macro = g_info["g_roe"] is not None and g_info["teto"] is not None \
+        and g_info["g_roe"] > g_info["teto"]
+    texto_g_limitado = texto_g_limitado_por_teto_macro(g_info["g_roe"], g_info["teto"])
 
     fonte_extra_pvp = "VPA = cotação ÷ P/VP (yfinance)."
     if fonte_payout:
@@ -506,6 +534,8 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
         "motivo_bloqueio": None,
         "_metodo": METODO_PVP_GORDON,
         "fonte_payout_fallback": fonte_payout,
+        "g_limitado_por_teto_macro": g_limitado_por_teto_macro,
+        "texto_g_limitado_por_teto_macro": texto_g_limitado,
         "_diagnostico": {
             "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
             "payout": payout, "g_roe": g_info["g_roe"], "g_teto": g_info["teto"],

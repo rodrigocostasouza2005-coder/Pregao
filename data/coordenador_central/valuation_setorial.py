@@ -301,6 +301,67 @@ def metodo_adequado(*setores, payout=None) -> dict:
     return resultado
 
 
+# Limiar (pontos percentuais) de Ke − g acima do qual `calcular_pvp_justo_
+# gordon` acrescenta um AVISO (texto, nunca bloqueio - ver `texto_aviso_
+# ke_gap_alto` abaixo) de que o "potencial" resultante reflete o patamar
+# atual de juro real brasileiro, não necessariamente uma visão de que a
+# empresa está cara. Opção 2 de docs/auditoria-pvp-gordon-bancos-
+# 20261207.md ("reforçar transparência, sem mudar nenhum número") - este
+# limiar NUNCA entra em pvp_justo/preco_alvo/upside_pct, só decide se o
+# texto aparece.
+#
+# Calibração (dado real, 2026-12-07, mesma rede/fontes da auditoria):
+# gap Ke−g medido com `calcular_pvp_justo_gordon` real para todo o
+# universo de bancos/seguradoras cobertos pelo PREGÃO com ROE/payout
+# disponíveis nesta consulta (config.IBOVESPA_SETORES, rótulos "Bancos"/
+# "Bancos e Serviços Financeiros"/"Seguros"):
+#   BPAC11 20,6 p.p. · BBSE3 15,1 · ITUB4 17,6 · BBDC4 18,9 · SANB11 14,9 ·
+#   PSSA3 13,8 · CXSE3 13,7 · B3SA3 21,7 · ITSA4 16,2 · ABCB4 17,4 ·
+#   BRSR6 17,8 · BMGB4 15,9 · PINE4 19,3
+# (BBAS3 sem ROE no yfinance nesta consulta; IRBR3 com g_roe negativo,
+# rejeitado antes de chegar neste cálculo - nenhum dos dois entra na
+# distribuição). Faixa real: 13,7 p.p. (CXSE3/PSSA3) a 21,7 p.p. (B3SA3) -
+# confirma o achado da auditoria de que o gap é estruturalmente largo
+# (15-21 p.p.) pra praticamente todo o setor sob o juro real atual, mas
+# NÃO é universal: 3 dos 13 tickers reais testados (CXSE3, PSSA3, SANB11)
+# ficam abaixo de 15 p.p. 15,0 p.p. foi escolhido como limiar porque:
+# (a) é o valor já citado na auditoria (item 8, opção 2) como referência;
+# (b) deixa de fora os 3 casos genuinamente mais baixos da distribuição
+# real, em vez de disparar sempre (o que tornaria o aviso decorativo);
+# (c) ainda captura a maioria real dos tickers testados - o ponto central
+# da auditoria (o gap é sistêmico ao método sob este regime de juros, não
+# um defeito de ticker específico) continua visível na tela.
+LIMIAR_KE_GAP_G_PP = 15.0
+
+
+def texto_aviso_ke_gap_alto(ke, g, limiar_pp: float = LIMIAR_KE_GAP_G_PP) -> str | None:
+    """Texto do aviso de transparência quando Ke está muito acima do `g`
+    usado no P/VP Gordon (ver LIMIAR_KE_GAP_G_PP acima pra calibração).
+    None quando o gap não excede o limiar, ou quando `ke`/`g` não são
+    números - nunca um aviso fabricado sem os dois valores reais que
+    alimentaram o cálculo.
+
+    NUNCA recalcula nem ajusta pvp_justo/preco_alvo/upside_pct - é só o
+    texto a exibir ao lado do resultado já calculado por
+    `calcular_pvp_justo_gordon`."""
+    ke_num, g_num = _num(ke), _num(g)
+    if ke_num is None or g_num is None:
+        return None
+    gap_pp = (ke_num - g_num) * 100
+    if gap_pp <= limiar_pp:
+        return None
+    return (
+        f"Custo de capital próprio (Ke, {ke_num:.1%} a.a.) está {gap_pp:.1f} p.p. acima do "
+        f"crescimento perpétuo usado (g, {g_num:.1%} a.a.) — bem acima do limiar de referência de "
+        f"{limiar_pp:.0f} p.p. Isso é uma característica do método sob o patamar atual de juro real "
+        "brasileiro (Ke via CAPM usa a taxa livre de risco à vista, hoje elevada, contra um "
+        "crescimento perpétuo travado por um teto macro bem mais conservador) — o mesmo padrão "
+        "aparece em praticamente qualquer banco ou seguradora avaliado pelo PREGÃO neste regime de "
+        "juros, não é um defeito de cálculo nem um sinal específico deste papel. Não interprete o "
+        "'potencial' resultante como um veredito de que a empresa está cara."
+    )
+
+
 def calcular_pvp_justo_gordon(premissas: dict | None, preco_atual=None) -> dict:
     """Preço justo por ação de banco/seguradora via P/VP justificado.
 
@@ -363,6 +424,12 @@ def calcular_pvp_justo_gordon(premissas: dict | None, preco_atual=None) -> dict:
     preco_justo = pvp_justo * vpa
     atual = _num(preco_atual)
     upside = (preco_justo / atual - 1) * 100 if atual is not None and atual > 0 else None
+    # Transparência (2026-12-07, Opção 2 da auditoria P/VP Gordon bancos -
+    # ver LIMIAR_KE_GAP_G_PP/texto_aviso_ke_gap_alto acima): NUNCA entra em
+    # pvp_justo/preco_justo/upside acima, já calculados - só nomeia
+    # explicitamente quando o gap Ke−g é grande o bastante pra merecer um
+    # aviso de contexto (regime de juros, não defeito do papel).
+    aviso_ke_gap_texto = texto_aviso_ke_gap_alto(ke, g)
     return {
         **base, "disponivel": True, "campos_faltantes": [],
         "premissas": {"roe": roe, "ke": ke, "g": g, "vpa": vpa},
@@ -371,6 +438,9 @@ def calcular_pvp_justo_gordon(premissas: dict | None, preco_atual=None) -> dict:
         "upside_pct": upside,
         "preco_atual": atual,
         "payout_implicito": 1 - (g / roe),
+        "ke_gap_g_pp": (ke - g) * 100,
+        "aviso_ke_gap_alto": aviso_ke_gap_texto is not None,
+        "aviso_ke_gap_texto": aviso_ke_gap_texto,
         "observacao": (
             "Múltiplo justo muito sensível a Ke e g; o payout implícito (1 − g/ROE) precisa ser "
             "compatível com o capital regulatório exigido da companhia."
