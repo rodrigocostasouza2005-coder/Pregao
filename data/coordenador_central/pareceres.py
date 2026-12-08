@@ -13,6 +13,7 @@ import config
 from data.research.sinal import calcular_sinal_comite
 from data.coordenador_central.dcf import calcular_dcf
 from data.coordenador_central import premissas_automaticas
+from data.coordenador_central.valuation_setorial import texto_aviso_ke_gap_alto
 
 # Universo COMPLETO de ids de analista que montar_pareceres() pode
 # produzir em 'pareceres_analistas.analistas' (ver cada "id": "..."
@@ -417,6 +418,27 @@ def _parecer_valuation(dados, comparador, research=None):
     # comparável, nunca misturado ao DCF.
     alvo_principal = alvo_dcf if alvo_dcf is not None else alvo_proprio
     upside_principal = upside_dcf if upside_dcf is not None else upside_proprio
+    # Gap Ke-g estruturalmente alto (2026-12-08, ver docs/auditoria-pvp-
+    # gordon-bancos-20261207.md): o motor automático de premissas (data/
+    # coordenador_central/premissas_automaticas.py:montar_premissas_dcf)
+    # usa Ke puro (CAPM com Rf à vista, hoje historicamente elevada) como
+    # `wacc` e um crescimento perpétuo travado por teto macro bem mais
+    # conservador como `g_terminal` - PRA QUALQUER setor, não só bancos/
+    # seguradoras (que usam o motor P/VP Gordon, com o mesmo Ke/g, mas
+    # nunca chegam a este `calcular_dcf` porque o contrato de chaves é
+    # outro - ver `dcf.get("disponivel")` abaixo, que fica False pra
+    # premissas de P/VP Gordon). Quando o gap Ke-g excede o limiar já
+    # calibrado com dado real (valuation_setorial.LIMIAR_KE_GAP_G_PP), o
+    # upside do DCF é matematicamente correto mas estruturalmente frágil
+    # sob o juro real atual - NUNCA se recalcula preco_alvo/upside_pct
+    # aqui (ver auditoria), só se impede que esse número vire um rótulo
+    # COMPRA/VENDA de confiança plena.
+    dcf_premissas = dcf.get("premissas") or {}
+    aviso_ke_gap_dcf = (
+        texto_aviso_ke_gap_alto(dcf_premissas.get("wacc"), dcf_premissas.get("g_terminal"))
+        if dcf.get("disponivel") else None
+    )
+    dcf_gap_ke_g_alto = aviso_ke_gap_dcf is not None and alvo_dcf is not None
     if alvo_dcf is not None:
         cenarios_dcf = dcf.get("cenarios") or {}
         alvos_dcf = [
@@ -430,7 +452,17 @@ def _parecer_valuation(dados, comparador, research=None):
                 f" DCF de cinco anos: cenário-base {moeda_dcf} {alvo_dcf:.2f}; "
                 f"faixa de cenários {moeda_dcf} {min(alvos_dcf):.2f} a {moeda_dcf} {max(alvos_dcf):.2f} por ação."
             )
-        if upside_dcf >= 10:
+        if dcf_gap_ke_g_alto:
+            # Número inalterado (preco_alvo/upside_pct acima já vêm prontos
+            # de calcular_dcf) - só o rótulo e a leitura mudam: o upside do
+            # DCF não é tratado como sinal de valor intrínseco acima/abaixo
+            # do preço quando Ke está estruturalmente muito acima do g
+            # usado (ver aviso_ke_gap_dcf acima).
+            vies = "POTENCIAL DO DCF COM BAIXA CONFIABILIDADE (GAP Ke-g ALTO)"
+            contras.append(
+                f"DCF no cenário-base indica upside de {upside_dcf:+.1f}%, mas " + aviso_ke_gap_dcf
+            )
+        elif upside_dcf >= 10:
             vies = "VALOR INTRÍNSECO ACIMA DO PREÇO"
             pros.append(f"DCF no cenário-base indica potencial de {upside_dcf:+.1f}%.")
         elif upside_dcf <= -10:
@@ -442,6 +474,13 @@ def _parecer_valuation(dados, comparador, research=None):
     recomendacao = ("COMPRA" if upside_principal is not None and upside_principal >= 10
                     else "VENDA" if upside_principal is not None and upside_principal <= -10
                     else "NEUTRO" if upside_principal is not None else "INSUFICIENTE")
+    # Mesma salvaguarda: upside_principal É upside_dcf aqui (upside_dcf só
+    # é None quando o DCF não ficou disponível, caso em que dcf_gap_ke_g_
+    # alto também é False) - nunca deixa o upside estruturalmente frágil
+    # virar COMPRA/VENDA de confiança plena; cai pra NEUTRO, igual a um
+    # upside sem assimetria suficiente.
+    if dcf_gap_ke_g_alto and recomendacao in ("COMPRA", "VENDA"):
+        recomendacao = "NEUTRO"
     metodo = (
         "DCF de 5 anos + Gordon Growth; cenário-base como alvo principal. "
         "WACC, crescimento, FCF, dívida e ações vêm das premissas identificadas."

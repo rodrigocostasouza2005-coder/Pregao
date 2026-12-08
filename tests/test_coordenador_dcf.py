@@ -185,3 +185,78 @@ def test_dcf_preserva_origem_e_fonte_da_divida_para_auditoria():
     assert resultado["disponivel"] is True
     assert resultado["premissas"]["origem_divida_liquida"] == "CVM — balanço patrimonial consolidado"
     assert resultado["premissas"]["fonte_divida_liquida"] == "CVM ITR 2T2026"
+
+
+# ============================================================
+# Gap Ke-g estruturalmente alto degrada a recomendação do parecer de
+# Valuation (2026-12-08, ver docs/auditoria-pvp-gordon-bancos-20261207.md
+# e pareceres.py:_parecer_valuation). Cenário real confirmado em produção
+# (BPAC11, Model Builder/P-VP Gordon) e em dado real de DCF automático
+# não-financeiro (CSNA3, ke~26,9%/g~6,9%, gap~20pp) - ver relato da PR.
+# Os dois testes abaixo usam premissas sintéticas (mesma ordem de
+# grandeza do caso real) pra garantir cobertura determinística, não
+# dependente de rede.
+# ============================================================
+
+def test_parecer_valuation_degrada_recomendacao_quando_gap_ke_g_extremo():
+    """Gap Ke-g > LIMIAR_KE_GAP_G_PP (análogo a BPAC11/CSNA3, ~20,7 p.p.):
+    o DCF calcula um upside fortemente negativo (matematicamente correto),
+    mas a recomendação não pode virar VENDA de confiança plena - precisa
+    degradar para NEUTRO, preservando o número exibido intacto."""
+    from data.coordenador_central.pareceres import _parecer_valuation
+
+    premissas = _premissas(
+        wacc=0.2756, g_terminal=0.069,
+        crescimento_fcf_otimista=0.079, crescimento_fcf_base=0.069, crescimento_fcf_pessimista=0.059,
+        divida_liquida=0.0,
+    )
+    premissas["moeda"] = "BRL"
+    analise = {
+        "fundamentos": {"preco": 200.0, "pl": None, "moeda": "BRL"},
+        "comparativo_setorial": {},
+        "premissas_dcf": premissas,
+    }
+
+    # O upside "cru" do DCF (sem nenhuma correção) seria fortemente
+    # negativo e, pela regra antiga (upside <= -10 => VENDA), teria virado
+    # VENDA - prova de que este cenário de fato aciona a degradação.
+    upside_cru = calcular_dcf(premissas, preco_atual=200.0)["cenarios"]["base"]["upside_pct"]
+    assert upside_cru <= -10
+
+    parecer = _parecer_valuation(analise, {}, [])
+    assert parecer["dcf"]["disponivel"] is True
+    # Número exibido INALTERADO - mesmo valor cru do DCF.
+    assert parecer["upside_pct"] == upside_cru
+    assert parecer["preco_alvo"] == calcular_dcf(premissas, preco_atual=200.0)["cenarios"]["base"]["preco_alvo"]
+    # Só o rótulo/recomendação degradam.
+    assert parecer["recomendacao"] == "NEUTRO"
+    assert "GAP" in parecer["vies"].upper() and "Ke" in parecer["vies"]
+    assert any("Ke" in c and "g" in c.lower() for c in parecer["contras"])
+
+
+def test_parecer_valuation_mantem_comportamento_com_gap_ke_g_normal():
+    """Caso de controle: gap Ke-g abaixo do limiar (12 p.p.) com upside
+    igualmente negativo (<=-10) - precisa CONTINUAR virando VENDA, exatamente
+    como antes desta correção, pra provar que o caso comum não quebrou."""
+    from data.coordenador_central.pareceres import _parecer_valuation
+
+    premissas = _premissas(
+        wacc=0.15, g_terminal=0.03,
+        crescimento_fcf_otimista=0.04, crescimento_fcf_base=0.03, crescimento_fcf_pessimista=0.02,
+        divida_liquida=0.0,
+    )
+    premissas["moeda"] = "BRL"
+    analise = {
+        "fundamentos": {"preco": 200.0, "pl": None, "moeda": "BRL"},
+        "comparativo_setorial": {},
+        "premissas_dcf": premissas,
+    }
+
+    upside_cru = calcular_dcf(premissas, preco_atual=200.0)["cenarios"]["base"]["upside_pct"]
+    assert upside_cru <= -10
+
+    parecer = _parecer_valuation(analise, {}, [])
+    assert parecer["dcf"]["disponivel"] is True
+    assert parecer["upside_pct"] == upside_cru
+    assert parecer["recomendacao"] == "VENDA"
+    assert parecer["vies"] == "VALOR INTRÍNSECO ABAIXO DO PREÇO"
