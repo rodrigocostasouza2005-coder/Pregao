@@ -385,6 +385,48 @@ v360._render_cabecalho({ticker!r}, {linha_valor_mercado!r}, {{"formato_numerico"
             assert "R$" not in textos, f"NVDA: símbolo 'R$' (o bug original) ainda aparece no cabeçalho real: {textos!r}"
 
 
+def test_grafico_cotacao_renderiza_com_dado_real_para_4_tickers():
+    """Pedido do Rodrigo (2026-12-07): gráfico de cotação na Visão 360
+    (`_render_grafico_cotacao`, painel "COTAÇÃO" do andar ANÁLISE).
+
+    DADO REAL (yfinance via ui/graficos.py:renderizar_grafico_preco, sem
+    mock nenhum) pros 4 tickers citados na missão - B3 comum (PETR4/
+    WEGE3), banco (ITUB4, pra confirmar que setor financeiro não quebra
+    o componente) e o piloto US (NVDA, moeda USD, mesmo histórico via
+    yfinance) - confirmando que o painel renderiza sem exceção e com as
+    estatísticas de período (ÚLTIMO/MÁXIMA/MÍNIMA) que só aparecem quando
+    o histórico de fato veio, nunca o aviso de degradação no lugar.
+
+    Tolerância: se a rede real não responder pra algum ticker nesta
+    execução (mesma limitação já declarada em outras suítes deste repo -
+    ver test_cabecalho_moeda_us_vs_br_com_dado_real_yfinance acima), o
+    teste pula esse ticker em vez de falhar por motivo alheio à
+    integração (rede fora do ar não é um bug desta mudança)."""
+    pelo_menos_um_respondeu = False
+    for ticker in ("PETR4", "WEGE3", "ITUB4", "NVDA"):
+        script = f'''
+import sys
+sys.path.insert(0, r"{_RAIZ}")
+import ui.visao_360_tab as v360
+
+v360._render_grafico_cotacao(
+    {ticker!r}, {{"formato_numerico": "BR", "tema": "AMBAR", "grafico_tipo": "LINHA"}},
+)
+'''
+        at = AppTest.from_string(script, default_timeout=60).run()
+        assert not at.exception, f"AppTest lançou exceção pra {ticker}: {at.exception}"
+        textos = _textos(at)
+        if "Não foi possível obter o histórico" in textos:
+            print(f"[aviso] yfinance não respondeu pra {ticker} nesta execução (rede real) - pulando checagem")
+            continue
+        pelo_menos_um_respondeu = True
+        assert "ÚLTIMO" in textos, f"{ticker}: esperava estatísticas de período com dado real, textos={textos!r}"
+        assert "MÁXIMA DO PERÍODO" in textos, f"{ticker}: MÁXIMA DO PERÍODO ausente, textos={textos!r}"
+        assert "MÍNIMA DO PERÍODO" in textos, f"{ticker}: MÍNIMA DO PERÍODO ausente, textos={textos!r}"
+    if not pelo_menos_um_respondeu:
+        pytest.skip("yfinance não respondeu pra nenhum dos 4 tickers nesta execução (rede real indisponível)")
+
+
 def test_indicadores_saem_agrupados_por_categoria():
     at = _roda(_script())
     textos = _textos(at)

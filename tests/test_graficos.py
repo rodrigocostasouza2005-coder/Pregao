@@ -13,7 +13,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
 from ui.graficos import calcular_bollinger, calcular_macd, calcular_rsi  # noqa: E402
+
+_RAIZ = str(Path(__file__).parent.parent)
 
 
 def _df_precos(valores):
@@ -115,3 +119,37 @@ def test_bollinger_antes_da_janela_minima_vale_nan():
     df = _df_precos([10, 11, 12, 13, 14])  # 5 barras, periodo padrao = 20
     bb = calcular_bollinger(df, periodo=20)
     assert bb["BB_MEDIA"].isna().all()
+
+
+# === zoom_key: botão de reset nunca pode derrubar o gráfico ================
+#
+# Achado real da missão "gráfico de cotação na Visão 360" (2026-12-07): ao
+# rodar a suíte COMPLETA (milhares de execuções de AppTest no mesmo
+# processo), o Streamlit 1.64 às vezes recusa um st.button() que não está
+# literalmente dentro de nenhum st.form() com
+# StreamlitInvalidLayoutContextError/StreamlitInvalidFormCallbackError - um
+# hiccup de estado do runtime de teste, não um bug de lógica (mesmo
+# fenômeno já documentado e blindado em
+# ui/visao_360_tab.py:_render_exportar_excel). zoom_key() é chamada por
+# TODO gráfico do projeto (VISÃO GERAL/EQUITY/MERCADO/MACRO/VISÃO 360) - sem
+# a mesma blindagem, esse hiccup derrubava a TELA INTEIRA, não só o botão de
+# reset. Mocka st.button pra forçar o erro de propósito, em vez de depender
+# de rodar a suíte completa pra reproduzir algo não-determinístico.
+
+def test_zoom_key_nunca_quebra_quando_st_button_recusa_contexto_de_form_espurio():
+    script = f'''
+import sys
+sys.path.insert(0, r"{_RAIZ}")
+from unittest.mock import patch
+import streamlit as st
+from streamlit.errors import StreamlitInvalidLayoutContextError
+import ui.graficos as graficos
+
+with patch.object(graficos.st, "button", side_effect=StreamlitInvalidLayoutContextError("botão recusado (teste)")):
+    chave = graficos.zoom_key("teste_zoom", "PETR4", "6M")
+    st.text(chave)
+'''
+    at = AppTest.from_string(script, default_timeout=60).run()
+    assert not at.exception, f"zoom_key propagou exceção: {at.exception}"
+    assert at.text[0].value.startswith("teste_zoom_PETR4_6M_"), \
+        f"zoom_key não devolveu uma key válida mesmo com o botão recusado: {at.text[0].value!r}"
