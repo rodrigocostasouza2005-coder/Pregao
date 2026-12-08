@@ -74,6 +74,11 @@ REUSO (nada aqui é uma segunda implementação)
   dentro (consenso/dispersão/divergência/fontes NUNCA recalculados aqui).
 - Notícias do ticker: ui/news_tab.py:render_news_ticker (a mesma lista
   densa de manchete/hora/selo/fonte/link usada em TOP MERCADO).
+- Gráfico de cotação (pedido do Rodrigo, 2026-12-07): ui/graficos.py:
+  renderizar_grafico_preco - o MESMO componente de VISÃO GERAL e ANÁLISES
+  > Empresas/EQUITY (período, indicadores técnicos opcionais RSI/MACD/
+  Bollinger e degradação honesta quando a fonte não responde já vêm de
+  lá, nada reimplementado nesta tela).
 - Visual: ui/design_system.py (faixa_metricas_html, tabela_html,
   badge_html, rotulo_html, secao, vazio, moeda_html, pct_html,
   variacao_html) - zero hex solto, zero card de SaaS, zero
@@ -110,11 +115,27 @@ from data.radar import linha_valuation
 from data.research.comparador import cobertura_por_ticker
 from ui import coordenador_tab as comite_ui
 from ui import design_system as ds
+from ui import graficos
 from ui import navegacao
 from ui.analises_tab import controle_dcf_inline, potencial_pct
 from ui.news_tab import render_news_ticker
 
 TZ_SP = ZoneInfo("America/Sao_Paulo")
+
+# Períodos do gráfico de cotação desta tela (pedido do Rodrigo,
+# 2026-12-07): só os rótulos diários/semanais de config.PERIODOS_GRAFICO -
+# sem 1D/1S (intradiário) de propósito, a Visão 360 é uma tela de análise
+# (tese/fundamentos/valuation), não de acompanhamento de pregão minuto a
+# minuto (isso já existe em ANÁLISES > Empresas/EQUITY). Mesmos rótulos,
+# mesma função de dado - zero período novo inventado aqui.
+_PERIODOS_GRAFICO_V360 = ["1M", "3M", "6M", "1A", "5A"]
+
+
+def _tema_atual(prefs: dict) -> dict:
+    """Mesmo padrão de ui/visao_geral.py/ui/mercado_tab.py/ui/macro_tab.py
+    (cada módulo que desenha gráfico Plotly tem a sua, 1 linha): tema de
+    cores escolhido em CONFIG, com fallback pro ÂMBAR padrão."""
+    return config.TEMAS.get(prefs.get("tema"), config.TEMAS["AMBAR"])
 
 # CSS próprio da tela (mesmo padrão de ui/coordenador_tab.py:_injetar_css e
 # ui/news_tab.py: classe com prefixo do módulo, injetada uma vez por render).
@@ -491,6 +512,33 @@ def _render_cabecalho(ticker: str, linha: dict | None, prefs: dict):
         + (f" · consultado em {html.escape(hora)} (horário de Brasília)" if hora else "")
         + ". O horário é o da CONSULTA, não o do último negócio.</div></div>",
         unsafe_allow_html=True,
+    )
+
+
+def _render_grafico_cotacao(ticker: str, prefs: dict):
+    """Gráfico de cotação do ativo (pedido do Rodrigo, 2026-12-07: a Visão
+    360 mostrava o preço só como número estático no cabeçalho, sem a
+    evolução histórica que dá contexto pra qualquer leitura de tese/
+    valuation). Reaproveita o MESMO componente compartilhado de
+    ui/graficos.py:renderizar_grafico_preco - a mesma função que já
+    alimenta o gráfico principal da VISÃO GERAL e de ANÁLISES > Empresas/
+    EQUITY - então nenhum dado novo é buscado e nenhuma lógica de gráfico
+    é duplicada aqui: mesma fonte (data/prices.py:obter_historico, com
+    fallback honesto - `st.warning` próprio, nunca gráfico vazio/quebrado -
+    quando a rede não responde ou o ticker não tem histórico suficiente),
+    mesmo seletor de período, e os MESMOS indicadores técnicos opcionais
+    (Bandas de Bollinger/RSI/MACD, `st.pills` inline, desligados por
+    padrão) que a função já oferece a qualquer chamador - nenhum parâmetro
+    novo precisou ser criado em ui/graficos.py pra isso.
+
+    Funciona pra qualquer ticker cadastrado (B3 ou os pilotos US -
+    NVDA/AAPL/MSFT -, bancos/seguradoras incluídos): o componente não
+    distingue setor nem moeda, só o histórico de preço em si."""
+    tema = _tema_atual(prefs)
+    graficos.renderizar_grafico_preco(
+        ticker, prefs, tema, key_prefix="v360_grafico",
+        periodos=_PERIODOS_GRAFICO_V360, periodo_padrao="6M", altura=380,
+        permitir_comparar_ibov=False, permitir_mm=False, mostrar_stats_periodo=True,
     )
 
 
@@ -2543,6 +2591,10 @@ def render_visao_360(ticker: str, prefs: dict):
         _render_veredito(ticker, comite, prefs)
 
     # --- ANDAR 2: ANÁLISE ---
+    with st.container(border=True):
+        ds.painel_titulo("COTAÇÃO")
+        _render_grafico_cotacao(ticker, prefs)
+
     with st.container(border=True):
         ds.painel_titulo("PERFIL DA EMPRESA — VISÃO EXECUTIVA")
         _render_visao_executiva(ticker, perfil, motivo_perfil)

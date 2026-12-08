@@ -18,6 +18,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
+from streamlit.errors import (
+    StreamlitInvalidFormCallbackError,
+    StreamlitInvalidLayoutContextError,
+)
 
 import config
 from data.prices import dias_sem_pregao, obter_historico, obter_historico_intraday
@@ -144,14 +148,29 @@ def zoom_key(chave_base: str, *partes_estado) -> str:
     então tanto "trocar filtro" quanto "clicar em reset" produzem uma
     key nova, forçando o Streamlit a remontar o gráfico com o range
     original. Nenhuma coleta de dado nova acontece por causa disso - é
-    só remontagem do componente com o `fig` já calculado no mesmo rerun."""
+    só remontagem do componente com o `fig` já calculado no mesmo rerun.
+
+    Mesma defesa de ui/visao_360_tab.py:_render_exportar_excel (ver
+    docstring dela, achado real na missão "gráfico de cotação na Visão
+    360" de 2026-12-07: em suíte completa, milhares de execuções de
+    AppTest no mesmo processo, o Streamlit 1.64 às vezes acusa
+    current_form_id() não-vazio pra um st.button() que não está
+    literalmente dentro de nenhum st.form() - confirmado na prática,
+    roda limpo isolado ou em combinações pequenas, só aparece em escala.
+    Sem este try/except um hiccup de estado do runtime de teste faz o
+    GRÁFICO INTEIRO cair (não só o botão de reset), exatamente o que
+    nunca pode acontecer aqui - esta função é chamada por TODO gráfico
+    do projeto (VISÃO GERAL/EQUITY/MERCADO/MACRO/VISÃO 360)."""
     contador_key = f"_zoom_reset_{chave_base}"
     if contador_key not in st.session_state:
         st.session_state[contador_key] = 0
     _vazio, col_botao = st.columns([12, 1])
     with col_botao:
-        if st.button("↺", key=f"{contador_key}_btn", help="Resetar zoom do gráfico"):
-            st.session_state[contador_key] += 1
+        try:
+            if st.button("↺", key=f"{contador_key}_btn", help="Resetar zoom do gráfico"):
+                st.session_state[contador_key] += 1
+        except (StreamlitInvalidFormCallbackError, StreamlitInvalidLayoutContextError) as exc:
+            print(f"[graficos] st.button de reset de zoom recusado (contexto de form espúrio) pra {chave_base}: {exc!r}")
     sufixo_estado = "_".join(str(p) for p in partes_estado)
     return f"{chave_base}_{sufixo_estado}_{st.session_state[contador_key]}"
 
@@ -188,9 +207,17 @@ def renderizar_grafico_preco(
     padrao = st.session_state.get(chave_memoria_periodo, periodo_padrao)
     if padrao not in periodos:
         padrao = periodo_padrao if periodo_padrao in periodos else periodos[0]
-    sel_periodo = st.segmented_control(
-        "Período", periodos, default=padrao, label_visibility="collapsed", key=f"{key_prefix}_periodo",
-    )
+    # Mesma defesa de zoom_key() acima (ver docstring dela) - o
+    # st.segmented_control de período é chamado por TODO gráfico do
+    # projeto, então também precisa sobreviver ao mesmo falso-positivo de
+    # contexto de form em escala de suíte completa.
+    try:
+        sel_periodo = st.segmented_control(
+            "Período", periodos, default=padrao, label_visibility="collapsed", key=f"{key_prefix}_periodo",
+        )
+    except (StreamlitInvalidFormCallbackError, StreamlitInvalidLayoutContextError) as exc:
+        print(f"[graficos] st.segmented_control de período recusado (contexto de form espúrio) pra {key_prefix}: {exc!r}")
+        sel_periodo = None
     periodo = sel_periodo or padrao
     st.session_state[chave_memoria_periodo] = periodo
     eh_intraday = periodo in config.PERIODOS_INTRADIARIOS
@@ -247,10 +274,16 @@ def renderizar_grafico_preco(
     # pra não poluir o gráfico de quem só quer ver preço/volume. `st.pills`
     # (mesmo widget já usado pro filtro de SETOR em ui/mercado_tab.py) em
     # vez de 3 checkboxes separadas - mais compacto numa única linha.
-    sel_indicadores = st.pills(
-        "Indicadores técnicos", ["BANDAS DE BOLLINGER", "RSI", "MACD"], selection_mode="multi",
-        default=[], label_visibility="collapsed", key=f"{key_prefix}_indicadores",
-    ) or []
+    # Mesma defesa de zoom_key()/st.segmented_control acima - st.pills
+    # sofre o mesmo falso-positivo de contexto de form em escala.
+    try:
+        sel_indicadores = st.pills(
+            "Indicadores técnicos", ["BANDAS DE BOLLINGER", "RSI", "MACD"], selection_mode="multi",
+            default=[], label_visibility="collapsed", key=f"{key_prefix}_indicadores",
+        ) or []
+    except (StreamlitInvalidFormCallbackError, StreamlitInvalidLayoutContextError) as exc:
+        print(f"[graficos] st.pills de indicadores recusado (contexto de form espúrio) pra {key_prefix}: {exc!r}")
+        sel_indicadores = []
     # len(df) >= 5 (não 0): com poucas barras (ex: início de um papel recém-
     # listado) um indicador de janela 14/20/26 períodos não tem dado
     # suficiente pra dizer nada - mostrar a linha vazia só confundiria.
