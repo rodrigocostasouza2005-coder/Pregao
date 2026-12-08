@@ -1921,6 +1921,15 @@ def _render_potencial_referencias(sinal: dict, alvo_pl, alvo_consenso, preco_atu
         )
 
 
+# Prefixo LITERAL usado por data/coordenador_central/premissas_automaticas.py
+# (função `_bloqueado`) quando bloqueia por FALTA DE DADO real (não por
+# rejeição de modelo - ver TIPO_BLOQUEIO_DADO_AUSENTE lá). Usado só por
+# `_render_valuation_ausente` abaixo pra decidir se vale avisar que o
+# insumo pode já ter voltado a estar disponível - nunca pra mudar nenhum
+# número, só pra explicar um achado real (ver comentário na função).
+_PREFIXO_MOTIVO_DADO_AUSENTE = "Dado(s) real(is) indisponível(is) para montar premissas automáticas"
+
+
 def _render_valuation_ausente(sinal: dict):
     """POR QUE não há preço justo - item 7 do pedido ("Sem dado
     suficiente: 'Valuation indisponível — dados insuficientes para uma
@@ -1958,6 +1967,40 @@ def _render_valuation_ausente(sinal: dict):
             detalhe += f" (falta: {', '.join(faltantes)})"
         linhas.append(f"<b>{html.escape(str(item.get('caminho') or '—'))}</b>: {html.escape(detalhe)}")
     ds.lista_compacta(linhas)
+
+    # Achado real (BPAC11, 2026-12-08 - ver docs/auditoria da missão):
+    # este resumo lê a análise JÁ PERSISTIDA do Comitê (_carregar_comite
+    # nunca dispara execução nova - só leitura), enquanto a seção "Método
+    # aplicável" mais abaixo sempre busca fundamentos FRESCOS
+    # (linha_valuation) no instante da renderização. Quando o bloqueio é
+    # por "dado real indisponível" (não uma rejeição de modelo), o insumo
+    # pode já estar disponível agora - confirmado com rede real pra BPAC11
+    # (2026-12-08): o ROE reportado ausente na análise persistida do
+    # Comitê veio presente e coerente (24,36%, igual ao indicador
+    # fundamentalista da própria tela) numa consulta nova via
+    # linha_valuation, porque o yfinance tem falhas transitórias
+    # conhecidas nesse tipo de chamada (já documentado em
+    # TIPO_BLOQUEIO_DADO_AUSENTE, data/coordenador_central/
+    # premissas_automaticas.py). Isso NUNCA foi um bug de cálculo - os dois
+    # caminhos usam o fundamento que tinham no momento de cada um; o bug
+    # real era a tela não dizer que são dois momentos de consulta
+    # diferentes, fazendo um bloqueio antigo parecer contradizer um
+    # cálculo novo bem-sucedido. Nenhum número é recalculado aqui - só o
+    # texto nomeia os dois momentos.
+    consultado_em = sinal.get("preco_atual_consultado_em")
+    if consultado_em and any(
+        str(item.get("motivo") or "").startswith(_PREFIXO_MOTIVO_DADO_AUSENTE) for item in motivos
+    ):
+        quando = _hora_consulta(consultado_em) or comite_ui.fmt_data(consultado_em)
+        st.markdown(
+            "<div class='v360-nota'>Os bloqueios por \"dado real indisponível\" acima refletem os "
+            f"fundamentos consultados em {html.escape(str(quando))} (quando esta análise do Comitê "
+            "rodou) — a fonte (yfinance) tem falhas transitórias conhecidas nesse tipo de consulta. "
+            "Se a seção \"Método aplicável\" mais abaixo (que sempre busca o dado consultado agora) "
+            "calcular com sucesso, é porque o insumo voltou a estar disponível — não é uma "
+            "contradição entre os dois cálculos, e sim dois momentos de consulta diferentes.</div>",
+            unsafe_allow_html=True,
+        )
 
 
 def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict, perfil: dict | None = None):

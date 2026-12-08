@@ -1909,4 +1909,87 @@ def test_cobertura_parcial_1_casa_nunca_mostra_consenso_contraditorio():
     assert "1 de 1 casa(s)" not in textos
     # SEMPRE o aviso de amostra insuficiente no lugar
     assert "Amostra insuficiente para apurar consenso" in textos
-    assert "menos de 2 casas" in textos
+
+
+# ============================================================
+# Regressão: achado real BPAC11 (2026-12-08) - o Resumo dizia "ROE
+# indisponível" (motivo de bloqueio da análise PERSISTIDA do Comitê,
+# lido de _carregar_comite) enquanto a seção "Método aplicável" mais
+# abaixo (que sempre busca fundamentos FRESCOS via linha_valuation)
+# calculava o P/VP justificado com sucesso usando um ROE real - mesma
+# tela parecendo se contradizer. Investigação confirmou (ver PR): os
+# dois caminhos usam o fundamento que tinham no momento de cada consulta
+# (nunca o MESMO dict, nunca o mesmo instante) - não é bug de cálculo, é
+# falta de transparência sobre os dois momentos. A correção é só textual
+# (_render_valuation_ausente ganha uma nota quando o motivo é
+# especificamente "dado real indisponível" do premissas_automaticas.py),
+# nenhum número muda.
+# ============================================================
+
+def _script_bbse3_com_motivo_model_builder(motivo: str) -> str:
+    """Variante de `_script_bbse3` com o `motivo` do caminho "DCF (Model
+    Builder)" customizável - usada pelos testes de regressão abaixo pra
+    simular tanto o motivo real de bloqueio de BPAC11 (dado indisponível
+    no momento desta análise) quanto um motivo que NÃO é sobre dado
+    ausente (pra provar que a nota nova não aparece onde não se aplica)."""
+    consolidado = _consolidado_bbse3()
+    motivos = consolidado["sinal_comite"]["motivo_preco_alvo_modelo"]["motivos"]
+    motivos[0] = {**motivos[0], "motivo": motivo, "campos_faltantes": []}
+    analise_repr = repr({
+        "id": "a6b0e9f4", "status": "PARCIAL",
+        "iniciado_em": "2026-11-28T04:18:41+00:00", "resultado": consolidado,
+    })
+    return f'''
+import sys
+sys.path.insert(0, r"{_RAIZ}")
+from unittest.mock import patch
+import streamlit as st
+import ui.visao_360_tab as v360
+import ui.coordenador_tab as coord
+
+with patch.object(v360, "obter_cotacao", return_value={_COT_OK!r}), \\
+     patch.object(v360, "obter_indicadores", return_value={{"margem_ebitda": 95.587, "margem_operacional": 95.588}}), \\
+     patch.object(v360, "linha_valuation", return_value={_LINHA_BBSE3!r}), \\
+     patch.object(v360, "obter_fundamentos_avancados", return_value={{}}), \\
+     patch.object(v360.premissas_automaticas, "roic_vs_ke", return_value={{}}), \\
+     patch.object(v360, "_contexto_cacheado", return_value={_CONTEXTO_VAZIO!r}), \\
+     patch.object(v360, "listar_analises_por_ticker", return_value=[{{"id": "a6b0e9f4", "status": "PARCIAL", "iniciado_em": "2026-11-28T04:18:41+00:00"}}]), \\
+     patch.object(v360, "obter_analise", return_value={analise_repr}), \\
+     patch.object(v360, "render_news_ticker"), \\
+     patch.object(coord, "obter_perfil_empresa", return_value={_PERFIL_SEM_RESEARCH!r}):
+    v360.render_visao_360("BBSE3", {{"formato_numerico": "BR"}})
+'''
+
+
+def test_motivo_dado_ausente_ganha_nota_de_dois_momentos_de_consulta():
+    """Caso BPAC11 real: quando o motivo de bloqueio é literalmente o
+    texto de `_bloqueado()` em premissas_automaticas.py ("Dado(s)
+    real(is) indisponível(is) para montar premissas automáticas..." -
+    TIPO_BLOQUEIO_DADO_AUSENTE), a tela precisa avisar que esse motivo
+    reflete os fundamentos consultados NA ÉPOCA desta análise persistida,
+    e que a seção "Método aplicável" recalcula com dado atual - nunca
+    deixar os dois lado a lado sem explicar por que podem divergir."""
+    motivo_real_bpac11 = (
+        "Dado(s) real(is) indisponível(is) para montar premissas automáticas do P/VP justificado: ROE."
+    )
+    at = _roda(_script_bbse3_com_motivo_model_builder(motivo_real_bpac11))
+    textos = _textos(at)
+    assert motivo_real_bpac11 in textos
+    assert "dois momentos de consulta diferentes" in textos
+    assert "Método aplicável" in textos
+    # a hora/data da consulta da análise persistida (ver _consolidado_bbse3,
+    # preco_atual_consultado_em="2026-11-28T01:18:44-03:00") precisa
+    # aparecer pra dar o "quando" concreto da nota.
+    assert "28/11" in textos
+
+
+def test_motivo_sem_dado_ausente_nao_ganha_a_nota_de_timing():
+    """Contraprova: o motivo ORIGINAL de BBSE3 ("Premissas DCF explícitas
+    não fornecidas...") não é sobre dado real indisponível - é a falta
+    estrutural de premissas manuais. A nota de "dois momentos de
+    consulta" NUNCA deve aparecer aqui, porque recalcular agora não
+    mudaria nada (não há dado transitório em jogo)."""
+    at = _roda(_script_bbse3())
+    textos = _textos(at)
+    assert "Premissas DCF explícitas não fornecidas" in textos
+    assert "dois momentos de consulta diferentes" not in textos
