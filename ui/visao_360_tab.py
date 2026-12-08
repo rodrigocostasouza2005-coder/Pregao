@@ -1993,6 +1993,17 @@ def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict, perfil: dict 
             "expectativa Focus de IPCA + crescimento real conservador) - edite se quiser.</div>",
             unsafe_allow_html=True,
         )
+        # Transparência (2026-12-07, Opção 2 de docs/auditoria-pvp-gordon-
+        # bancos-20261207.md): sinaliza quando a SUGESTÃO automática de g
+        # usou o teto macro, não o ROE × (1 − payout) do ano - nunca muda
+        # g_sugerido, só nomeia a origem pro analista entender o número
+        # pré-preenchido antes de editar (ou não) os campos abaixo.
+        if sugestao_pvp.get("g_limitado_por_teto_macro"):
+            st.markdown(
+                "<div class='v360-aviso-confianca'>"
+                f"{html.escape(str(sugestao_pvp.get('texto_g_limitado_por_teto_macro') or ''))}</div>",
+                unsafe_allow_html=True,
+            )
     with st.container(key=f"v360_pvp_{ticker}"):
         colunas = st.columns(2)
         ke = colunas[0].number_input(
@@ -2047,6 +2058,18 @@ def _render_metodo_adequado(ticker: str, linha: dict, prefs: dict, perfil: dict 
             f"{html.escape(str(resultado.get('observacao') or ''))}</div>",
             unsafe_allow_html=True,
         )
+        # Transparência (2026-12-07, Opção 2 de docs/auditoria-pvp-gordon-
+        # bancos-20261207.md): aviso de contexto quando Ke está muito
+        # acima do g usado (ver valuation_setorial.LIMIAR_KE_GAP_G_PP pra
+        # calibração) - NUNCA muda pvp_justo/preco_alvo/upside_pct acima,
+        # só explica o número já calculado, usando o Ke/g EFETIVAMENTE
+        # usados no cálculo (os dos campos acima, editados ou não).
+        if resultado.get("aviso_ke_gap_alto"):
+            st.markdown(
+                "<div class='v360-aviso-confianca'>"
+                f"{html.escape(str(resultado.get('aviso_ke_gap_texto') or ''))}</div>",
+                unsafe_allow_html=True,
+            )
     return True
 
 
