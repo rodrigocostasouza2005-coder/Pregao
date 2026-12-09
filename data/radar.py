@@ -373,9 +373,13 @@ def valuation_radar(tickers: tuple) -> list:
 
 @st.cache_data(ttl=_TTL_AGREGACAO, show_spinner=False)
 def comparaveis_setor(ticker: str, minimo_pares: int = 3) -> dict:
-    """Mediana de P/L, P/VP e dividend yield entre os PARES do mesmo
+    """Mediana de P/L, P/VP, dividend yield e ROE entre os PARES do mesmo
     setor (universo = config.IBOVESPA_SETORES, 150 papéis - Ibovespa +
-    expansão IBrA de 2026-12-07, ver config.py) -
+    expansão IBrA de 2026-12-07, ver config.py) - roe_mediana adicionada
+    em 2026-12-08 (auditoria docs/auditoria-fallback-pl-setorial-20261208.md)
+    pra permitir o fallback de P/L setorial em _parecer_valuation cruzar o
+    sinal de prêmio/desconto contra rentabilidade, sem nenhuma chamada de
+    rede nova (obter_indicadores já retornava "roe" pra cada par) -
     chamado SÓ quando o usuário pede explicitamente (botão/expander),
     nunca no primeiro render do Valuation Radar (evita N consultas
     yfinance em cascata). Cada métrica só reporta mediana se houver pelo
@@ -386,7 +390,7 @@ def comparaveis_setor(ticker: str, minimo_pares: int = 3) -> dict:
     if not setor:
         return {"setor": None, "pares_considerados": 0, "insuficiente": True, "motivo": "ticker sem setor cadastrado"}
     pares = [t for t, s in config.IBOVESPA_SETORES.items() if s == setor and t != ticker]
-    valores_pl, valores_pvp, valores_dy = [], [], []
+    valores_pl, valores_pvp, valores_dy, valores_roe = [], [], [], []
     # ThreadPoolExecutor (achado real, auditoria de performance de
     # navegacao 2026-11-26): setores grandes (ex: "Energia Elétrica", 11
     # papeis) faziam ate' 10 chamadas SEQUENCIAIS de obter_indicadores
@@ -411,9 +415,14 @@ def comparaveis_setor(ticker: str, minimo_pares: int = 3) -> dict:
             valores_pvp.append(ind["pvp"])
         if ind.get("dividend_yield") is not None:
             valores_dy.append(ind["dividend_yield"])
+        if ind.get("roe") is not None:
+            valores_roe.append(ind["roe"])
 
     resultado = {"setor": setor, "pares_considerados": len(pares), "insuficiente": False}
-    for chave, valores in (("pl_mediana", valores_pl), ("pvp_mediana", valores_pvp), ("dy_mediana", valores_dy)):
+    for chave, valores in (
+        ("pl_mediana", valores_pl), ("pvp_mediana", valores_pvp),
+        ("dy_mediana", valores_dy), ("roe_mediana", valores_roe),
+    ):
         resultado[chave] = median(valores) if len(valores) >= minimo_pares else None
         resultado[f"{chave}_n"] = len(valores)
     if all(resultado[c] is None for c in ("pl_mediana", "pvp_mediana", "dy_mediana")):
