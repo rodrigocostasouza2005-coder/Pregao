@@ -19,10 +19,36 @@ por Rodrigo - nunca um número ad-hoc por ticker.
 
 MÉTODO (decidido por Rodrigo, não escolhido por este agente)
 --------------------------------------------------------------
-1. Rf (taxa livre de risco): vértice de 5 anos (1260 dias úteis = 252×5,
-   mesmo horizonte da projeção explícita do DCF) da curva prefixada
-   ANBIMA (data/macro.py:obter_curva_pre) - interpola linearmente entre
-   os 2 vértices mais próximos quando 1260 não existir exatamente no dia.
+1. Rf (taxa livre de risco): NORMALIZADA, não a curva ANBIMA à vista
+   (mudança de 2026-12-09, decisão explícita do Rodrigo - ver
+   docs/auditoria-pvp-gordon-bancos-20261207.md e a PR desta missão).
+   Até 2026-12-09, Rf era o vértice de 5 anos (1260 dias úteis) da curva
+   prefixada ANBIMA À VISTA (data/macro.py:obter_curva_pre) - um número
+   que reflete o ciclo de juros de HOJE (inclusive aperto monetário
+   temporário, ~14,6% a.a. em 2026-12-09) usado como taxa de desconto de
+   um modelo de PERPETUIDADE (o MESMO Ke desconta os 5 anos explícitos
+   do DCF E o valor terminal - e o P/VP Gordon é 100% perpetuidade, sem
+   período explícito nenhum). Isso é inconsistente por desenho: trata o
+   patamar cíclico de hoje como válido pra sempre, produzindo Ke
+   estruturalmente entre 20-28% pra qualquer banco testado (gap de
+   15-21 p.p. contra o teto de crescimento perpétuo ~6,9%) mesmo quando
+   todo o resto do modelo (beta, ROE, teto macro) está correto.
+   Investigada e DESCARTADA a opção de suavizar com uma média histórica
+   de vários anos da própria curva ANBIMA: o endpoint (obter_curva_pre)
+   só mantém ~1 semana de histórico "rolante", sem parâmetro pra pedir
+   mais - não havia dado real pra calcular essa média.
+   Usada em vez disso: Rf normalizada = (1 + IPCA Focus esperado) ×
+   (1 + config.TAXA_REAL_NEUTRA_BCB) − 1 - mesma convenção de Fisher já
+   usada pro teto macro de crescimento (item 6 abaixo), com a taxa de
+   juros real neutra que o PRÓPRIO Banco Central do Brasil declara no
+   cenário de referência do seu Relatório de Política Monetária (RPM) -
+   ver docstring de config.py:TAXA_REAL_NEUTRA_BCB pra fonte/calibração
+   completas. A curva ANBIMA à vista (_rf_5anos) continua calculada só
+   como DIAGNÓSTICO/contexto (nunca mais bloqueia nem alimenta o Ke) -
+   ver _rf_normalizada/contexto_macro. UMA ÚNICA Rf/Ke (não duas) é usada
+   pros 5 anos explícitos e pra perpetuidade do DCF - decisão documentada
+   na PR desta missão (simplicidade/padrão de mercado, e porque o P/VP
+   Gordon não tem período explícito pra justificar uma segunda taxa).
 2. Beta: já calculado localmente por data/prices.py:_calcular_beta
    (cov/var de retornos semanais vs. índice, 2 anos) - não recriado aqui,
    só lido do dict de fundamentos (`fundamentos["beta"]`).
@@ -184,14 +210,25 @@ def _bloqueado(motivo: str, moeda=None, data_base=None, tipo: str = TIPO_BLOQUEI
 
 
 def _rf_5anos() -> dict:
-    """Taxa livre de risco: vértice da curva prefixada ANBIMA mais próximo
-    de 5 anos (1260 dias úteis). Interpola linearmente entre os 2 vértices
+    """Rf À VISTA: vértice da curva prefixada ANBIMA mais próximo de 5
+    anos (1260 dias úteis). Interpola linearmente entre os 2 vértices
     mais próximos quando 1260 não existir exatamente; usa o vértice
     extremo quando 1260 cair fora do range publicado (a curva da ANBIMA
     tem poucos vértices padronizados - ver docstring de
     data/macro.py:obter_curva_pre). Retorna sempre
     {'valor' (decimal) ou None, 'vertice_dias_uteis', 'data_referencia',
-    'motivo' (None quando deu certo)}."""
+    'motivo' (None quando deu certo)}.
+
+    DESDE 2026-12-09 (missão "normalizar Rf de perpetuidade"): este
+    número NÃO alimenta mais o Ke automático (ver _rf_normalizada abaixo)
+    - fica só como DIAGNÓSTICO/contexto (contexto_macro, Macro Analyst em
+    pareceres.py:_parecer_macro, _diagnostico de montar_premissas_dcf/
+    montar_premissas_pvp_gordon) pra mostrar o ciclo de juros atual ao
+    lado da Rf normalizada usada de fato. Por isso NUNCA bloqueia mais
+    montar_premissas_dcf/montar_premissas_pvp_gordon quando a ANBIMA
+    falha (só _rf_normalizada/_ipca_prospectivo bloqueiam) - efeito
+    colateral positivo: o Ke automático ficou menos dependente de uma
+    fonte externa a mais."""
     df = macro.obter_curva_pre()
     if df is None or df.empty:
         return {"valor": None, "vertice_dias_uteis": None, "data_referencia": None,
@@ -239,6 +276,28 @@ def _ipca_prospectivo() -> dict:
     linha_alvo = df[df["ano_referencia"] == ano_alvo]
     linha = linha_alvo.iloc[0] if not linha_alvo.empty else df.sort_values("ano_referencia").iloc[0]
     return {"valor": float(linha["mediana_pct"]) / 100, "ano_referencia": int(linha["ano_referencia"]), "motivo": None}
+
+
+def _rf_normalizada(ipca_decimal) -> dict:
+    """Rf NORMALIZADA (nominal) - a Rf que alimenta o Ke automático desde
+    2026-12-09 (ver docstring do módulo, item 1, e config.py:
+    TAXA_REAL_NEUTRA_BCB pra fonte/calibração completas). Fisher:
+    (1 + IPCA Focus esperado) × (1 + TAXA_REAL_NEUTRA_BCB) − 1 - MESMA
+    convenção já usada por _g_teto_macro pro crescimento perpétuo, troca
+    só o "crescimento real conservador" (CRESCIMENTO_REAL_TETO_PADRAO,
+    escolha do projeto) pela taxa de juros real neutra que o PRÓPRIO
+    Banco Central do Brasil declara no cenário de referência do seu
+    Relatório de Política Monetária. Reaproveita o MESMO ipca_decimal já
+    buscado por _ipca_prospectivo() - zero fonte de dado nova, zero
+    chamada de rede extra.
+
+    Retorna {'valor' (decimal) ou None, 'motivo' (None quando deu
+    certo)} - só falha quando ipca_decimal é None (IPCA Focus
+    indisponível); nunca depende da curva ANBIMA à vista (_rf_5anos)."""
+    if ipca_decimal is None:
+        return {"valor": None,
+                "motivo": "Expectativa Focus de IPCA indisponível para normalizar a Rf de perpetuidade."}
+    return {"valor": (1 + ipca_decimal) * (1 + config.TAXA_REAL_NEUTRA_BCB) - 1, "motivo": None}
 
 
 def _ke_capm(beta, rf):
@@ -307,10 +366,20 @@ def texto_g_limitado_por_teto_macro(g_roe, teto) -> str | None:
     )
 
 
-def _fonte_capm_e_g(rf_info, ipca_info, extra: str) -> str:
+def _fonte_capm_e_g(rf_info, ipca_info, extra: str, rf_vista_info=None) -> str:
+    """rf_info aqui é a Rf NORMALIZADA (a que de fato alimenta o Ke desde
+    2026-12-09 - ver docstring do módulo). rf_vista_info (opcional) é a
+    curva ANBIMA à vista (_rf_5anos) - citada só como contexto quando
+    disponível, nunca como a Rf usada no cálculo."""
+    vista_txt = (
+        f" (curva ANBIMA à vista hoje: {rf_vista_info['valor']:.2%} a.a., vértice "
+        f"{rf_vista_info['vertice_dias_uteis']} dias úteis — contexto, não usada no Ke)"
+        if rf_vista_info and rf_vista_info.get("valor") is not None else ""
+    )
     return (
-        f"Automático — Ke via CAPM (Rf: curva prefixada ANBIMA, vértice "
-        f"{rf_info['vertice_dias_uteis']} dias úteis, {rf_info['data_referencia']}; Beta: PREGÃO "
+        f"Automático — Ke via CAPM (Rf: NORMALIZADA = (1 + IPCA Focus {ipca_info['ano_referencia']}) × "
+        f"(1 + {config.TAXA_REAL_NEUTRA_BCB:.2%} taxa de juros real neutra, {config.TAXA_REAL_NEUTRA_BCB_FONTE}, "
+        f"{config.TAXA_REAL_NEUTRA_BCB_DATA_BASE}) − 1 = {rf_info['valor']:.2%}{vista_txt}; Beta: PREGÃO "
         "(covariância/variância de retornos semanais vs. índice de referência, 2 anos — "
         f"data/prices.py:_calcular_beta); ERP: {config.ERP_BRASIL_FONTE}, {config.ERP_BRASIL_DATA_BASE}); "
         "g sustentável automático = mín(ROE × (1 − payout), Focus IPCA "
@@ -355,12 +424,17 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
     elif not moeda_compativel:
         faltantes.append("moeda compatível entre cotação e fundamentos")
 
-    rf_info = _rf_5anos()
-    if rf_info["motivo"]:
-        return _bloqueado(rf_info["motivo"], moeda, consultado_em)
     ipca_info = _ipca_prospectivo()
     if ipca_info["motivo"]:
         return _bloqueado(ipca_info["motivo"], moeda, consultado_em)
+    # rf_vista_info (curva ANBIMA à vista) é só DIAGNÓSTICO/contexto desde
+    # 2026-12-09 - nunca bloqueia mais e nunca alimenta o Ke (ver
+    # docstring de _rf_5anos/_rf_normalizada). rf_info abaixo é a Rf
+    # NORMALIZADA, a que de fato entra no CAPM.
+    rf_vista_info = _rf_5anos()
+    rf_info = _rf_normalizada(ipca_info["valor"])
+    if rf_info["motivo"]:
+        return _bloqueado(rf_info["motivo"], moeda, consultado_em)
     if faltantes:
         return _bloqueado(
             "Dado(s) real(is) indisponível(is) para montar premissas automáticas do DCF: "
@@ -439,7 +513,7 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
         "moeda": moeda,
         "origem_divida_liquida": "Automático — zero por decisão metodológica (ver fonte_premissas)",
         "fonte_divida_liquida": None,
-        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, fonte_extra),
+        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, fonte_extra, rf_vista_info),
         "data_base": str(consultado_em or ""),
         "motivo_bloqueio": None,
         "tipo_bloqueio": None,
@@ -456,7 +530,12 @@ def montar_premissas_dcf(ticker: str, fundamentos: dict | None) -> dict:
             # growth, ver docstring de valuation_setorial.py.
             "receita_yoy_pct": _num(fundamentos.get("receita_yoy_pct")),
             "ipca_ano_referencia": ipca_info["ano_referencia"],
-            "rf_vertice_dias_uteis": rf_info["vertice_dias_uteis"],
+            # rf_vista_anbima/rf_vista_vertice_dias_uteis (2026-12-09,
+            # missão "normalizar Rf de perpetuidade"): curva ANBIMA à
+            # vista, só DIAGNÓSTICO - "rf"/"ke" acima já são os valores
+            # NORMALIZADOS de fato usados no CAPM (ver _rf_normalizada).
+            "rf_vista_anbima": rf_vista_info.get("valor"),
+            "rf_vista_vertice_dias_uteis": rf_vista_info.get("vertice_dias_uteis"),
         },
     }
 
@@ -489,12 +568,17 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
     if vpa is None:
         faltantes.append("valor patrimonial por ação (cotação ÷ P/VP)")
 
-    rf_info = _rf_5anos()
-    if rf_info["motivo"]:
-        return _bloqueado(rf_info["motivo"], moeda, consultado_em)
     ipca_info = _ipca_prospectivo()
     if ipca_info["motivo"]:
         return _bloqueado(ipca_info["motivo"], moeda, consultado_em)
+    # rf_vista_info (curva ANBIMA à vista) é só DIAGNÓSTICO/contexto desde
+    # 2026-12-09 - nunca bloqueia mais e nunca alimenta o Ke (ver
+    # docstring de _rf_5anos/_rf_normalizada). rf_info abaixo é a Rf
+    # NORMALIZADA, a que de fato entra no CAPM.
+    rf_vista_info = _rf_5anos()
+    rf_info = _rf_normalizada(ipca_info["valor"])
+    if rf_info["motivo"]:
+        return _bloqueado(rf_info["motivo"], moeda, consultado_em)
     if faltantes:
         return _bloqueado(
             "Dado(s) real(is) indisponível(is) para montar premissas automáticas do P/VP justificado: "
@@ -528,7 +612,7 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
         "g": g_base,
         "vpa": vpa,
         "moeda": moeda,
-        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, fonte_extra_pvp),
+        "fonte_premissas": _fonte_capm_e_g(rf_info, ipca_info, fonte_extra_pvp, rf_vista_info),
         "data_base": str(consultado_em or ""),
         "tipo_bloqueio": None,
         "motivo_bloqueio": None,
@@ -540,7 +624,11 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
             "beta": beta, "rf": rf_info["valor"], "erp": config.ERP_BRASIL, "ke": ke,
             "payout": payout, "g_roe": g_info["g_roe"], "g_teto": g_info["teto"],
             "ipca_ano_referencia": ipca_info["ano_referencia"],
-            "rf_vertice_dias_uteis": rf_info["vertice_dias_uteis"],
+            # rf_vista_anbima/rf_vista_vertice_dias_uteis: ver mesma nota
+            # em montar_premissas_dcf acima (curva ANBIMA à vista, só
+            # diagnóstico, não alimenta "rf"/"ke" acima).
+            "rf_vista_anbima": rf_vista_info.get("valor"),
+            "rf_vista_vertice_dias_uteis": rf_vista_info.get("vertice_dias_uteis"),
         },
     }
 
@@ -568,7 +656,9 @@ def roic_vs_ke(roic_pct, beta) -> dict:
     Retorna {'roic_pct', 'ke_pct', 'diferenca_pp', 'rotulo_ke', 'motivo'}
     - 'motivo' é None quando os dois números existem; caso contrário
     explica qual dos dois está ausente (ROIC trimestral da CVM ou Ke -
-    que por sua vez depende de beta e da curva ANBIMA, ver _rf_5anos)."""
+    que por sua vez depende de beta e da Rf normalizada, ver
+    _rf_normalizada; desde 2026-12-09 não depende mais da curva ANBIMA à
+    vista)."""
     ke_info = contexto_macro(beta)
     ke_decimal = ke_info.get("ke_ticker")
     roic_num = _num(roic_pct)
@@ -577,7 +667,7 @@ def roic_vs_ke(roic_pct, beta) -> dict:
         if roic_num is None:
             partes_ausentes.append("ROIC trimestral (CVM)")
         if ke_decimal is None:
-            partes_ausentes.append("Ke/CAPM (beta ou curva de juros ANBIMA indisponível)")
+            partes_ausentes.append("Ke/CAPM (beta ou expectativa Focus de IPCA indisponível)")
         return {
             "roic_pct": roic_num, "ke_pct": None, "diferenca_pp": None,
             "rotulo_ke": _ROTULO_KE_NAO_WACC,
@@ -610,20 +700,27 @@ def contexto_macro(beta=None) -> dict:
     beta (o contexto macro em si - rf/ipca/teto - não depende de ticker
     nenhum, é o MESMO pra qualquer empresa consultada no mesmo instante).
 
-    Retorna {'rf', 'ipca', 'erp', 'erp_fonte', 'crescimento_real_teto',
-    'teto_crescimento_perpetuo', 'beta_ticker', 'ke_ticker'} - 'rf'/'ipca'
-    são os dicts crus de _rf_5anos()/_ipca_prospectivo() (com 'motivo'
-    quando a fonte falhou), nunca resumidos/arredondados aqui."""
+    Retorna {'rf', 'rf_normalizada', 'ipca', 'erp', 'erp_fonte',
+    'crescimento_real_teto', 'teto_crescimento_perpetuo', 'beta_ticker',
+    'ke_ticker'} - 'rf' é a curva ANBIMA à vista (_rf_5anos, só contexto
+    desde 2026-12-09 - ver docstring da função); 'rf_normalizada' é a Rf
+    que DE FATO alimenta 'ke_ticker' (mesma usada por montar_premissas_
+    dcf/montar_premissas_pvp_gordon - ver _rf_normalizada). 'rf'/'ipca'/
+    'rf_normalizada' são os dicts crus de _rf_5anos()/_ipca_prospectivo()/
+    _rf_normalizada() (com 'motivo' quando a fonte falhou), nunca
+    resumidos/arredondados aqui."""
     rf_info = _rf_5anos()
     ipca_info = _ipca_prospectivo()
+    rf_normalizada_info = _rf_normalizada(ipca_info.get("valor"))
     teto_info = _g_teto_macro(ipca_info.get("valor")) if ipca_info.get("valor") is not None else {"teto": None}
     beta_num = _num(beta)
     ke_ticker = (
-        _ke_capm(beta_num, rf_info.get("valor"))
-        if beta_num is not None and rf_info.get("valor") is not None else None
+        _ke_capm(beta_num, rf_normalizada_info.get("valor"))
+        if beta_num is not None and rf_normalizada_info.get("valor") is not None else None
     )
     return {
         "rf": rf_info,
+        "rf_normalizada": rf_normalizada_info,
         "ipca": ipca_info,
         "erp": config.ERP_BRASIL,
         "erp_fonte": config.ERP_BRASIL_FONTE,

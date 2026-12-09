@@ -432,6 +432,61 @@ ERP_BRASIL_METODOLOGIA = (
     "aprovar uma atualização."
 )
 
+# --- Taxa de juros real neutra (Rf NORMALIZADA pro CAPM de perpetuidade) -
+# missão "normalizar Rf de perpetuidade" (2026-12-09, decisão explícita do
+# Rodrigo). CAUSA RAIZ que esta constante corrige (ver docs/auditoria-pvp-
+# gordon-bancos-20261207.md): até esta missão, Ke automático usava o
+# vértice de 5 anos da curva prefixada ANBIMA À VISTA (premissas_
+# automaticas.py:_rf_5anos) como Rf - um número que reflete o ciclo de
+# juros HOJE (incl. aperto monetário temporário, ~14,6% a.a. em
+# 2026-12-09), usado como taxa de desconto de um modelo de PERPETUIDADE
+# (DCF: mesmo Ke desconta os 5 anos explícitos E o valor terminal; P/VP
+# Gordon: 100% perpetuidade, sem período explícito nenhum) - inconsistente
+# por desenho: tratava o patamar cíclico de hoje como válido pra sempre.
+# Isso produzia Ke estruturalmente entre 20-28% pra qualquer banco (gap de
+# 15-21 p.p. contra o teto de crescimento perpétuo ~6,9%), mesmo quando o
+# modelo em si (beta, ROE, teto macro) estava correto - achado confirmado
+# com dado real em 6 bancos/seguradoras na auditoria de 2026-12-07.
+#
+# INVESTIGAÇÃO (2026-12-09, antes de implementar): testada a opção de
+# suavizar a Rf com uma MÉDIA histórica de vários anos da própria curva
+# ANBIMA (data/macro.py:obter_curva_pre) - descartada por FALTA DE DADO
+# REAL: o endpoint ANBIMA ETTJ só mantém uma janela "rolante" de ~5-6
+# pregões (~1 semana) de histórico; não há parâmetro nesse form pra pedir
+# histórico mais longo (confirmado lendo a docstring de obter_curva_pre,
+# que já documentava essa limitação de outra investigação). Não dava pra
+# calcular uma média real de "vários anos" sem inventar dado.
+#
+# FONTE REAL usada em vez disso: a taxa de juros real neutra que o PRÓPRIO
+# Banco Central do Brasil declara no cenário de referência do seu
+# Relatório de Política Monetária (RPM, trimestral) - "O BC também
+# trabalha com uma taxa de juros real neutra de 5%", valor ESTÁVEL nos RPMs
+# de 2026-Q1 (março), 2026-Q2 (junho) e 2026-Q3 (24/09/2026) - não é um
+# número de um único trimestre nem citação de notícia isolada. Mesmo
+# espírito de ERP_BRASIL acima: constante externa, documentada, aprovada
+# por Rodrigo 1x, NUNCA recalculada por ticker. (Como referência cruzada,
+# não usada na constante: a Instituição Fiscal Independente do Senado,
+# nota técnica nº 63/dez-2026, agrega 25 medidas alternativas de juro
+# neutro e encontra mediana ~6,1-6,2% - a posição OFICIAL do BC em 5,00% é
+# a mais conservadora/baixa do conjunto, o que já reduz o risco de Ke sair
+# artificialmente baixo.)
+#
+# USO: Rf normalizada (nominal) = (1 + IPCA Focus esperado) × (1 +
+# TAXA_REAL_NEUTRA_BCB) − 1 - MESMA convenção de Fisher já usada pro teto
+# macro de crescimento perpétuo (CRESCIMENTO_REAL_TETO_PADRAO abaixo),
+# reaproveitando o MESMO IPCA Focus já buscado (zero fonte de dado nova,
+# zero chamada de rede extra). Ver premissas_automaticas.py:_rf_normalizada.
+# Ke automático passa a usar essa Rf normalizada, não mais a curva ANBIMA
+# à vista - decisão de usar UMA ÚNICA taxa (não duas) pros 5 anos
+# explícitos e pra perpetuidade do DCF, documentada na PR desta missão.
+TAXA_REAL_NEUTRA_BCB = 0.05
+TAXA_REAL_NEUTRA_BCB_FONTE = (
+    "Banco Central do Brasil - Relatório de Política Monetária (RPM), cenário de referência"
+)
+TAXA_REAL_NEUTRA_BCB_DATA_BASE = (
+    "5,00% a.a., estável nos RPMs de 2026-Q1 (março), 2026-Q2 (junho) e 2026-Q3 (24/09/2026)"
+)
+
 # --- Crescimento real (acima da inflação) usado como piso do teto macro
 # de crescimento sustentável automático (ver premissas_automaticas.py) -
 # ESCOLHA CONSERVADORA DOCUMENTADA, não um dado calculado: estimativas de
