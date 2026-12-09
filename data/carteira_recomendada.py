@@ -111,6 +111,7 @@ para a UI (Agente A) consumir (aba nova em ui/navegacao.py, área
   "universo_elegivel": 14,     # quantas tinham sinal=COMPRA e dado suficiente
 }
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
 TABELA_ITENS = "carteira_recomendada_itens"
@@ -471,13 +472,32 @@ def montar_carteira_recomendada(
     n = len(selecionados)
     peso_igual = min(peso_maximo_pct, 100.0 / n) if n else 0.0
 
+    # liquidez de TODOS os selecionados em PARALELO (achado real da
+    # auditoria de performance de navegação, 2026-12-08/09): cada
+    # _liquidez(ticker) é 1 chamada de rede independente (yfinance,
+    # via data/prices.py:obter_cotacao) - buscar uma POR ticker em
+    # sequência dentro do loop abaixo somava o tempo de todas (medido:
+    # ~2,2s cada, 4 tickers = ~8,9s em sequência, cache-miss); mesma
+    # técnica já usada em data/radar.py:comparaveis_setor e
+    # app.py:_painel_comparativo_watchlist (ThreadPoolExecutor pra N
+    # chamadas de rede independentes) - zero mudança de dado, só a
+    # forma de buscar.
+    liquidez_por_ticker = {}
+    if incluir_liquidez and selecionados:
+        tickers_selecionados = [sinal["ticker"] for sinal, _setor in selecionados]
+        with ThreadPoolExecutor(max_workers=len(tickers_selecionados)) as executor:
+            liquidez_por_ticker = dict(zip(
+                tickers_selecionados,
+                executor.map(lambda t: _liquidez(t, provedor_cotacao), tickers_selecionados),
+            ))
+
     itens = []
     diversificacao = {}
     for sinal, setor in selecionados:
         ticker = sinal["ticker"]
         preco_alvo, metodo = _preco_alvo_e_metodo(sinal)
         cenarios = _cenarios(sinal.get("preco_atual"), preco_alvo, sinal.get("preco_alvo_pl_setorial"))
-        liquidez = _liquidez(ticker, provedor_cotacao) if incluir_liquidez else None
+        liquidez = liquidez_por_ticker.get(ticker)
         item = {
             "ticker": ticker,
             "setor": setor,
