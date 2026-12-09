@@ -80,6 +80,52 @@ def _variacao(metricas, chave):
     return _numero((metricas.get(chave) or {}).get("yoy_variacao_pct"))
 
 
+# ============================================================
+# Fix B (2026-12-08, docs/auditoria-fallback-pl-setorial-20261208.md,
+# achado do BPAC11): blindagem LOCAL do fallback mecânico de P/L
+# setorial (_parecer_valuation, alvo_proprio abaixo) contra um `pl`
+# (P/L trailing do yfinance) corrompido na fonte.
+#
+# Identidade contábil exata (não aproximação): P/VP = P/L × ROE, porque
+# P/VP = Preço/VPA = (Preço/EPS) × (EPS/VPA) = P/L × ROE (ROE =
+# Lucro/Patrimônio = EPS/VPA). O PREGÃO já busca `pvp` (priceToBook) e
+# `roe` (returnOnEquity) de forma independente do `pl` (trailingPE) no
+# mesmo fundamentos/obter_indicadores - então a identidade serve de
+# checagem cruzada sem nenhuma chamada de rede nova.
+#
+# LIMIAR_PVP_IMPLICITO_DESVIO_REL calibrado com dado real em 2026-12-08
+# (rede real, yfinance, desvio_rel = |pl*roe - pvp| / pvp):
+#   ITUB4 3,0% · ABCB4 2,7% · WEGE3 4,6% · LREN3 4,8% · BMGB4 6,0% ·
+#   BRSR6 7,8% · RADL3 9,2% · TOTS3 9,2% · PINE4 8,9% · BBDC4 11,0%
+#   (10 tickers saudáveis testados, nenhum passou de 11%) · SANB11 70,9%
+#   (o maior desvio saudável medido - unit com estrutura societária
+#   combinada, mas ainda assim claramente separado do caso corrompido) ·
+#   BPAC11 88,5x de P/L: 564,4% (caso real corrompido, ver item 5 da
+#   auditoria - trailingEps do yfinance ~10x inconsistente com o próprio
+#   netIncomeToCommon/sharesOutstanding e forwardEps do MESMO provedor).
+#   200% (2,0x) fica entre os dois, longe de ambas as pontas: ~2,8x
+#   acima do maior desvio saudável (SANB11) e ~2,8x abaixo do caso
+#   corrompido (BPAC11) - simétrico em escala logarítmica.
+#
+# NUNCA usado em nenhum outro lugar do sistema - o `pl` cru exibido em
+# qualquer outro indicador/tela continua o valor cru do yfinance, sem
+# alteração. Só desativa o uso de `pl` DENTRO deste fallback específico.
+LIMIAR_PVP_IMPLICITO_DESVIO_REL = 2.0
+
+
+def _pl_suspeito_por_pvp_roe(pl, roe_pct, pvp, limiar: float = LIMIAR_PVP_IMPLICITO_DESVIO_REL):
+    """(suspeito: bool, pvp_implicito, desvio_rel) comparando o `pl`
+    (P/L trailing) contra `pvp` (P/VP) e `roe_pct` (ROE em pontos
+    percentuais, mesma convenção de fundamentos.get("roe")) da MESMA
+    ação, pela identidade P/VP = P/L × ROE. (False, None, None) quando
+    falta algum dos 3 números - nunca inventa suspeita sem dado real."""
+    if pl is None or pl <= 0 or roe_pct is None or pvp is None or pvp <= 0:
+        return False, None, None
+    pvp_implicito = pl * (roe_pct / 100.0)
+    desvio_rel = abs(pvp_implicito - pvp) / pvp
+    return desvio_rel > limiar, pvp_implicito, desvio_rel
+
+
 def _montar_tese(vies, positivos, negativos, fatos):
     if vies == "POSITIVO":
         abertura = "Leitura construtiva: "
@@ -369,25 +415,76 @@ def _parecer_valuation(dados, comparador, research=None):
     moeda = fundamentos.get("moeda") or "R$"
     pl = _numero(fundamentos.get("pl"))
     pl_setor = _numero(setorial.get("pl_mediana"))
+    roe = _numero(fundamentos.get("roe"))
+    roe_setor = _numero(setorial.get("roe_mediana"))
+    pvp_proprio = _numero(fundamentos.get("pvp"))
     premissas_dcf = dados.get("premissas_dcf") or fundamentos.get("premissas_dcf")
     dcf = calcular_dcf(premissas_dcf, preco_atual=preco)
     dcf_base = ((dcf.get("cenarios") or {}).get("base") or {}) if dcf.get("disponivel") else {}
     alvo_dcf = _numero(dcf_base.get("preco_alvo"))
     upside_dcf = _numero(dcf_base.get("upside_pct"))
 
+    # Fix B (2026-12-08, ver _pl_suspeito_por_pvp_roe acima e docs/
+    # auditoria-fallback-pl-setorial-20261208.md item 5, achado real do
+    # BPAC11): antes de usar `pl` no fallback mecânico abaixo, valida
+    # contra P/VP e ROE da própria ação pela identidade contábil P/VP =
+    # P/L × ROE. Só desativa `pl` DENTRO deste fallback - `pl` continua
+    # exibido cru (sem alteração) em qualquer outro lugar do sistema.
+    pl_suspeito, pvp_implicito_pl, desvio_pl_pvp_roe = _pl_suspeito_por_pvp_roe(pl, roe, pvp_proprio)
+
     # Estimativa relativa simples: mantém o lucro por ação implícito
     # constante e aplica a mediana setorial de P/L. Não é DCF nem target
-    # de research; só existe com preço, P/L positivo e amostra setorial.
+    # de research; só existe com preço, P/L positivo e amostra setorial,
+    # e com o `pl` validado contra P/VP/ROE (Fix B, `not pl_suspeito`).
     alvo_proprio = (preco * pl_setor / pl) if (
         preco is not None and preco > 0 and pl is not None and pl > 0
-        and pl_setor is not None and pl_setor > 0
+        and pl_setor is not None and pl_setor > 0 and not pl_suspeito
     ) else None
     upside_proprio = ((alvo_proprio / preco) - 1) * 100 if alvo_proprio is not None else None
     upside_research = ((mediana_research / preco) - 1) * 100 if (
         mediana_research is not None and preco is not None and preco > 0
     ) else None
 
-    pros, contras = [], []
+    pros, contras, limitacoes = [], [], []
+    if pl_suspeito:
+        pl_implicito_por_pvp_roe = (pvp_proprio / (roe / 100.0)) if roe else None
+        trecho_pl_implicito = (
+            f"o P/L implícito seria ~{pl_implicito_por_pvp_roe:.1f}x"
+            if pl_implicito_por_pvp_roe is not None
+            else f"o P/VP implícito pelo P/L informado seria ~{pvp_implicito_pl:.1f}x"
+        )
+        texto_pl_suspeito = (
+            f"P/L informado pela fonte ({pl:.1f}x) foi descartado deste fallback mecânico: é "
+            f"internamente inconsistente com o P/VP ({pvp_proprio:.2f}x) e o ROE ({roe:.1f}%) da "
+            f"própria ação — pela identidade contábil P/VP = P/L × ROE, {trecho_pl_implicito} "
+            f"(desvio de {desvio_pl_pvp_roe * 100:.0f}% frente ao P/VP informado, acima do limiar de "
+            f"referência de {LIMIAR_PVP_IMPLICITO_DESVIO_REL * 100:.0f}%). Estimativa por P/L setorial "
+            "indisponível para este ticker; o P/L cru continua mostrado normalmente em outros "
+            "indicadores, sem alteração - esta é uma blindagem local só deste fallback específico."
+        )
+        limitacoes.append(texto_pl_suspeito)
+        contras.append(texto_pl_suspeito)
+    # Fix A (2026-12-08, docs/auditoria-fallback-pl-setorial-20261208.md
+    # itens 1/3/7/8): o fallback mecânico abaixo só roda quando o DCF
+    # automático não produz alvo_dcf (ver alvo_principal mais abaixo) e,
+    # por desenho, nunca pondera por ROE/qualidade - só preço, P/L
+    # próprio e P/L mediano do setor. Confirmado com dado real (auditoria
+    # acima): PINE4 (ROE 41,98%, o maior do grupo testado) ganha COMPRA
+    # só porque seu P/L está baixo; ITUB4/WEGE3 (ROE bom/excelente, não
+    # bancos no caso de WEGE3) levam VENDA pelo motivo espelhado. Quando
+    # ROE próprio e ROE mediano do setor (novo roe_mediana, ver
+    # data/radar.py:comparaveis_setor) estão disponíveis E contradizem a
+    # leitura do P/L (prêmio com ROE >= mediana, ou desconto com ROE <=
+    # mediana), o prêmio/desconto é plausivelmente qualidade/fundamento,
+    # não sobrepreço/pechincha (possível value trap) - rebaixa só a
+    # CONFIANÇA do rótulo. NUNCA recalcula alvo_proprio/upside_proprio/
+    # preco_alvo/upside_pct - os mesmos números de sempre.
+    pl_setorial_decide = alvo_dcf is None
+    roe_contradiz_pl_setorial = (
+        pl_setorial_decide and upside_proprio is not None
+        and roe is not None and roe_setor is not None
+        and ((upside_proprio <= -10 and roe >= roe_setor) or (upside_proprio >= 10 and roe <= roe_setor))
+    )
     if upside_proprio is not None:
         if upside_proprio >= 10:
             vies = "DESCONTO RELATIVO"
@@ -398,6 +495,23 @@ def _parecer_valuation(dados, comparador, research=None):
         else:
             vies = "PRÓXIMO À MEDIANA SETORIAL"
             pros.append("Múltiplo próximo à mediana setorial, sem desconto ou prêmio expressivo.")
+        if roe_contradiz_pl_setorial:
+            if upside_proprio <= -10:
+                vies = "PRÊMIO RELATIVO COM ROE ACIMA DO SETOR — BAIXA CONFIABILIDADE"
+                contras.append(
+                    f"ROE próprio ({roe:.1f}%) é maior ou igual ao ROE mediano do setor ({roe_setor:.1f}%) - "
+                    "o prêmio de P/L apontado acima pode refletir qualidade/rentabilidade real, não "
+                    "sobrepreço; esta estimativa mecânica por P/L setorial nunca pondera por ROE, baixa "
+                    "confiabilidade do rótulo de recomendação derivado dela."
+                )
+            else:
+                vies = "DESCONTO RELATIVO COM ROE ABAIXO DO SETOR — BAIXA CONFIABILIDADE"
+                contras.append(
+                    f"ROE próprio ({roe:.1f}%) é menor ou igual ao ROE mediano do setor ({roe_setor:.1f}%) - "
+                    "o desconto de P/L apontado acima pode refletir fundamento mais fraco (possível "
+                    "value trap), não pechincha; esta estimativa mecânica por P/L setorial nunca pondera "
+                    "por ROE, baixa confiabilidade do rótulo de recomendação derivado dela."
+                )
     else:
         vies = "VALUATION INSUFICIENTE"
     if upside_research is not None:
@@ -408,11 +522,16 @@ def _parecer_valuation(dados, comparador, research=None):
         fatos = [f"Faixa dos preços-alvo externos: R$ {minimo:.2f} a R$ {maximo:.2f}."]
     else:
         fatos = ["Faixa de preços-alvo externos indisponível."]
-    tese = (
-        f"Preço atual {moeda} {preco:.2f}; P/L {pl:.1f}x versus mediana setorial {pl_setor:.1f}x. "
-        if preco is not None and pl is not None and pl_setor is not None
-        else "Múltiplos insuficientes para comparação setorial. "
-    ) + " ".join(fatos)
+    if pl_suspeito:
+        trecho_multiplos = (
+            f"Preço atual {moeda} {preco:.2f}; P/L da fonte ({pl:.1f}x) descartado da comparação "
+            "setorial por inconsistência com P/VP/ROE da própria ação (ver limitações). "
+        )
+    elif preco is not None and pl is not None and pl_setor is not None:
+        trecho_multiplos = f"Preço atual {moeda} {preco:.2f}; P/L {pl:.1f}x versus mediana setorial {pl_setor:.1f}x. "
+    else:
+        trecho_multiplos = "Múltiplos insuficientes para comparação setorial. "
+    tese = trecho_multiplos + " ".join(fatos)
     # Quando há premissas DCF completas, o cenário-base passa a ser o
     # preço-alvo principal. O múltiplo setorial permanece como referência
     # comparável, nunca misturado ao DCF.
@@ -481,6 +600,14 @@ def _parecer_valuation(dados, comparador, research=None):
     # upside sem assimetria suficiente.
     if dcf_gap_ke_g_alto and recomendacao in ("COMPRA", "VENDA"):
         recomendacao = "NEUTRO"
+    # Fix A (ver roe_contradiz_pl_setorial acima): quando o fallback por
+    # P/L setorial é quem decide (alvo_dcf is None, logo upside_principal
+    # É upside_proprio aqui) e o ROE contradiz a direção do P/L, a mesma
+    # salvaguarda de dcf_gap_ke_g_alto se aplica - cai pra NEUTRO em vez
+    # de COMPRA/VENDA de confiança plena. Nunca recalcula preco_alvo/
+    # upside_pct.
+    if roe_contradiz_pl_setorial and recomendacao in ("COMPRA", "VENDA"):
+        recomendacao = "NEUTRO"
     metodo = (
         "DCF de 5 anos + Gordon Growth; cenário-base como alvo principal. "
         "WACC, crescimento, FCF, dívida e ações vêm das premissas identificadas."
@@ -521,6 +648,12 @@ def _parecer_valuation(dados, comparador, research=None):
         "upside_consenso_research_pct": upside_research,
         "faixa_precos_alvo_research": {"minimo": minimo, "maximo": maximo},
         "n_casas_com_preco_alvo": dispersao.get("n_casas_com_preco_alvo"),
+        # limitacoes (Fix B, 2026-12-08): texto explícito quando o `pl`
+        # foi descartado deste fallback por inconsistência com P/VP/ROE -
+        # lista vazia no caso comum (nunca fabrica limitação sem motivo
+        # real). Mesma chave já usada por outro parecer (ver _parecer_*
+        # acima) pra "limitacoes" declaradas por nota metodológica.
+        "limitacoes": limitacoes,
     }
 
 

@@ -267,13 +267,19 @@ def test_12_comparaveis_setor_insuficiente_e_mediana():
 
     def _varios_pares(ticker):
         valores = {"AAA4": 10.0, "BBB4": 12.0, "CCC4": 14.0, "DDD4": 20.0}
-        return {"pl": valores.get(ticker), "pvp": 1.0, "dividend_yield": 5.0}
+        roes = {"AAA4": 10.0, "BBB4": 15.0, "CCC4": 20.0, "DDD4": 30.0}
+        return {"pl": valores.get(ticker), "pvp": 1.0, "dividend_yield": 5.0, "roe": roes.get(ticker)}
 
     with patch.object(radar_mod.config, "IBOVESPA_SETORES", setores_fake), \
          patch.object(radar_mod, "obter_indicadores", side_effect=_varios_pares):
         comp2 = radar_mod.comparaveis_setor("ALVO4")
     _checar("12b com >=3 pares validos, calcula mediana real", comp2["pl_mediana"] == 13.0, str(comp2))
     _checar("12c pares_considerados exclui o proprio ticker", comp2["pares_considerados"] == 4)
+    # roe_mediana (2026-12-08, Fix A da auditoria docs/auditoria-fallback-
+    # pl-setorial-20261208.md): mesmo padrao de pl_mediana/pvp_mediana/
+    # dy_mediana acima - mediana real de roes = {10,15,20,30} -> 17.5.
+    _checar("12d roe_mediana calculada com mesmo padrao das outras medianas", comp2["roe_mediana"] == 17.5, str(comp2))
+    _checar("12e roe_mediana_n conta os 4 pares validos", comp2["roe_mediana_n"] == 4)
 
 
 # ============================================================
