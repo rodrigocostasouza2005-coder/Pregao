@@ -159,19 +159,40 @@ def test_contexto_macro_traz_rf_ipca_e_teto_com_dado_real():
 
 
 def test_contexto_macro_com_beta_calcula_ke_do_ticker_mesma_formula_do_capm_automatico():
+    """Desde 2026-12-09 (missão "normalizar Rf de perpetuidade"), o Ke do
+    ticker usa a Rf NORMALIZADA ('rf_normalizada'), não a curva ANBIMA à
+    vista ('rf', que passou a ser só contexto/diagnóstico) - ver docstring
+    de premissas_automaticas.py item 1 e config.py:TAXA_REAL_NEUTRA_BCB."""
     contexto = pa.contexto_macro(beta=0.6067)
     assert contexto["beta_ticker"] == 0.6067
-    ke_esperado = pa._ke_capm(0.6067, contexto["rf"]["valor"])
+    ke_esperado = pa._ke_capm(0.6067, contexto["rf_normalizada"]["valor"])
     assert contexto["ke_ticker"] == pytest.approx(ke_esperado, abs=1e-9)
 
 
-def test_contexto_macro_motivo_quando_curva_indisponivel_nunca_quebra():
+def test_contexto_macro_rf_normalizada_usa_ipca_e_taxa_real_neutra_bcb():
+    """Rf normalizada = (1+IPCA Focus)×(1+TAXA_REAL_NEUTRA_BCB)−1 - mesma
+    convenção de Fisher do teto macro de crescimento, com a taxa real do
+    Banco Central (RPM) em vez do crescimento real conservador do
+    projeto."""
+    contexto = pa.contexto_macro()
+    esperado = (1 + 0.0512) * (1 + config.TAXA_REAL_NEUTRA_BCB) - 1
+    assert contexto["rf_normalizada"]["valor"] == pytest.approx(esperado, abs=1e-6)
+    assert contexto["rf_normalizada"]["motivo"] is None
+
+
+def test_contexto_macro_ke_sobrevive_quando_curva_pre_indisponivel_mas_ipca_ok():
+    """Achado de robustez desta missão: o Ke automático NÃO depende mais
+    da curva ANBIMA à vista (só depende de IPCA Focus + beta) - uma
+    falha isolada da ANBIMA não bloqueia mais o Ke/DCF/P-VP Gordon
+    automáticos, porque a Rf normalizada (quem de fato alimenta o Ke)
+    nunca leu essa curva. 'rf' (diagnóstico/contexto) continua reportando
+    a falha real da ANBIMA - só não contamina mais o Ke."""
     with patch.object(pa.macro, "obter_curva_pre", return_value=None):
         contexto = pa.contexto_macro(beta=0.6067)
     assert contexto["rf"]["valor"] is None
     assert "ANBIMA" in contexto["rf"]["motivo"]
-    # sem Rf, não inventa Ke pra nenhum ticker mesmo com beta disponível
-    assert contexto["ke_ticker"] is None
+    assert contexto["rf_normalizada"]["valor"] is not None
+    assert contexto["ke_ticker"] is not None
 
 
 def test_contexto_macro_motivo_quando_ipca_indisponivel_nunca_quebra():
@@ -241,8 +262,12 @@ def test_montar_premissas_dcf_sucesso_com_dado_real_petr4():
     assert premissas["fcf_base"] == _FUNDAMENTOS_PETR4["fluxo_caixa_livre"]
     assert premissas["divida_liquida"] == 0.0
     assert premissas["metodo_wacc"] == "KE_PURO_FCFE_APROXIMADO"
-    # Ke = Rf + beta * ERP
-    ke_esperado = 0.1421 + 0.6067 * config.ERP_BRASIL
+    # Ke = Rf normalizada + beta * ERP (desde 2026-12-09 - ver docstring
+    # do módulo item 1). Rf normalizada = (1+IPCA Focus 5.12%)×
+    # (1+TAXA_REAL_NEUTRA_BCB 5%)-1, NÃO mais o vértice ANBIMA à vista
+    # (14.21% na fixture) - ver config.py:TAXA_REAL_NEUTRA_BCB.
+    rf_normalizada_esperada = (1 + 0.0512) * (1 + config.TAXA_REAL_NEUTRA_BCB) - 1
+    ke_esperado = rf_normalizada_esperada + 0.6067 * config.ERP_BRASIL
     assert premissas["wacc"] == pytest.approx(ke_esperado, abs=1e-3)
     assert premissas["g_terminal"] < premissas["wacc"]
     assert premissas["crescimento_fcf_otimista"] > premissas["crescimento_fcf_base"] > premissas["crescimento_fcf_pessimista"]
@@ -275,11 +300,29 @@ def test_montar_premissas_dcf_bloqueia_quando_moeda_incompativel():
     assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_DADO_AUSENTE
 
 
-def test_montar_premissas_dcf_bloqueia_quando_curva_pre_indisponivel():
+def test_montar_premissas_dcf_sobrevive_quando_curva_pre_indisponivel():
+    """Achado de robustez desta missão (2026-12-09): o Ke automático usa
+    a Rf NORMALIZADA (IPCA Focus + taxa real neutra do BC), que nunca lê
+    a curva ANBIMA à vista - uma falha isolada da ANBIMA não bloqueia
+    mais o DCF automático (antes desta missão, bloqueava). O diagnóstico
+    (_diagnostico.rf_vista_anbima) continua registrando a falha real,
+    só não contamina mais o cálculo."""
     with patch.object(pa.macro, "obter_curva_pre", return_value=None):
         premissas = pa.montar_premissas_dcf("PETR4", _FUNDAMENTOS_PETR4)
+    assert premissas["motivo_bloqueio"] is None
+    assert premissas["tipo_bloqueio"] is None
+    assert premissas["wacc"] is not None
+    assert premissas["_diagnostico"]["rf_vista_anbima"] is None
+
+
+def test_montar_premissas_dcf_bloqueia_quando_ipca_indisponivel():
+    """A Rf normalizada depende de IPCA Focus (não mais da ANBIMA) -
+    IPCA indisponível agora é quem bloqueia o automático por Rf/g
+    ausentes, não mais a curva ANBIMA à vista."""
+    with patch.object(pa.macro, "obter_focus_ipca", return_value=None):
+        premissas = pa.montar_premissas_dcf("PETR4", _FUNDAMENTOS_PETR4)
     assert premissas["motivo_bloqueio"] is not None
-    assert "ANBIMA" in premissas["motivo_bloqueio"]
+    assert "Focus" in premissas["motivo_bloqueio"]
     assert premissas["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_DADO_AUSENTE
 
 
@@ -415,7 +458,10 @@ def test_montar_premissas_pvp_gordon_sucesso_com_dado_real_bbse3():
     assert premissas["tipo_bloqueio"] is None
     assert premissas["roe"] == pytest.approx(0.69745004)
     assert premissas["vpa"] == pytest.approx(37.34 / 5.378079)
-    ke_esperado = 0.1421 + 0.3685 * config.ERP_BRASIL
+    # Ke = Rf normalizada + beta * ERP (desde 2026-12-09) - ver nota
+    # equivalente em test_montar_premissas_dcf_sucesso_com_dado_real_petr4.
+    rf_normalizada_esperada = (1 + 0.0512) * (1 + config.TAXA_REAL_NEUTRA_BCB) - 1
+    ke_esperado = rf_normalizada_esperada + 0.3685 * config.ERP_BRASIL
     assert premissas["ke"] == pytest.approx(ke_esperado, abs=1e-3)
     # payout altíssimo (96,8%) -> g sustentável baixo, travado pelo ROE, não pelo teto macro
     assert premissas["g"] < 0.05
@@ -599,7 +645,8 @@ def test_despachante_escolhe_pvp_gordon_para_seguradora():
 
 def test_roic_vs_ke_calcula_diferenca_em_pp_quando_os_dois_existem():
     resultado = pa.roic_vs_ke(15.0, 0.6067)
-    ke_esperado_pct = pa._ke_capm(0.6067, pa.contexto_macro().get("rf", {}).get("valor")) * 100
+    # Ke usa a Rf NORMALIZADA desde 2026-12-09 (ver contexto_macro).
+    ke_esperado_pct = pa._ke_capm(0.6067, pa.contexto_macro().get("rf_normalizada", {}).get("valor")) * 100
     assert resultado["roic_pct"] == 15.0
     assert resultado["ke_pct"] == pytest.approx(ke_esperado_pct, abs=1e-6)
     assert resultado["diferenca_pp"] == pytest.approx(15.0 - ke_esperado_pct, abs=1e-6)
@@ -641,8 +688,22 @@ def test_roic_vs_ke_motivo_quando_beta_ausente_nunca_inventa_ke():
     assert "Ke" in resultado["motivo"] or "CAPM" in resultado["motivo"]
 
 
-def test_roic_vs_ke_motivo_quando_curva_pre_indisponivel_nunca_quebra():
+def test_roic_vs_ke_sobrevive_quando_curva_pre_indisponivel():
+    """Mesmo achado de robustez do DCF/P-VP Gordon (2026-12-09): Ke usa a
+    Rf normalizada (IPCA + taxa real neutra do BC), não a curva ANBIMA à
+    vista - uma falha isolada da ANBIMA não derruba mais o Ke/ROIC vs Ke."""
     with patch.object(pa.macro, "obter_curva_pre", return_value=None):
+        resultado = pa.roic_vs_ke(15.0, 0.6067)
+    assert resultado["ke_pct"] is not None
+    assert resultado["diferenca_pp"] is not None
+    assert resultado["motivo"] is None
+
+
+def test_roic_vs_ke_motivo_quando_ipca_indisponivel():
+    """A Rf normalizada depende de IPCA Focus - sem IPCA, não há como
+    normalizar a Rf, então Ke/ROIC vs Ke ficam indisponíveis (mesmo
+    padrão de antes, só a fonte do bloqueio mudou de ANBIMA pra Focus)."""
+    with patch.object(pa.macro, "obter_focus_ipca", return_value=None):
         resultado = pa.roic_vs_ke(15.0, 0.6067)
     assert resultado["ke_pct"] is None
     assert resultado["diferenca_pp"] is None

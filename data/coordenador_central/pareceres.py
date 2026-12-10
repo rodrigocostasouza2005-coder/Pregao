@@ -687,17 +687,21 @@ def _parecer_valuation(dados, comparador, research=None):
 
 def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
     """Monta o parecer do Macro Analyst a partir do contexto macro cru
-    (`premissas_automaticas.contexto_macro`) - Rf (vértice de 5 anos da
-    curva prefixada ANBIMA), IPCA prospectivo (Focus/BC) e o teto de
-    crescimento perpétuo derivado deles. `beta` do ticker em análise
-    (quando disponível) só contextualiza o Ke resultante PARA ESTA
-    empresa, com a MESMA fórmula/constante já usada pelo CAPM automático
-    - nunca um cálculo novo."""
+    (`premissas_automaticas.contexto_macro`) - Rf à vista (vértice de 5
+    anos da curva prefixada ANBIMA, só contexto desde 2026-12-09), Rf
+    NORMALIZADA (a que de fato alimenta o Ke automático - ver docstring
+    de premissas_automaticas.py item 1 e config.py:TAXA_REAL_NEUTRA_BCB),
+    IPCA prospectivo (Focus/BC) e o teto de crescimento perpétuo derivado
+    deles. `beta` do ticker em análise (quando disponível) só
+    contextualiza o Ke resultante PARA ESTA empresa, com a MESMA fórmula/
+    constante já usada pelo CAPM automático - nunca um cálculo novo."""
     beta = _numero(fundamentos.get("beta"))
     contexto = premissas_automaticas.contexto_macro(beta=beta)
     rf = contexto.get("rf") or {}
+    rf_normalizada = contexto.get("rf_normalizada") or {}
     ipca = contexto.get("ipca") or {}
     rf_valor = rf.get("valor")
+    rf_normalizada_valor = rf_normalizada.get("valor")
     ipca_valor = ipca.get("valor")
     erp = contexto.get("erp")
     teto = contexto.get("teto_crescimento_perpetuo")
@@ -705,9 +709,11 @@ def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
     beta_ticker = contexto.get("beta_ticker")
 
     metodo = (
-        "Lê a mesma curva prefixada ANBIMA (vértice de 5 anos) e a mesma expectativa Focus/BC de IPCA "
+        "Lê a curva prefixada ANBIMA (vértice de 5 anos, só contexto) e a expectativa Focus/BC de IPCA "
         "já usadas pelas premissas automáticas de CAPM (data/coordenador_central/premissas_automaticas.py); "
-        "nunca projeta cenário macro próprio nem recalcula com fonte diferente."
+        "o Ke automático usa a Rf NORMALIZADA (IPCA Focus + taxa de juros real neutra do Banco Central, "
+        "ver config.py:TAXA_REAL_NEUTRA_BCB), não a curva ANBIMA à vista. Nunca projeta cenário macro "
+        "próprio nem recalcula com fonte diferente."
     )
     rotulo_sem_preco = "Não calcula preço-alvo; fala de contexto macro (custo de capital de mercado), não da empresa."
 
@@ -731,12 +737,14 @@ def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
     partes = []
     if rf_valor is not None:
         partes.append(
-            f"A curva prefixada ANBIMA precifica hoje uma taxa livre de risco (Rf) de {rf_valor:.2%} a.a. "
+            f"A curva prefixada ANBIMA precifica hoje uma taxa livre de risco (Rf) à vista de {rf_valor:.2%} a.a. "
             f"no vértice de {rf.get('vertice_dias_uteis')} dias úteis ({rf.get('data_referencia')}) - "
-            "isso é o piso de custo de capital que qualquer modelo de valuation deste Comitê usa como ponto de partida."
+            "isso é o ciclo de juros ATUAL do Brasil, mas NÃO é a taxa usada no Ke automático deste "
+            "Comitê (ver abaixo), porque tratar o patamar cíclico de hoje como válido pra sempre "
+            "distorceria qualquer modelo de perpetuidade."
         )
     else:
-        partes.append(f"Rf indisponível nesta checagem: {rf.get('motivo')}")
+        partes.append(f"Rf à vista (ANBIMA) indisponível nesta checagem: {rf.get('motivo')}")
     if ipca_valor is not None:
         partes.append(
             f"A expectativa Focus/BC de IPCA para {ipca.get('ano_referencia')} é de {ipca_valor:.2%}."
@@ -749,10 +757,18 @@ def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
             f"o teto de crescimento perpétuo real que trava qualquer DCF deste Comitê hoje é {teto:.2%} a.a. - "
             "nenhum modelo deste Comitê projeta perpetuidade acima disso."
         )
-    if rf_valor is not None and erp is not None:
+    if rf_normalizada_valor is not None:
+        partes.append(
+            f"Para não tratar o ciclo de juros atual como permanente, o Ke automático deste Comitê desconta "
+            f"com uma Rf NORMALIZADA de {rf_normalizada_valor:.2%} a.a. — IPCA Focus esperado composto com a "
+            f"taxa de juros real neutra de {config.TAXA_REAL_NEUTRA_BCB:.2%} a.a. que o próprio "
+            f"{config.TAXA_REAL_NEUTRA_BCB_FONTE} usa ({config.TAXA_REAL_NEUTRA_BCB_DATA_BASE}) - "
+            "esta é a Rf que de fato entra no CAPM, não a curva ANBIMA à vista citada acima."
+        )
+    if rf_normalizada_valor is not None and erp is not None:
         partes.append(
             f"Com o ERP Brasil fixo em {erp:.2%} ({config.ERP_BRASIL_FONTE}), uma empresa de beta 1,0 teria hoje "
-            f"um custo de capital próprio (Ke) de {(rf_valor + erp):.2%} pelo CAPM."
+            f"um custo de capital próprio (Ke) de {(rf_normalizada_valor + erp):.2%} pelo CAPM."
         )
     if ke_ticker is not None and beta_ticker is not None:
         rotulo_ticker = ticker if ticker else "este ticker"
@@ -786,7 +802,8 @@ def _parecer_macro(fundamentos: dict, ticker: str = None) -> dict:
         "pros": [], "contras": [],
         "preco_alvo": None, "preco_alvo_rotulo": rotulo_sem_preco,
         "indicadores": {},
-        "fontes": ["Curva prefixada ANBIMA", "Focus/Banco Central (IPCA)"],
+        "fontes": ["Curva prefixada ANBIMA (contexto)", "Focus/Banco Central (IPCA)",
+                   "Banco Central do Brasil — Relatório de Política Monetária (taxa de juros real neutra)"],
     }
 
 
