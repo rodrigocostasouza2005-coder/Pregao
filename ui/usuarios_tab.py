@@ -20,6 +20,7 @@ import streamlit as st
 
 import config
 from data.admin_usuarios import diagnosticar_usuarios_admin, obter_usuarios_admin
+from data.seguranca_planilha import texto_seguro_formula
 from ui import design_system as ds
 
 _ROTULO_STATUS = {
@@ -163,10 +164,6 @@ def _metrica_html(rotulo: str, valor: int) -> str:
     )
 
 
-_PREFIXOS_FORMULA_CSV = ("=", "+", "-", "@")
-_CONTROLE_LIDER_CSV = ("\t", "\r")
-
-
 def _celula_segura_csv(valor) -> str:
     """Neutraliza injeção de fórmula em CSV (Excel/LibreOffice/Google
     Sheets executam uma célula que COMEÇA com =/+/-/@ como fórmula ao
@@ -177,19 +174,13 @@ def _celula_segura_csv(valor) -> str:
     Google digita um à mão) - antes desta feature, `email` só vinha do
     Google OAuth, nunca de texto digitado pelo próprio usuário.
 
-    `texto.lstrip()` ANTES de checar o prefixo de fórmula: email_valido()
-    (data/user_prefs.py) valida a string JÁ FEITA .strip() internamente,
-    mas devolve só um bool - quem chama (app.py) continua guardando o
-    valor ORIGINAL, com o espaço/controle líder intacto (" =1+1@x.com"
-    passa email_valido() e seria salvo exatamente assim). Sem o
-    `.lstrip()` aqui, esse espaço líder escondia o "=" do `.startswith`
-    e a célula escapava da mitigação - checar \t/\r à parte (antes do
-    lstrip) porque esses 2 também contam como líder perigoso por si só,
-    independente do que vier depois."""
-    texto = str(valor)
-    if texto.startswith(_CONTROLE_LIDER_CSV) or texto.lstrip().startswith(_PREFIXOS_FORMULA_CSV):
-        return "'" + texto
-    return texto
+    Lógica (prefixo de fórmula + tab/CR líder + `.lstrip()` antes de
+    checar) agora mora em `data/seguranca_planilha.py:texto_seguro_formula`
+    - extraída dali (achado da auditoria 2026-12-10,
+    docs/auditoria-carteira-usuarios-excel-refresh-20261210.md) pra
+    `jobs/export_excel.py` poder reusar a MESMA mitigação em vez de
+    duplicá-la. Esta função fica como nome estável já usado aqui."""
+    return texto_seguro_formula(valor)
 
 
 def _csv_bytes(linhas: list[dict]) -> bytes:
