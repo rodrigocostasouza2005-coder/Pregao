@@ -1000,6 +1000,53 @@ def _linha_anual(df, nome_linha: str, indice: int = 0):
         return None
 
 
+# _NOMES_RECEITA_ANUAL / _linha_anual_qualquer / _nome_linha_presente
+# (2026-12-10, achado ALTO da auditoria de 2026-12-10,
+# docs/auditoria-visao360-ui-design-refresh-20261210.md item 1): o
+# yfinance renomeou a linha de receita total do income_stmt de "Total
+# Revenue" pra "Operating Revenue" em algum momento entre 2026-12-04
+# (quando giro_ativos/cagr_receita_3a_pct foram implementados e
+# validados com rede real) e 2026-12-10 - confirmado de novo agora com
+# rede real pra 8 tickers (PETR4, WEGE3, ITUB4, VALE3, AAPL, BPAC11,
+# MSFT, AAPL34 - BDR): NENHUM tem mais "Total Revenue" no índice,
+# TODOS têm "Operating Revenue". Sem fallback, total_revenue era
+# SEMPRE None - giro_ativos e cagr_receita_3a_pct nunca calculavam,
+# pra nenhum ticker, desde o lançamento.
+#
+# Fallback por lista de nomes (não substituição 1:1) - mesmo princípio
+# de "nunca confiar em nome de campo externo sem fallback" já usado em
+# obter_indicadores/obter_perfil_institucional: tenta cada nome em
+# ordem, nunca remove um nome antigo da lista (se o provedor reverter
+# de novo, ou algum ticker ainda usar o nome antigo, o fallback
+# continua funcionando sem precisar de outro fix).
+_NOMES_RECEITA_ANUAL = ("Operating Revenue", "Total Revenue")
+
+
+def _linha_anual_qualquer(df, nomes_linha, indice: int = 0):
+    """Como _linha_anual, mas tenta uma lista de nomes possíveis em
+    ordem até achar o primeiro presente no índice do DataFrame -
+    robustez contra renomeação de linha pelo provedor (ver comentário
+    acima de _NOMES_RECEITA_ANUAL)."""
+    if df is None or df.empty:
+        return None
+    for nome in nomes_linha:
+        if nome in df.index:
+            return _linha_anual(df, nome, indice=indice)
+    return None
+
+
+def _nome_linha_presente(df, nomes_linha):
+    """Primeiro nome de `nomes_linha` presente no índice de `df`, ou
+    None se nenhum estiver presente (fonte indisponível ou provedor
+    renomeou de novo pra um nome ainda não coberto pela lista)."""
+    if df is None or df.empty:
+        return None
+    for nome in nomes_linha:
+        if nome in df.index:
+            return nome
+    return None
+
+
 @st.cache_data(ttl=_TTL_INDICADORES, show_spinner=False)
 def _fundamentos_anuais_com_retry(symbol: str) -> dict:
     """income_stmt/balance_sheet/cashflow (anual) com 2 tentativas - MESMA
@@ -1100,7 +1147,7 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
     financeiro = _setor_financeiro(ticker)
     ebit = None if financeiro else _linha_anual(income, "EBIT")
     interest_expense = None if financeiro else _linha_anual(income, "Interest Expense")
-    total_revenue = _linha_anual(income, "Total Revenue")
+    total_revenue = _linha_anual_qualquer(income, _NOMES_RECEITA_ANUAL)
     total_assets = _linha_anual(balance, "Total Assets")
     fco = _linha_anual(cashflow, "Operating Cash Flow")
 
@@ -1134,18 +1181,22 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
 
     # CAGR de receita de 3 anos: coluna 0 (exercício mais recente) vs.
     # coluna 3 (3 exercícios atrás) - AMBAS confirmadas não-nulas pra
-    # PETR4/WEGE3/ITUB4 (só a coluna 4, a mais antiga, vem NaN nos 3).
-    # 'anos_disponiveis_receita' guarda os anos REAIS com receita válida,
-    # pra UI nunca afirmar mais profundidade do que isso.
+    # PETR4/WEGE3/ITUB4/VALE3/AAPL/BPAC11/MSFT/AAPL34 (BDR), reconfirmado
+    # em 2026-12-10 via "Operating Revenue" (ver _NOMES_RECEITA_ANUAL -
+    # "Total Revenue" não existe mais no índice pra nenhum deles; só a
+    # coluna mais antiga, a 5ª, vem NaN). 'anos_disponiveis_receita'
+    # guarda os anos REAIS com receita válida, pra UI nunca afirmar mais
+    # profundidade do que isso.
     anos_disponiveis, cagr_receita_3a_pct = [], None
-    if income is not None and not income.empty and "Total Revenue" in income.index:
-        serie_receita = income.loc["Total Revenue"]
+    nome_receita = _nome_linha_presente(income, _NOMES_RECEITA_ANUAL)
+    if income is not None and not income.empty and nome_receita is not None:
+        serie_receita = income.loc[nome_receita]
         anos_disponiveis = [
             coluna.year for coluna, valor in zip(serie_receita.index, serie_receita)
             if _numero_finito(valor) is not None
         ]
-        receita_atual = _linha_anual(income, "Total Revenue", indice=0)
-        receita_3a_atras = _linha_anual(income, "Total Revenue", indice=3) if len(serie_receita) > 3 else None
+        receita_atual = _linha_anual(income, nome_receita, indice=0)
+        receita_3a_atras = _linha_anual(income, nome_receita, indice=3) if len(serie_receita) > 3 else None
         if receita_atual is not None and receita_3a_atras is not None and receita_3a_atras > 0:
             cagr_receita_3a_pct = ((receita_atual / receita_3a_atras) ** (1 / 3) - 1) * 100
 
