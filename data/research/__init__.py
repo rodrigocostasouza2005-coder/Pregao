@@ -1157,7 +1157,32 @@ def ultimas_coletas_formatadas(casas_ativas: list) -> str:
     atualizados de verdade. Especialmente util quando a coleta pelo
     proprio servidor (Cloud) esta bloqueada e quem mantem os dados
     frescos e' o coletor_local.py rodando na maquina do usuario (ver
-    coletor_local.py e docs/agendador_tarefas.md)."""
+    coletor_local.py e docs/agendador_tarefas.md).
+
+    Fonte primaria: store.ultima_coleta_em (research_itens) - o item mais
+    recente de fato salvo pra essa casa. Correcao real (auditoria
+    docs/auditoria-research-news-refresh-20261210.md, achado #2): quando
+    research_itens nao tem mais NENHUMA linha da casa (RETENCAO_DIAS=5
+    em store.py apaga tudo), store.ultima_coleta_em sempre devolve None -
+    indistinguivel de "essa casa nunca coletou um item na vida". Uma
+    casa com bloqueio prolongado (ex: BTG Pactual Research, WAF Akamai
+    desde 2026-12-01, 52 sucessos historicos) passava a mostrar "nunca",
+    o mesmo texto de uma casa que jamais funcionou - exatamente o cenario
+    que esta funcao foi escrita pra evitar (ver paragrafo acima).
+
+    Fallback: coletores_status (obter_status, tabela com granularidade
+    POR CASA - a mesma chave `casa["nome"]` usada por registrar_tentativa
+    em coletar_casa abaixo, nunca agregada por "RESEARCH") guarda
+    `ultimo_sucesso_em` que NUNCA reseta numa falha (ver docstring de
+    registrar_tentativa) - sobrevive a retencao por viver numa tabela de
+    METADADO de execucao, nao no dado coletado em si. Quando
+    research_itens esta vazio mas coletores_status tem um sucesso
+    historico real, mostra esse timestamp com o rotulo "ult. sucesso"
+    (distinto do formato normal) em vez de "nunca" - nunca inventa uma
+    data, so' le o que foi persistido de verdade em algum dos dois
+    lugares. Casa sem NENHUM sucesso em nenhuma das duas fontes continua
+    "nunca", comportamento inalterado pras casas que de fato nunca
+    coletaram nada."""
     from zoneinfo import ZoneInfo
 
     tz_br = ZoneInfo("America/Sao_Paulo")
@@ -1166,10 +1191,24 @@ def ultimas_coletas_formatadas(casas_ativas: list) -> str:
         if casa["id"] not in casas_ativas or not casa["disponivel"]:
             continue
         ultima = store.ultima_coleta_em(casa["nome"])
-        if ultima is None:
+        if ultima is not None:
+            partes.append(f"{casa['nome']}: {ultima.astimezone(tz_br).strftime('%d/%m %H:%M')}")
+            continue
+        ultimo_sucesso = None
+        status = obter_status(casa["nome"])
+        if status:
+            bruto = status.get("ultimo_sucesso_em")
+            if bruto:
+                try:
+                    ultimo_sucesso = datetime.fromisoformat(str(bruto).replace("Z", "+00:00"))
+                except ValueError:
+                    ultimo_sucesso = None
+        if ultimo_sucesso is None:
             partes.append(f"{casa['nome']}: nunca")
         else:
-            partes.append(f"{casa['nome']}: {ultima.astimezone(tz_br).strftime('%d/%m %H:%M')}")
+            partes.append(
+                f"{casa['nome']}: ult. sucesso {ultimo_sucesso.astimezone(tz_br).strftime('%d/%m')}"
+            )
     return " · ".join(partes)
 
 
