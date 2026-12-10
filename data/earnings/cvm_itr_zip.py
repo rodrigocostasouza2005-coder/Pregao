@@ -31,31 +31,108 @@ sua PRÓPRIA função `_baixar_csv_do_zip(url, nome_no_zip)` com a MESMA
 assinatura/retorno de sempre (DataFrame ou None) e seu próprio
 @st.cache_data por demonstrativo (zero mudança de comportamento
 externo, zero mudança nos testes que mockam `_baixar_csv_do_zip` -
-só a camada de DOWNLOAD deixou de duplicar o mesmo arquivo)."""
+só a camada de DOWNLOAD deixou de duplicar o mesmo arquivo).
+
+--- Correção real (achado ALTO, auditoria earnings/CVM/morning-call,
+20261210, docs/auditoria-earnings-cvm-morningcall-refresh-20261210.md
+seção 1.3) -------------------------------------------------------------
+
+Como os 5 pontos de coleta agora compartilham esta ÚNICA chamada de
+rede por (URL=ano), uma falha TRANSITÓRIA (timeout, blip) que antes só
+afetava 1 dos 5 (cada um tinha sua própria chamada independente) passou
+a derrubar os 5 simultaneamente - e pior: o `None` dessa falha ficava
+CACHEADO pelo @st.cache_data por até 6h (_TTL_ZIP), porque st.cache_data
+não distingue "None é o resultado válido" de "None é uma falha que
+merece ser tentada de novo em breve". Mesma lição já aplicada em
+data/research/__init__.py (_COOLDOWN_FALHA_S) e em
+coletor_local.py/_COOLDOWN_BLOQUEIO_CONHECIDO_S - "sucesso e falha
+precisam de caminhos de cache/TTL SEPARADOS, nunca o mesmo" - aqui o
+sintoma é o oposto (falha martelando pouco, não martelando demais),
+mas a causa raiz (um único TTL tratando os dois casos igual) é a mesma
+categoria de bug. Corrigido em 2 camadas:
+
+1. `requisitar_com_retry` (data/research/base.py, já usado por
+   coletar_via_sitemap pra sitemaps) tenta a MESMA chamada até 2x com
+   backoff curto ANTES de desistir - absorve blips de alguns segundos
+   sem nunca propagar falha pra fora, sem custo adicional no caminho de
+   sucesso (só acrescenta tentativa quando a 1ª falha).
+2. Se as tentativas se esgotarem mesmo assim, quem cacheia
+   (`_baixar_zip_itr_bruto_sucesso`, decorada com @st.cache_data) SÓ
+   CACHEIA SUCESSO: st.cache_data nunca escreve no cache quando a
+   função decorada levanta exceção (confirmado lendo
+   streamlit/runtime/caching/cache_utils.py:_handle_cache_miss -
+   `_store_computed_value` só é chamado DEPOIS de `func()` retornar sem
+   lançar; uma exceção propagada sai direto, sem passar por lá). A
+   falha vira só um registro num cooldown CURTO
+   (`CooldownPorChave`, mesma classe reaproveitada de
+   data/research/base.py), por URL - a PRÓXIMA chamada, minutos depois
+   (não 6h depois), tenta a rede de novo."""
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
 import streamlit as st
 
+from data.research.base import CooldownPorChave, requisitar_com_retry
+
 _HEADERS = {"User-Agent": "PregaoApp/0.1 (uso pessoal, nao comercial; contato via github)"}
 _TIMEOUT = 30
-_TTL_ZIP = 6 * 60 * 60  # mesmo TTL que cvm_balanco.py/cvm_dre.py/cvm_dfc.py já usavam pros seus DataFrames
+_TTL_ZIP = 6 * 60 * 60  # mesmo TTL que cvm_balanco.py/cvm_dre.py/cvm_dfc.py já usavam pros seus DataFrames - so' se aplica ao caminho de SUCESSO (ver correcao 2026-12-10 acima)
+_COOLDOWN_FALHA_ZIP_S = 10 * 60  # mesmo valor de _COOLDOWN_FALHA_S em data/research/__init__.py - falha confirmada nao trava o proximo acesso por 6h, so' por 10min
 _URL_ITR = "https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/ITR/DADOS/itr_cia_aberta_{ano}.zip"
 
 
+@st.cache_resource(show_spinner=False)
+def _cooldown_falha_zip() -> CooldownPorChave:
+    """st.cache_resource = 1 instância por processo do servidor,
+    sobrevive entre reruns/sessões (mesmo padrão de
+    data/research/__init__.py:_cooldown_coleta) - precisa ser mutável e
+    compartilhada entre chamadas, por isso não pode ser st.cache_data
+    (que serializa/copia o valor a cada leitura, perdendo mutações)."""
+    return CooldownPorChave(_COOLDOWN_FALHA_ZIP_S)
+
+
+def _baixar(url: str) -> bytes:
+    """Chamada de rede de verdade - propaga exceção (NUNCA devolve
+    None), pra `requisitar_com_retry` decidir o retry e pra
+    `_baixar_zip_itr_bruto_sucesso` (cache_data) nunca cachear uma
+    falha como se fosse um resultado válido."""
+    r = requests.get(url, headers=_HEADERS, timeout=_TIMEOUT)
+    r.raise_for_status()
+    return r.content
+
+
 @st.cache_data(ttl=_TTL_ZIP, show_spinner="baixando lote anual de demonstrações financeiras da CVM…")
+def _baixar_zip_itr_bruto_sucesso(url: str) -> bytes:
+    """Só é chamada quando vale a pena tentar a rede de novo (ver
+    `baixar_zip_itr_bruto`, que checa o cooldown ANTES de chegar aqui).
+    Cacheia SOMENTE o retorno de sucesso - se `requisitar_com_retry`
+    esgotar as tentativas e relançar, st.cache_data não escreve nada no
+    cache (ver docstring do módulo), então uma falha aqui nunca fica
+    presa pelo _TTL_ZIP (6h)."""
+    return requisitar_com_retry(
+        lambda: _baixar(url), tentativas=2, espera_inicial_s=1.0,
+        excecoes=(requests.exceptions.RequestException,),
+    )
+
+
 def baixar_zip_itr_bruto(url: str) -> bytes | None:
     """Bytes brutos do zip anual do ITR (CVM), cacheados por URL -
     compartilhado entre cvm_balanco.py/cvm_dre.py/cvm_dfc.py, que só
     trocam o nome do CSV extraído de dentro deste MESMO zip. None se o
-    download falhar (fonte fora do ar, timeout, etc.) - cada módulo
-    chamador continua decidindo como reportar essa falha (seu próprio
-    registrar_tentativa, seu próprio motivo), isso não muda aqui."""
+    download falhar (fonte fora do ar, timeout etc. - depois de
+    `requisitar_com_retry` esgotar as tentativas) OU se uma falha
+    recente (há menos de `_COOLDOWN_FALHA_ZIP_S`) ainda estiver em
+    cooldown (evita bater na rede de novo quando a fonte já se mostrou
+    fora do ar há poucos minutos). Cada módulo chamador continua
+    decidindo como reportar essa falha (seu próprio registrar_tentativa,
+    seu próprio motivo) - isso não muda aqui."""
+    cooldown = _cooldown_falha_zip()
+    if cooldown.em_cooldown(url):
+        return None
     try:
-        r = requests.get(url, headers=_HEADERS, timeout=_TIMEOUT)
-        r.raise_for_status()
-        return r.content
+        return _baixar_zip_itr_bruto_sucesso(url)
     except Exception:
+        cooldown.marcar_tentativa(url)
         return None
 
 
