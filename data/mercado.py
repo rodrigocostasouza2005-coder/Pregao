@@ -104,7 +104,21 @@ def _baixar_lote(tickers: tuple) -> pd.DataFrame | None:
             return None
         registrar_tentativa("MERCADO", "yfinance (lote)", execucao_ok=True,
                              registros_novos=len(symbols), categoria="Cotacoes")
-        return df
+        # sort_index(axis=1) UMA VEZ aqui (achado real da auditoria de
+        # performance de navegação, 2026-12-08/09): yf.download com
+        # group_by="ticker" não garante as colunas MultiIndex
+        # lexsortadas - sem isso, cada df[symbol] dentro de _linha_papel
+        # (chamada 1x por papel - até 150 papéis desde a expansão
+        # IBrA de 2026-12-07, ver config.IBOVESPA_SETORES) faz o pandas
+        # cair pra busca LINEAR no índice em vez de busca binária.
+        # Medido direto (cProfile, VISÃO GERAL/MERCADO com universo
+        # cheio): dezenas de segundos só nisso. Esta função já é
+        # cacheada (@st.cache_data, TTL 90s) - ordenar 1x aqui custa
+        # quase nada e beneficia TODAS as chamadas de _linha_papel que
+        # reaproveitam o mesmo df enquanto o cache estiver válido;
+        # zero mudança de dado (mesmos valores, só a ordem interna das
+        # colunas pra indexação mais rápida).
+        return df.sort_index(axis=1)
     except Exception as e:
         # registro de SAUDE DOS DADOS (ver data/saude_dados.py) - so'
         # numa execucao real (cache miss do @st.cache_data acima), nunca

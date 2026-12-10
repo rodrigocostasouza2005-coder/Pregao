@@ -34,14 +34,12 @@ import io
 import zipfile
 
 import pandas as pd
-import requests
 import streamlit as st
 
 from data.coletores_status import registrar_tentativa
 from data.cvm import obter_cnpj
+from data.earnings.cvm_itr_zip import baixar_zip_itr_bruto
 
-_HEADERS = {"User-Agent": "PregaoApp/0.1 (uso pessoal, nao comercial; contato via github)"}
-_TIMEOUT = 30
 _URL_ITR = "https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/ITR/DADOS/itr_cia_aberta_{ano}.zip"
 
 _TTL_DRE = 6 * 60 * 60  # mesmo TTL de data/cvm.py:_TTL_DOCUMENTOS - fonte nao atualiza mais que ~1x/dia util
@@ -90,14 +88,21 @@ MOTIVO_TRIMESTRE_NAO_SUPORTADO = ("4º trimestre (Q4) não é calculado isoladam
 
 
 def _baixar_csv_do_zip(url: str, nome_no_zip: str):
-    """Mesmo padrao de data/cvm.py:_baixar_csv_do_zip (duplicado aqui de
-    proposito - este modulo nao deve importar internals de data/cvm.py
-    alem da funcao publica obter_cnpj, pra nao criar acoplamento com um
-    modulo que a sessao concorrente de Morning Call/CVM tambem toca)."""
+    """Mesma assinatura/retorno de sempre (DataFrame ou None) - desde
+    2026-12-08 o DOWNLOAD do zip em si (a parte cara, de rede) passou a
+    reaproveitar data/earnings/cvm_itr_zip.py (cacheado por URL,
+    compartilhado com cvm_balanco.py/cvm_dfc.py: achado real de
+    auditoria de performance, o mesmo zip da CVM era baixado várias
+    vezes - uma por demonstrativo - sem nenhum dos 3 saber que os
+    outros já tinham baixado o mesmo arquivo nesse mesmo ano). Só a
+    extração do CSV (zipfile/pandas) continua local a este módulo - não
+    cria acoplamento com data/cvm.py (motivo original de duplicar esta
+    função em vez de importar de lá), só entre os 3 irmãos de Earnings."""
+    conteudo = baixar_zip_itr_bruto(url)
+    if conteudo is None:
+        return None
     try:
-        r = requests.get(url, headers=_HEADERS, timeout=_TIMEOUT)
-        r.raise_for_status()
-        z = zipfile.ZipFile(io.BytesIO(r.content))
+        z = zipfile.ZipFile(io.BytesIO(conteudo))
         with z.open(nome_no_zip) as f:
             return pd.read_csv(f, sep=";", encoding="latin1")
     except Exception:

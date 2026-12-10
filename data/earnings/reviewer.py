@@ -28,7 +28,7 @@ from datetime import date, datetime, timezone
 
 import config
 from data.coletores_status import registrar_tentativa
-from data.earnings import cvm_balanco, cvm_dfc, cvm_dre, sec_xbrl
+from data.earnings import cvm_balanco, cvm_dfc, cvm_dre, cvm_itr_zip, sec_xbrl
 from data.supabase_client import obter_cliente
 
 _NOME_COLETOR = "EARNINGS REVIEWER (persistencia)"
@@ -834,6 +834,21 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
     detectado automaticamente, não dá pra montar uma janela de
     trimestres civis confiável aqui (ver montar_nota_internacional)."""
     candidatos = trimestres_candidatos_br(date.today(), n=n_trimestres)
+
+    # pre-aquece em PARALELO os anos civis distintos que o loop abaixo
+    # vai precisar (cada trimestre + o mesmo trimestre do ano anterior,
+    # pra YoY) - achado real de performance (2026-12-08/09): sem isso,
+    # montar_nota_br baixava um ano novo (zip da CVM) a cada iteracao,
+    # em SEQUENCIA; os anos sao conhecidos de antemao, entao baixa-los
+    # em paralelo aqui corta o tempo de N downloads sequenciais pro
+    # tempo do mais lento deles (ver docstring de
+    # cvm_itr_zip.pre_aquecer_anos). So' acelera o cache, nunca muda o
+    # resultado - o loop abaixo continua identico, so' encontra o zip
+    # ja' baixado.
+    cvm_itr_zip.pre_aquecer_anos(
+        {ano for ano, _ in candidatos} | {ano - 1 for ano, _ in candidatos}
+    )
+
     notas = []
     bloqueio_setor = None
     for ano, tri in reversed(candidatos):  # mais antigo primeiro

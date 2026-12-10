@@ -36,14 +36,12 @@ import io
 import zipfile
 
 import pandas as pd
-import requests
 import streamlit as st
 
 from data.coletores_status import registrar_tentativa
 from data.cvm import obter_cnpj
+from data.earnings.cvm_itr_zip import baixar_zip_itr_bruto
 
-_HEADERS = {"User-Agent": "PregaoApp/0.1 (uso pessoal, nao comercial; contato via github)"}
-_TIMEOUT = 30
 _URL_ITR = "https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/ITR/DADOS/itr_cia_aberta_{ano}.zip"
 
 _TTL_BALANCO = 6 * 60 * 60  # mesmo TTL de cvm_dre.py - fonte nao atualiza mais que ~1x/dia util
@@ -65,12 +63,19 @@ CONTAS_BPP = {
 
 
 def _baixar_csv_do_zip(url: str, nome_no_zip: str):
-    """Mesmo padrao de cvm_dre.py:_baixar_csv_do_zip (duplicado, mesmo
-    motivo: nao criar acoplamento entre modulos de Earnings)."""
+    """Mesma assinatura/retorno de sempre (DataFrame ou None) - desde
+    2026-12-08 o DOWNLOAD do zip em si (a parte cara, de rede) passou a
+    reaproveitar data/earnings/cvm_itr_zip.py (cacheado por URL,
+    compartilhado com cvm_dre.py/cvm_dfc.py: achado real de auditoria de
+    performance, o mesmo zip da CVM era baixado várias vezes - uma por
+    demonstrativo - sem nenhum dos 3 saber que os outros já tinham
+    baixado o mesmo arquivo nesse mesmo ano). Só a extração do CSV
+    (zipfile/pandas) continua local a este módulo."""
+    conteudo = baixar_zip_itr_bruto(url)
+    if conteudo is None:
+        return None
     try:
-        r = requests.get(url, headers=_HEADERS, timeout=_TIMEOUT)
-        r.raise_for_status()
-        z = zipfile.ZipFile(io.BytesIO(r.content))
+        z = zipfile.ZipFile(io.BytesIO(conteudo))
         with z.open(nome_no_zip) as f:
             return pd.read_csv(f, sep=";", encoding="latin1")
     except Exception:
