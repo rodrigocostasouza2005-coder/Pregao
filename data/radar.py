@@ -35,6 +35,7 @@ com um FATO ou com a ESTIMATIVA de uma casa de research:
   (premissa, risco, preço-alvo-tese em research_teses) - nunca
   confundida com um FATO publicado ou uma ESTIMATIVA_TERCEIRO."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
@@ -73,6 +74,17 @@ _CASA_COM_HISTORICO = "Genial Analisa"
 JANELAS_DIAS = {"HOJE": 1, "7 DIAS": 7, "30 DIAS": 30}
 
 _TTL_AGREGACAO = 10 * 60  # so' pra nao reler Supabase/CVM a cada rerun/troca de secao
+
+# Atraso entre as reconsultas sequenciais de ROE em comparaveis_setor
+# (ver comentario no corpo da funcao) - pequeno de proposito (so' pra
+# nao recriar a mesma corrida de crumb concorrente do lote paralelo
+# original), nao um backoff exponencial completo: a causa raiz aqui e'
+# uma corrida de ESTADO (crumb/cookie) entre threads simultaneas do
+# MESMO lote, nao um rate-limit prolongado do servidor - uma reconsulta
+# sequencial isolada (sem outra thread competindo pelo mesmo crumb no
+# mesmo instante) ja' basta, confirmado com execucao real (ITUB4, 2026-
+# 12-10): recupera ROE em 7 de 8 pares que vieram None no lote paralelo.
+_RETRY_ROE_BACKOFF_SEG = 0.4
 
 
 def _hoje_br() -> date:
@@ -431,6 +443,45 @@ def comparaveis_setor(ticker: str, minimo_pares: int = 3) -> dict:
             indicadores_pares = list(executor.map(obter_indicadores, pares))
     else:
         indicadores_pares = []
+    # Retry sequencial do ROE pros pares que vieram SEM roe apos o lote
+    # paralelo acima (achado real, docs/auditoria-valuation-integridade-
+    # 20261210.md, item C1): confirmado com execucao real hoje contra o
+    # yfinance de producao (setor "Bancos", par de ITUB4) que o lote
+    # paralelo (ThreadPoolExecutor com N threads simultaneas) faz o
+    # tk.info de ATE 8 de 10 pares voltar sem "returnOnEquity" - nao por
+    # ausencia real do campo, mas por "HTTP Error 401: Invalid Crumb" numa
+    # negociacao de crumb/cookie que o yfinance nao isola bem entre
+    # threads concorrentes (confirmado pelos logs reais: 8 erros 401
+    # aparecem no mesmo instante do lote paralelo). pl/pvp/valor_mercado
+    # chegam intactos nesses mesmos pares - so' o ROE (campo que depende
+    # do modulo "financialData" da query) e' afetado, entao a reconsulta
+    # abaixo e' so' pra esse campo, nunca pra pl/pvp/dy ja' obtidos.
+    #
+    # A reconsulta SEQUENCIAL (nunca em outro lote paralelo - reproduziria
+    # a mesma corrida de crumb) com obter_indicadores.clear(par) + um
+    # pequeno atraso entre chamadas (RETRY_ROE_BACKOFF_SEG) resolve isso:
+    # validado contra o mesmo par de ITUB4 hoje, recupera ROE real pra 7
+    # dos 8 pares que tinham vindo None (o 8o, BBAS3, continua None porque
+    # de fato nao tem "returnOnEquity" no tk.info - gap de dado conhecido,
+    # ja documentado em auditorias anteriores, nao um efeito de
+    # concorrencia). Sem .clear(), a chamada de novo so' devolveria o
+    # mesmo resultado parcial ja cacheado por ate' 12h (_TTL_INDICADORES
+    # em data/prices.py) - o clear() e' o que de fato forca uma nova
+    # consulta de rede pra este ticker especifico.
+    #
+    # Deliberadamente NAO usa outro ThreadPoolExecutor nem reduz/altera
+    # `max_workers=len(pares)` do lote original acima (lever de outra
+    # frente - teto de paralelismo pra "Energia Eletrica"/setores grandes,
+    # achado DIFERENTE de contencao/401 sob N requisicoes simultaneas,
+    # tratado em missao separada) - esta correcao e' estritamente
+    # ortogonal: so' adiciona uma segunda passada sequencial e pequena,
+    # restrita aos pares que especificamente perderam o ROE no primeiro
+    # lote, sem tocar a forma/tamanho do lote paralelo em si.
+    indices_sem_roe = [i for i, ind in enumerate(indicadores_pares) if ind.get("roe") is None]
+    for i in indices_sem_roe:
+        obter_indicadores.clear(pares[i])
+        time.sleep(_RETRY_ROE_BACKOFF_SEG)
+        indicadores_pares[i] = obter_indicadores(pares[i])
     for ind in indicadores_pares:
         if ind.get("pl") is not None and ind["pl"] > 0:  # P/L negativo nao e' comparavel (empresa com prejuizo)
             valores_pl.append(ind["pl"])

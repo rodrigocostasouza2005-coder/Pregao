@@ -160,37 +160,41 @@ def test_vpa_implicito_degrada_sem_inventar():
 # já grande, explicando que é o método (Ke via CAPM com Rf à vista) sob
 # o regime de juros atual, não um defeito do papel específico.
 #
-# LIMIAR_KE_GAP_G_PP (15 p.p.) foi calibrado com dado real do pipeline
-# completo (data/radar.py:linha_valuation -> premissas_automaticas ->
-# calcular_pvp_justo_gordon), rede real, 2026-12-07, pra todo o universo
-# de bancos/seguradoras cobertos (config.IBOVESPA_SETORES) com ROE/payout
-# disponíveis nesta consulta - ver comentário de LIMIAR_KE_GAP_G_PP em
-# valuation_setorial.py pra distribuição completa. BPAC11 (gap real
-# medido: 20,6 p.p.) e PSSA3 (gap real medido: 13,8 p.p., o segundo
-# menor da distribuição) são os dois casos reais usados abaixo - nenhum
-# dos dois foi fabricado, ambos vêm do mesmo pipeline/dia da auditoria.
+# LIMIAR_KE_GAP_G_PP (11 p.p. desde 2026-12-10, recalibrado pela PR de
+# fix/valuation-rf-threshold - ver docs/auditoria-valuation-integridade-
+# 20261210.md item C2 e o comentário completo de LIMIAR_KE_GAP_G_PP em
+# valuation_setorial.py) foi originalmente calibrado com dado real do
+# pipeline completo (data/radar.py:linha_valuation -> premissas_automaticas
+# -> calcular_pvp_justo_gordon), rede real, 2026-12-07, contra a Rf
+# ANTIGA (curva ANBIMA à vista). A PR #425 (2026-12-09) normalizou essa
+# Rf, baixando o Ke (e o gap Ke−g) ~3,94 p.p. pra todo o universo - os
+# fixtures abaixo foram REFRESCADOS em 2026-12-10, mesmo pipeline, dado
+# real de hoje contra a Rf NORMALIZADA (não mais os números de 2026-12-07
+# contra a Rf antiga). BPAC11 (gap real medido hoje: 16,7 p.p.) e PSSA3
+# (gap real medido hoje: 9,9 p.p.) são os dois casos reais usados abaixo
+# - nenhum dos dois foi fabricado, ambos vêm do mesmo pipeline/dia da
+# recalibração.
 # ============================================================
 
-# ROE/Ke/g/VPA reais do BPAC11 nesta consulta (2026-12-07, mesmo pipeline
-# da auditoria - payout via fallback real, ver test_premissas_automaticas.
-# py:test_montar_premissas_pvp_gordon_sinaliza_teto_quando_g_roe_estoura_
-# bpac11). Gap Ke−g ≈ 20,6 p.p. - bem acima do limiar.
-_BPAC11_ROE, _BPAC11_KE, _BPAC11_G, _BPAC11_VPA = 0.24363, 0.27501924424875734, 0.0689574, 16.743999344334167
+# ROE/Ke/g/VPA reais do BPAC11 nesta consulta (2026-12-10, pipeline
+# completo pós-PR #425/pós-recalibração - payout via fallback real).
+# Gap Ke−g ≈ 16,7 p.p. - bem acima do novo limiar (11 p.p.).
+_BPAC11_ROE, _BPAC11_KE, _BPAC11_G, _BPAC11_VPA = 0.24363, 0.2359180666853622, 0.06895739999999995, 16.743999698125617
 
-# ROE/Ke/g/VPA reais de PSSA3 (Porto Seguro) nesta consulta (2026-12-07,
+# ROE/Ke/g/VPA reais de PSSA3 (Porto Seguro) nesta consulta (2026-12-10,
 # mesmo pipeline/dia) - banco/seguradora real do universo coberto pelo
-# PREGÃO com o MENOR gap Ke−g medido além de CXSE3 (≈13,8 p.p.), portanto
-# abaixo do limiar de 15 p.p. - caso negativo real, não fabricado.
-_PSSA3_ROE, _PSSA3_KE, _PSSA3_G, _PSSA3_VPA = 0.23405, 0.20653623648537162, 0.0689574, 26.09399943878181
+# PREGÃO com gap Ke−g medido hoje ≈9,9 p.p., abaixo do novo limiar de
+# 11 p.p. - caso negativo real, não fabricado.
+_PSSA3_ROE, _PSSA3_KE, _PSSA3_G, _PSSA3_VPA = 0.23405, 0.1675914282195337, 0.06895739999999995, 26.093999807338218
 
 
 def test_aviso_ke_gap_alto_dispara_com_gap_real_grande_bpac11():
     resultado = vs.calcular_pvp_justo_gordon(
         {"roe": _BPAC11_ROE, "ke": _BPAC11_KE, "g": _BPAC11_G, "vpa": _BPAC11_VPA, "moeda": "BRL"},
-        preco_atual=55.21,
+        preco_atual=53.71,
     )
     assert resultado["disponivel"] is True
-    assert resultado["ke_gap_g_pp"] == pytest.approx(20.6, abs=0.1)
+    assert resultado["ke_gap_g_pp"] == pytest.approx(16.7, abs=0.1)
     assert resultado["aviso_ke_gap_alto"] is True
     assert resultado["aviso_ke_gap_texto"] is not None
     assert "regime de juros" in resultado["aviso_ke_gap_texto"] or "juro real" in resultado["aviso_ke_gap_texto"]
@@ -209,10 +213,10 @@ def test_aviso_ke_gap_alto_nao_dispara_com_gap_real_pequeno_pssa3():
     financeiro inteiro."""
     resultado = vs.calcular_pvp_justo_gordon(
         {"roe": _PSSA3_ROE, "ke": _PSSA3_KE, "g": _PSSA3_G, "vpa": _PSSA3_VPA, "moeda": "BRL"},
-        preco_atual=41.89,
+        preco_atual=40.97,
     )
     assert resultado["disponivel"] is True
-    assert resultado["ke_gap_g_pp"] == pytest.approx(13.76, abs=0.1)
+    assert resultado["ke_gap_g_pp"] == pytest.approx(9.86, abs=0.1)
     assert resultado["ke_gap_g_pp"] < vs.LIMIAR_KE_GAP_G_PP
     assert resultado["aviso_ke_gap_alto"] is False
     assert resultado["aviso_ke_gap_texto"] is None

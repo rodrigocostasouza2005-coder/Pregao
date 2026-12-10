@@ -235,14 +235,17 @@ def test_parecer_valuation_degrada_recomendacao_quando_gap_ke_g_extremo():
 
 
 def test_parecer_valuation_mantem_comportamento_com_gap_ke_g_normal():
-    """Caso de controle: gap Ke-g abaixo do limiar (12 p.p.) com upside
-    igualmente negativo (<=-10) - precisa CONTINUAR virando VENDA, exatamente
-    como antes desta correção, pra provar que o caso comum não quebrou."""
+    """Caso de controle: gap Ke-g abaixo do limiar (9 p.p. - LIMIAR_KE_GAP_G_PP
+    recalibrado pra 11 p.p. em 2026-12-10, ver docs/auditoria-valuation-
+    integridade-20261210.md item C2 e o comentário de LIMIAR_KE_GAP_G_PP em
+    valuation_setorial.py) com upside igualmente negativo (<=-10) - precisa
+    CONTINUAR virando VENDA, exatamente como antes desta correção, pra provar
+    que o caso comum não quebrou."""
     from data.coordenador_central.pareceres import _parecer_valuation
 
     premissas = _premissas(
-        wacc=0.15, g_terminal=0.03,
-        crescimento_fcf_otimista=0.04, crescimento_fcf_base=0.03, crescimento_fcf_pessimista=0.02,
+        wacc=0.15, g_terminal=0.06,
+        crescimento_fcf_otimista=0.07, crescimento_fcf_base=0.06, crescimento_fcf_pessimista=0.05,
         divida_liquida=0.0,
     )
     premissas["moeda"] = "BRL"
