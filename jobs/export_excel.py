@@ -95,9 +95,30 @@ from data.earnings.reviewer import SETORES_PLANO_CONTAS_INCOMPATIVEL
 from data.prices import obter_fundamentos_avancados, obter_historico, obter_indicadores
 from data.radar import linha_valuation
 from data.research.comparador import montar_relatorio_comparativo
+from data.seguranca_planilha import texto_seguro_formula
 
 NAO_DISPONIVEL = "Não disponível"
 AUTOR_COMENTARIO = "PREGÃO"
+
+
+def _sanitizar_texto_externo(valor):
+    """Aplica a mitigação de injeção de fórmula CSV/Excel
+    (`data/seguranca_planilha.py:texto_seguro_formula`, mesma lógica já
+    usada em `ui/usuarios_tab.py` pro CSV de e-mails) nos campos de
+    TEXTO deste módulo que vêm de fonte EXTERNA - resumo gerado pelo
+    Comitê de Especialistas/IA (`_preencher_resumo_executivo`) e nome/
+    recomendação/projeção/link de casas de research
+    (`_preencher_research`) - ver achado ALTO da auditoria
+    docs/auditoria-carteira-usuarios-excel-refresh-20261210.md, seção 1.
+
+    Nunca aplicado a número/None/bool: só texto pode carregar um prefixo
+    de fórmula, e `valor is None`/numérico já segue pro fallback
+    `NAO_DISPONIVEL` ou pro formato numérico nativo sem passar por
+    aqui - sanitizar um número o transformaria em string sem motivo."""
+    if valor is None or isinstance(valor, (int, float)):
+        return valor
+    return texto_seguro_formula(valor)
+
 
 # ============================================================
 # Nomes das abas (constantes - usadas também nas fórmulas entre abas,
@@ -474,7 +495,10 @@ def _preencher_resumo_executivo(ws, ticker: str, consolidado: dict | None, agora
     sinal = consolidado.get("sinal_comite") or {}
     confianca = consolidado.get("confianca") or {}
 
-    _rotulo_valor(ws, linha, "Resumo executivo", consolidado.get("resumo_executivo") or NAO_DISPONIVEL)
+    _rotulo_valor(
+        ws, linha, "Resumo executivo",
+        _sanitizar_texto_externo(consolidado.get("resumo_executivo")) or NAO_DISPONIVEL,
+    )
     ws[f"B{linha}"].alignment = Alignment(wrap_text=True, vertical="top")
     ws.row_dimensions[linha].height = 60
     linha += 2
@@ -512,7 +536,7 @@ def _preencher_resumo_executivo(ws, ticker: str, consolidado: dict | None, agora
     else:
         for ponto in pontos_atencao:
             texto = ponto.get("texto") if isinstance(ponto, dict) else str(ponto)
-            celula = ws.cell(row=linha, column=2, value=f"• {texto}")
+            celula = ws.cell(row=linha, column=2, value=f"• {_sanitizar_texto_externo(texto)}")
             celula.alignment = Alignment(wrap_text=True, vertical="top")
             linha += 1
 
@@ -704,13 +728,25 @@ def _preencher_research(ws, ticker: str, relatorio: dict | None, agora: datetime
         _cabecalho_linha(ws, linha, cabecalhos)
         linha += 1
         for item in tabela:
+            # Campos vindos de fonte externa (texto livre do relatório da
+            # casa de research - ver docstring de data/research/
+            # comparador.py) passam por _sanitizar_texto_externo. Exceções
+            # deliberadas: "recomendacao_categoria" é sempre um dos 4
+            # valores fixos classificados internamente (OTIMISTA/NEUTRO/
+            # CAUTELOSO/NAO_CLASSIFICADO, nunca texto da casa) e
+            # "preco_alvo" é numérico - nenhum dos dois pode carregar um
+            # prefixo de fórmula, sanitizar os dois seria sem efeito.
             valores = [
-                item.get("casa"), item.get("data_publicacao"), item.get("tipo_documento"),
-                item.get("recomendacao_original") or NAO_DISPONIVEL,
+                _sanitizar_texto_externo(item.get("casa")),
+                _sanitizar_texto_externo(item.get("data_publicacao")),
+                _sanitizar_texto_externo(item.get("tipo_documento")),
+                _sanitizar_texto_externo(item.get("recomendacao_original")) or NAO_DISPONIVEL,
                 item.get("recomendacao_categoria") or NAO_DISPONIVEL,
-                item.get("preco_alvo"), item.get("projecao_receita"),
-                item.get("projecao_ebitda_margem"), item.get("projecao_lucro"),
-                item.get("link") or NAO_DISPONIVEL,
+                item.get("preco_alvo"),
+                _sanitizar_texto_externo(item.get("projecao_receita")),
+                _sanitizar_texto_externo(item.get("projecao_ebitda_margem")),
+                _sanitizar_texto_externo(item.get("projecao_lucro")),
+                _sanitizar_texto_externo(item.get("link")) or NAO_DISPONIVEL,
             ]
             for j, valor in enumerate(valores):
                 celula = ws.cell(row=linha, column=j + 1, value=valor if valor is not None else NAO_DISPONIVEL)
@@ -727,13 +763,16 @@ def _preencher_research(ws, ticker: str, relatorio: dict | None, agora: datetime
         _rotulo_valor(ws, linha, rotulo, valor if valor is not None else NAO_DISPONIVEL,
                       numero_formato=_FMT_NUMERO_2 if valor is not None else None)
         linha += 1
-    _rotulo_valor(ws, linha, "Resumo", dispersao.get("resumo") or NAO_DISPONIVEL)
+    _rotulo_valor(ws, linha, "Resumo", _sanitizar_texto_externo(dispersao.get("resumo")) or NAO_DISPONIVEL)
     linha += 2
 
     consenso = relatorio.get("consenso") or {}
     ws.cell(row=linha, column=1, value="Consenso de recomendação").font = FONTE_TITULO_SECAO
     linha += 1
-    _rotulo_valor(ws, linha, "Categoria mais comum", consenso.get("categoria_mais_comum") or NAO_DISPONIVEL)
+    _rotulo_valor(
+        ws, linha, "Categoria mais comum",
+        _sanitizar_texto_externo(consenso.get("categoria_mais_comum")) or NAO_DISPONIVEL,
+    )
     linha += 1
     _rotulo_valor(ws, linha, "Casas com recomendação classificada", consenso.get("n_casas_com_recomendacao_classificada"))
     linha += 2
@@ -745,7 +784,7 @@ def _preencher_research(ws, ticker: str, relatorio: dict | None, agora: datetime
         ws.cell(row=linha, column=1, value=NAO_DISPONIVEL)
     else:
         for ponto in pontos_atencao:
-            ws.cell(row=linha, column=1, value=f"• {ponto}")
+            ws.cell(row=linha, column=1, value=f"• {_sanitizar_texto_externo(ponto)}")
             linha += 1
 
 
