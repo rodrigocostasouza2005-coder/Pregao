@@ -403,8 +403,31 @@ def comparaveis_setor(ticker: str, minimo_pares: int = 3) -> dict:
     # app.py:_painel_comparativo_watchlist e
     # ui/secoes.py:_tabela_watchlist_comparativa - zero mudanca de dado/
     # calculo, so' a forma de buscar (paralelo em vez de sequencial).
+    #
+    # TETO em max_workers (achado ALTO, docs/auditoria-mercado-macro-
+    # radar-refresh-20261210.md): o pool era `len(pares)` SEM limite - 1
+    # worker por par do setor. A expansao do universo pro IBrA (PR #411,
+    # 2026-12-07) quase dobrou "Varejo" (9->18 papeis, 8->17 pares), que
+    # ja levava 10,26s (mais que o dobro do "~4s aceitavel" documentado
+    # em 2026-12-01). Teto escolhido (8) alinhado ao MESMO numero ja
+    # usado em outros ThreadPoolExecutor leves do projeto (data/news.py:
+    # 1021, data/market_makers.py:57 - `min(8, len(...))`), nao um numero
+    # novo inventado. Medido de novo, rede real, isolando SO' o pool
+    # (bypassando o cache de obter_indicadores) com MGLU3/Varejo (17
+    # pares), alternando unbounded/cap=8 na MESMA execucao pra cancelar
+    # variancia temporal de rede: unbounded 7,10s/4,02s vs cap=8
+    # 5,06s/5,14s - dentro do ruido, sem piora relevante. A taxa de HTTP
+    # 401 "Invalid Crumb" (sintoma citado na auditoria) NAO caiu de forma
+    # clara com o teto nessas medicoes controladas (~85-90% das chamadas
+    # em ambos os casos, unbounded e cap=8) - parece ser o custo normal
+    # da 1a tentativa (curl_cffi, sessao nova a cada chamada) em
+    # _tk_info_com_retry, nao um efeito de contencao do pool, e ja e'
+    # absorvido pelo retry existente (0 resultado vazio em todas as
+    # medicoes). O teto fica mesmo assim: remove o crescimento NAO
+    # controlado de threads concorrentes atado a um fator externo (proximo
+    # rebalanceamento da B3 pode aumentar "Varejo" de novo, sem aviso).
     if pares:
-        with ThreadPoolExecutor(max_workers=len(pares)) as executor:
+        with ThreadPoolExecutor(max_workers=min(len(pares), 8)) as executor:
             indicadores_pares = list(executor.map(obter_indicadores, pares))
     else:
         indicadores_pares = []
