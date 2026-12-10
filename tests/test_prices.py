@@ -1539,18 +1539,33 @@ def test_obter_indicadores_novos_campos_ausentes_viram_none():
 # cobertura de juros, giro de ativos, FCO puro, CAGR de receita de 3
 # anos). Via tk.income_stmt/balance_sheet/cashflow (ANUAL), NUNCA usados
 # antes desta missão. Validado com rede real contra PETR4/WEGE3/ITUB4:
-# 4 colunas anuais utilizáveis (a mais antiga sempre vem sem Total
-# Revenue); EV/EBIT e cobertura de juros None pra ITUB4 (guard), giro de
+# 4 colunas anuais utilizáveis (a mais antiga sempre vem sem receita
+# total); EV/EBIT e cobertura de juros None pra ITUB4 (guard), giro de
 # ativos e FCO normais pra ITUB4 (sem guard - receita/ativos/caixa
 # operacional existem pra qualquer setor).
+#
+# ACHADO ALTO da auditoria de 2026-12-10
+# (docs/auditoria-visao360-ui-design-refresh-20261210.md item 1), FIX
+# EM 2026-12-10: os mocks abaixo usavam "Total Revenue" - o MESMO nome
+# de linha que o código buscava, então os testes validavam que o
+# CÓDIGO calculava certo a partir de uma premissa (nome da linha) que
+# nunca foi comparada contra a resposta REAL do yfinance. Confirmado
+# com rede real agora (8 tickers: PETR4, WEGE3, ITUB4, VALE3, AAPL,
+# BPAC11, MSFT, AAPL34 - BDR): "Total Revenue" NÃO EXISTE em nenhum
+# deles, "Operating Revenue" existe em TODOS. Os mocks abaixo passaram
+# a usar "Operating Revenue" (nome real hoje) - ver também o teste de
+# regressão test_obter_fundamentos_avancados_fallback_nome_antigo_total_
+# revenue, que mocka "Total Revenue" de propósito pra garantir que o
+# fallback continua funcionando se o yfinance reverter o nome ou algum
+# ticker específico ainda usar o nome antigo.
 # ============================================================
 
-def _dfs_fundamentos_anuais_fake(com_ebit=True):
+def _dfs_fundamentos_anuais_fake(com_ebit=True, nome_receita="Operating Revenue"):
     colunas = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"),
                pd.Timestamp("2023-12-31"), pd.Timestamp("2022-12-31"),
                pd.Timestamp("2021-12-31")]
     linhas_income = {
-        "Total Revenue": [100.0, 90.0, 85.0, 70.0, np.nan],
+        nome_receita: [100.0, 90.0, 85.0, 70.0, np.nan],
     }
     if com_ebit:
         linhas_income["EBIT"] = [20.0, 18.0, 16.0, 14.0, np.nan]
@@ -1626,13 +1641,35 @@ def test_obter_fundamentos_avancados_ev_ebit_none_quando_ebit_negativo():
     prices_mod.obter_fundamentos_avancados.clear()
     obter_indicadores.clear()
     colunas = [pd.Timestamp("2025-12-31")]
-    income_stmt = pd.DataFrame({"Total Revenue": [100.0], "EBIT": [-10.0], "Interest Expense": [5.0]}, index=colunas).T
+    income_stmt = pd.DataFrame({"Operating Revenue": [100.0], "EBIT": [-10.0], "Interest Expense": [5.0]}, index=colunas).T
     dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": pd.DataFrame()}
     with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
          patch.object(prices_mod, "obter_indicadores",
                        return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
         resultado = prices_mod.obter_fundamentos_avancados("WEGE3")
     assert resultado["ev_ebit"] is None
+
+
+def test_obter_fundamentos_avancados_fallback_nome_antigo_total_revenue():
+    """Teste de regressão do achado ALTO (auditoria 2026-12-10): o
+    fallback de nome de linha de receita (_NOMES_RECEITA_ANUAL) tem que
+    continuar aceitando "Total Revenue" (nome antigo, usado até
+    2026-12-04) mesmo que o yfinance hoje só devolva "Operating
+    Revenue" - nunca remover o nome antigo da lista, só adicionar o
+    novo na frente (robustez contra a PRÓXIMA renomeação do provedor,
+    ou contra algum ticker que ainda use o nome antigo). Este teste
+    FALHARIA se alguém reintroduzisse uma busca por um nome fixo só
+    ("Operating Revenue") sem a lista de fallback."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    dfs = _dfs_fundamentos_anuais_fake(nome_receita="Total Revenue")
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("WEGE3")
+    assert resultado["giro_ativos"] == pytest.approx(0.1)
+    assert resultado["cagr_receita_3a_pct"] == pytest.approx(((100.0 / 70.0) ** (1 / 3) - 1) * 100)
+    assert resultado["anos_disponiveis_receita"] == [2025, 2024, 2023, 2022]
 
 
 def test_obter_fundamentos_avancados_todos_none_quando_fonte_falha():
@@ -1737,7 +1774,7 @@ def test_fundamentos_anuais_com_retry_cache_compartilhado_entre_avancados_e_payo
     colunas = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"),
                pd.Timestamp("2023-12-31"), pd.Timestamp("2022-12-31")]
     income_stmt = pd.DataFrame({
-        "Total Revenue": [100.0, 90.0, 85.0, 70.0],
+        "Operating Revenue": [100.0, 90.0, 85.0, 70.0],
         "EBIT": [20.0, 18.0, 16.0, 14.0],
         "Interest Expense": [5.0, 4.0, 3.0, 2.0],
         "Net Income": [15947050000.0, 11789387000.0, 10000000000.0, 9000000000.0],
