@@ -2276,10 +2276,12 @@ def render_analisar(prefs: dict = None):
                     )
                 else:
                     st.caption(
-                        "Valores abaixo = sugestão automática (CAPM: Rf da curva ANBIMA de 5 anos + beta "
-                        "do PREGÃO + ERP Damodaran; crescimento: ROE × (1 − payout), travado pela "
-                        "expectativa Focus de IPCA + crescimento real conservador). Edite qualquer campo "
-                        "pra sobrescrever só nesta análise."
+                        "Valores abaixo = sugestão automática (CAPM: Rf normalizada [(1 + IPCA Focus) × "
+                        "(1 + taxa de juros real neutra do BC) − 1, desde a PR #425 — a curva ANBIMA à "
+                        "vista é só contexto, não entra mais no Ke] + beta do PREGÃO + ERP Damodaran; "
+                        "crescimento: ROE × (1 − payout), travado pela expectativa Focus de IPCA + "
+                        "crescimento real conservador). Edite qualquer campo pra sobrescrever só nesta "
+                        "análise."
                     )
                 diag = sugestao_dcf.get("_diagnostico") or {}
 

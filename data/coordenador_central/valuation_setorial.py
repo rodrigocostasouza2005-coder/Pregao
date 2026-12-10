@@ -310,28 +310,62 @@ def metodo_adequado(*setores, payout=None) -> dict:
 # limiar NUNCA entra em pvp_justo/preco_alvo/upside_pct, só decide se o
 # texto aparece.
 #
-# Calibração (dado real, 2026-12-07, mesma rede/fontes da auditoria):
-# gap Ke−g medido com `calcular_pvp_justo_gordon` real para todo o
-# universo de bancos/seguradoras cobertos pelo PREGÃO com ROE/payout
-# disponíveis nesta consulta (config.IBOVESPA_SETORES, rótulos "Bancos"/
-# "Bancos e Serviços Financeiros"/"Seguros"):
+# Calibração ORIGINAL (dado real, 2026-12-07, pré-PR #425): gap Ke−g
+# medido para todo o universo de bancos/seguradoras cobertos pelo PREGÃO
+# com ROE/payout disponíveis nesta consulta:
 #   BPAC11 20,6 p.p. · BBSE3 15,1 · ITUB4 17,6 · BBDC4 18,9 · SANB11 14,9 ·
 #   PSSA3 13,8 · CXSE3 13,7 · B3SA3 21,7 · ITSA4 16,2 · ABCB4 17,4 ·
 #   BRSR6 17,8 · BMGB4 15,9 · PINE4 19,3
-# (BBAS3 sem ROE no yfinance nesta consulta; IRBR3 com g_roe negativo,
-# rejeitado antes de chegar neste cálculo - nenhum dos dois entra na
-# distribuição). Faixa real: 13,7 p.p. (CXSE3/PSSA3) a 21,7 p.p. (B3SA3) -
-# confirma o achado da auditoria de que o gap é estruturalmente largo
-# (15-21 p.p.) pra praticamente todo o setor sob o juro real atual, mas
-# NÃO é universal: 3 dos 13 tickers reais testados (CXSE3, PSSA3, SANB11)
-# ficam abaixo de 15 p.p. 15,0 p.p. foi escolhido como limiar porque:
-# (a) é o valor já citado na auditoria (item 8, opção 2) como referência;
-# (b) deixa de fora os 3 casos genuinamente mais baixos da distribuição
-# real, em vez de disparar sempre (o que tornaria o aviso decorativo);
-# (c) ainda captura a maioria real dos tickers testados - o ponto central
-# da auditoria (o gap é sistêmico ao método sob este regime de juros, não
-# um defeito de ticker específico) continua visível na tela.
-LIMIAR_KE_GAP_G_PP = 15.0
+# Faixa real: 13,7 p.p. a 21,7 p.p. - 15,0 p.p. foi escolhido porque
+# deixava de fora só os 3 casos genuinamente mais baixos (CXSE3, PSSA3,
+# SANB11), capturando a maioria real da distribuição sem disparar sempre.
+#
+# RECALIBRAÇÃO (dado real, 2026-12-10, pós-PR #425 - achado C2 de
+# docs/auditoria-valuation-integridade-20261210.md, item CRÍTICO):
+# a PR #425 normalizou a Rf do CAPM automático (de "curva ANBIMA à
+# vista" pra "Rf normalizada" = IPCA Focus × taxa real neutra do BC),
+# baixando a Rf ~3,94 p.p. pra TODO o universo (medido hoje, mesma data/
+# hora da recalibração: Rf normalizada 10,5818% vs. Rf ANBIMA à vista
+# 14,5236%, delta = 3,9418 p.p.). Como Ke = Rf + beta×ERP, essa queda é
+# ADITIVA e INDEPENDENTE do beta de cada papel - o gap Ke−g de qualquer
+# ticker caiu pelo MESMO valor (~3,9 p.p.), confirmado comparando os
+# gaps de hoje com os mesmos tickers da calibração original (ex.: BPAC11
+# 20,6→16,7, ITUB4 17,6→13,7 - delta ≈3,9 p.p. em ambos, dentro do erro
+# de arredondamento). O limiar fixo de 15,0 p.p. NÃO foi recalibrado
+# junto - RADL3 (13,1 p.p. hoje) e TOTS3 (13,1 p.p. hoje), que cruzariam
+# o limiar antigo pra NEUTRO, hoje ficam ABAIXO dele e saem como
+# VENDA/COMPRA de confiança plena sem aviso, mesmo com o mesmo tipo de
+# tensão estrutural (Ke alto/g conservador) de antes - efeito colateral
+# não intencional da mudança de Rf, não uma mudança de fundamento real.
+#
+# Dado real medido hoje (2026-12-10, pipeline completo - `data/radar.py:
+# linha_valuation` -> `premissas_automaticas.montar_premissas_automaticas`,
+# rede real), amostra de 26 tickers com Ke/g calculados (13 bancos/
+# seguradoras via P/VP Gordon + 13 não-financeiras via DCF, cobrindo
+# varejo/tecnologia/commodities/utilities/consumo - WEGE3/EQTL3 excluídos
+# por REJEICAO_MODELO, g_roe negativo; BBAS3 excluído por ROE ausente no
+# yfinance, gap de dado conhecido):
+#   SUZB3 2,0 · VALE3 6,5 · PETR4 8,0 · CXSE3 9,8 · PSSA3 9,9 · CPFE3 10,6 ·
+#   SANB11 11,0 · BBSE3 11,2 · HYPE3 11,3 · GGBR4 11,7 · BMGB4 12,1 ·
+#   RAIL3 12,1 · ITSA4 12,3 · RADL3 13,1 · TOTS3 13,1 · ABCB4 13,5 ·
+#   ITUB4 13,7 · BRSR6 13,9 · BBDC4 14,9 · PINE4 15,4 · CSNA3 16,2 ·
+#   BPAC11 16,7 · B3SA3 17,8 · LREN3 17,9 · RENT3 18,8 · MGLU3 25,3
+# (mediana 12,7; faixa 2,0-25,3 p.p.).
+#
+# Novo limiar: 11,0 p.p. = 15,0 (limiar original) − 3,94 p.p. (delta de
+# Rf medido hoje) - preserva a MESMA seletividade relativa da calibração
+# original (mesmo raciocínio: excluir só os casos genuinamente mais
+# baixos da distribuição, nunca disparar sempre) contra a distribuição
+# ATUAL, não a de 2026-12-07: com 11,0 p.p., ficam de fora SUZB3, VALE3,
+# PETR4, CXSE3, PSSA3, CPFE3 (6 de 26 = 23%, quase a mesma proporção dos
+# 3 de 13 = 23% excluídos pela calibração original) - não é um número
+# escolhido à revelia, é a mesma régua original deslocada pelo mesmo
+# efeito macro que moveu toda a distribuição. RADL3 e TOTS3 (13,1 p.p.
+# ambos) voltam a ficar acima do limiar e recuperam o aviso/rebaixamento
+# pra NEUTRO (achado C2 corrigido). Validado também que a decisão não é
+# sensível ao arredondamento: 11,0 < 13,08/13,13 (RADL3/TOTS3) com margem
+# de >2 p.p., não é um corte raspando o valor exato de nenhum dos dois.
+LIMIAR_KE_GAP_G_PP = 11.0
 
 
 def texto_aviso_ke_gap_alto(ke, g, limiar_pp: float = LIMIAR_KE_GAP_G_PP) -> str | None:
