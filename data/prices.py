@@ -1000,10 +1000,12 @@ def _linha_anual(df, nome_linha: str, indice: int = 0):
         return None
 
 
-# _NOMES_RECEITA_ANUAL / _linha_anual_qualquer / _nome_linha_presente
+# _NOMES_ALTERNATIVOS / _linha_anual_qualquer / _nome_linha_presente
 # (2026-12-10, achado ALTO da auditoria de 2026-12-10,
-# docs/auditoria-visao360-ui-design-refresh-20261210.md item 1): o
-# yfinance renomeou a linha de receita total do income_stmt de "Total
+# docs/auditoria-visao360-ui-design-refresh-20261210.md item 1;
+# GENERALIZADO em 2026-12-11, achado 3/item 13 da auditoria
+# docs/auditoria-valuation-institucional-setores-qualidade-20261211.md):
+# o yfinance renomeou a linha de receita total do income_stmt de "Total
 # Revenue" pra "Operating Revenue" em algum momento entre 2026-12-04
 # (quando giro_ativos/cagr_receita_3a_pct foram implementados e
 # validados com rede real) e 2026-12-10 - confirmado de novo agora com
@@ -1019,14 +1021,68 @@ def _linha_anual(df, nome_linha: str, indice: int = 0):
 # ordem, nunca remove um nome antigo da lista (se o provedor reverter
 # de novo, ou algum ticker ainda usar o nome antigo, o fallback
 # continua funcionando sem precisar de outro fix).
-_NOMES_RECEITA_ANUAL = ("Operating Revenue", "Total Revenue")
+#
+# A auditoria de 2026-12-11 apontou que esse padrão só protegia a
+# receita - EBIT/Interest Expense/Total Assets/Operating Cash Flow (e,
+# numa segunda função, Net Income/Cash Dividends Paid) continuavam
+# usando _linha_anual() com nome fixo, sem fallback. Reinvestigado com
+# rede real agora (MESMOS 8 tickers acima) pra cada um dos 6 campos:
+#
+#   - "EBIT": nome ainda estável nos 6 não-financeiros testados
+#     (PETR4/WEGE3/VALE3/AAPL/MSFT/AAPL34); ausente em ITUB4/BPAC11
+#     (bancos) por falta de EBIT tradicional no plano de contas, não
+#     por rename - guard de setor já trata isso. "Operating Income" NÃO
+#     é equivalente (confirmado: VALE3 tem EBIT=6.694bi vs Operating
+#     Income=11.343bi - conceitos contábeis diferentes) - nunca tratado
+#     como fallback.
+#   - "Interest Expense": nome ainda estável nos 8 tickers (NaN em
+#     AAPL/AAPL34, ausência real de reporte, não rename). "Interest
+#     Expense Non Operating" confirmado EQUIVALENTE (valores idênticos
+#     linha a linha em PETR4/WEGE3; mesmo NaN em AAPL) - adicionado como
+#     fallback.
+#   - "Total Assets": nome ainda estável nos 8 tickers; nenhum nome
+#     alternativo equivalente encontrado no índice de balance_sheet -
+#     lista com um único nome.
+#   - "Operating Cash Flow": nome ainda estável nos 8 tickers. "Cash
+#     Flow From Continuing Operating Activities" confirmado EQUIVALENTE
+#     (valores idênticos em PETR4/ITUB4/VALE3/AAPL/MSFT, onde ambos
+#     presentes) - adicionado como fallback.
+#   - "Net Income": nome ainda estável nos 8 tickers. "Net Income
+#     Common Stockholders" confirmado EQUIVALENTE (valor idêntico nos 8
+#     tickers testados) - adicionado como fallback.
+#   - "Cash Dividends Paid": nome ainda estável nos 8 tickers. "Common
+#     Stock Dividend Paid" confirmado EQUIVALENTE (valor idêntico nos
+#     5/8 tickers onde ambos presentes: WEGE3/BPAC11/AAPL/MSFT/AAPL34) -
+#     adicionado como fallback.
+#
+# Nenhum dos 6 campos estava de fato quebrado hoje (diferente do caso
+# da receita, que já tinha virado None pra todos) - esta mudança é
+# puramente defensiva, mesma lógica do fix #432: se o yfinance renomear
+# qualquer uma dessas linhas no futuro, o fallback já cobre o nome
+# alternativo confirmado, sem exigir outro fix de emergência.
+_NOMES_ALTERNATIVOS = {
+    "receita": ("Operating Revenue", "Total Revenue"),
+    "ebit": ("EBIT",),
+    "interest_expense": ("Interest Expense", "Interest Expense Non Operating"),
+    "total_assets": ("Total Assets",),
+    "fco": ("Operating Cash Flow", "Cash Flow From Continuing Operating Activities"),
+    "net_income": ("Net Income", "Net Income Common Stockholders"),
+    "dividendos_pagos": ("Cash Dividends Paid", "Common Stock Dividend Paid"),
+}
+
+# Alias mantido por compatibilidade com comentários que já citavam este
+# nome antes da generalização - mesmo conteúdo de
+# _NOMES_ALTERNATIVOS["receita"].
+_NOMES_RECEITA_ANUAL = _NOMES_ALTERNATIVOS["receita"]
 
 
 def _linha_anual_qualquer(df, nomes_linha, indice: int = 0):
     """Como _linha_anual, mas tenta uma lista de nomes possíveis em
     ordem até achar o primeiro presente no índice do DataFrame -
     robustez contra renomeação de linha pelo provedor (ver comentário
-    acima de _NOMES_RECEITA_ANUAL)."""
+    acima de _NOMES_ALTERNATIVOS). Genérica: usada por qualquer um dos
+    campos de _NOMES_ALTERNATIVOS (receita, ebit, interest_expense,
+    total_assets, fco, net_income, dividendos_pagos), não só receita."""
     if df is None or df.empty:
         return None
     for nome in nomes_linha:
@@ -1139,17 +1195,29 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
     Campos ausentes viram None (nunca estimados) - mesma convenção de
     obter_indicadores. Usa o MESMO valor_mercado/divida_liquida já
     calculados por obter_indicadores (cache próprio de 12h, zero
-    requisição nova) pra montar o EV do EV/EBIT."""
+    requisição nova) pra montar o EV do EV/EBIT.
+
+    Todas as 5 linhas lidas de income_stmt/balance_sheet/cashflow (EBIT,
+    Interest Expense, receita, Total Assets, Operating Cash Flow) usam
+    fallback por lista de nomes (_NOMES_ALTERNATIVOS/_linha_anual_qualquer -
+    ver bloco de comentários acima), não mais só a receita - achado 3 da
+    auditoria de 2026-12-11. O retorno inclui '_nomes_linha_usados' com o
+    nome real usado por campo (None quando a linha não existia pra este
+    ticker), pra rastreabilidade."""
     symbol = _para_symbol_yf(ticker)
     dfs = _fundamentos_anuais_com_retry(symbol)
     income, balance, cashflow = dfs.get("income_stmt"), dfs.get("balance_sheet"), dfs.get("cashflow")
 
     financeiro = _setor_financeiro(ticker)
-    ebit = None if financeiro else _linha_anual(income, "EBIT")
-    interest_expense = None if financeiro else _linha_anual(income, "Interest Expense")
-    total_revenue = _linha_anual_qualquer(income, _NOMES_RECEITA_ANUAL)
-    total_assets = _linha_anual(balance, "Total Assets")
-    fco = _linha_anual(cashflow, "Operating Cash Flow")
+    nome_ebit = None if financeiro else _nome_linha_presente(income, _NOMES_ALTERNATIVOS["ebit"])
+    ebit = None if financeiro else _linha_anual_qualquer(income, _NOMES_ALTERNATIVOS["ebit"])
+    nome_interest_expense = None if financeiro else _nome_linha_presente(income, _NOMES_ALTERNATIVOS["interest_expense"])
+    interest_expense = None if financeiro else _linha_anual_qualquer(income, _NOMES_ALTERNATIVOS["interest_expense"])
+    total_revenue = _linha_anual_qualquer(income, _NOMES_ALTERNATIVOS["receita"])
+    nome_total_assets = _nome_linha_presente(balance, _NOMES_ALTERNATIVOS["total_assets"])
+    total_assets = _linha_anual_qualquer(balance, _NOMES_ALTERNATIVOS["total_assets"])
+    nome_fco = _nome_linha_presente(cashflow, _NOMES_ALTERNATIVOS["fco"])
+    fco = _linha_anual_qualquer(cashflow, _NOMES_ALTERNATIVOS["fco"])
 
     ind = obter_indicadores(ticker)
     valor_mercado = ind.get("valor_mercado")
@@ -1188,7 +1256,7 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
     # guarda os anos REAIS com receita válida, pra UI nunca afirmar mais
     # profundidade do que isso.
     anos_disponiveis, cagr_receita_3a_pct = [], None
-    nome_receita = _nome_linha_presente(income, _NOMES_RECEITA_ANUAL)
+    nome_receita = _nome_linha_presente(income, _NOMES_ALTERNATIVOS["receita"])
     if income is not None and not income.empty and nome_receita is not None:
         serie_receita = income.loc[nome_receita]
         anos_disponiveis = [
@@ -1208,6 +1276,19 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
         "cagr_receita_3a_pct": cagr_receita_3a_pct,
         "anos_disponiveis_receita": anos_disponiveis,
         "_coletado_em": datetime.now(timezone.utc).isoformat(),
+        # Rastreabilidade (achado 3/item 13 da auditoria de 2026-12-11):
+        # qual nome de linha de _NOMES_ALTERNATIVOS foi de fato usado
+        # pra cada campo - None quando a linha não existe pra este
+        # ticker (guard de setor ou fonte sem o dado), nunca confundido
+        # com "usou o nome alternativo". Campo novo, aditivo - não
+        # altera nenhuma chave já existente no retorno.
+        "_nomes_linha_usados": {
+            "ebit": nome_ebit,
+            "interest_expense": nome_interest_expense,
+            "receita": nome_receita,
+            "total_assets": nome_total_assets,
+            "fco": nome_fco,
+        },
     }
 
 
@@ -1243,14 +1324,22 @@ def obter_payout_calculado(ticker: str) -> dict:
     acima pro racional completo e a evidência de rede real).
 
     Retorna {'payout_ratio_calculado', 'disponivel', 'fonte'/'motivo',
-    'ano_fiscal'}. Nunca deve ser preferido sobre payout_ratio (tk.info)
-    quando este já existir - é estritamente um fallback, decisão de
-    quem chama (ver premissas_automaticas.py)."""
+    'ano_fiscal', 'nomes_linha_usados'}. Nunca deve ser preferido sobre
+    payout_ratio (tk.info) quando este já existir - é estritamente um
+    fallback, decisão de quem chama (ver premissas_automaticas.py).
+
+    Net Income e Cash Dividends Paid usam fallback por lista de nomes
+    (_NOMES_ALTERNATIVOS/_linha_anual_qualquer, achado 3 da auditoria de
+    2026-12-11) - 'nomes_linha_usados' no retorno rastreia qual nome
+    real foi usado por campo."""
     symbol = _para_symbol_yf(ticker)
     dfs = _fundamentos_anuais_com_retry(symbol)
     income, cashflow = dfs.get("income_stmt"), dfs.get("cashflow")
-    net_income = _linha_anual(income, "Net Income")
-    dividendos_pagos = _linha_anual(cashflow, "Cash Dividends Paid")
+    nome_net_income = _nome_linha_presente(income, _NOMES_ALTERNATIVOS["net_income"])
+    net_income = _linha_anual_qualquer(income, _NOMES_ALTERNATIVOS["net_income"])
+    nome_dividendos_pagos = _nome_linha_presente(cashflow, _NOMES_ALTERNATIVOS["dividendos_pagos"])
+    dividendos_pagos = _linha_anual_qualquer(cashflow, _NOMES_ALTERNATIVOS["dividendos_pagos"])
+    nomes_linha_usados = {"net_income": nome_net_income, "dividendos_pagos": nome_dividendos_pagos}
     ano_fiscal = None
     if income is not None and not income.empty:
         try:
@@ -1259,20 +1348,25 @@ def obter_payout_calculado(ticker: str) -> dict:
             ano_fiscal = None
     if net_income is None or dividendos_pagos is None or net_income <= 0:
         motivo = (
-            "Net Income e/ou Cash Dividends Paid indisponíveis em income_stmt/cashflow, ou lucro "
-            "líquido do ano fiscal mais recente <= 0 (payout não tem leitura real nesse caso)."
+            "Net Income e/ou Cash Dividends Paid (ou nomes alternativos equivalentes - ver "
+            "_NOMES_ALTERNATIVOS) indisponíveis em income_stmt/cashflow, ou lucro líquido do ano "
+            "fiscal mais recente <= 0 (payout não tem leitura real nesse caso)."
         )
-        return {"payout_ratio_calculado": None, "disponivel": False, "motivo": motivo, "ano_fiscal": ano_fiscal}
+        return {
+            "payout_ratio_calculado": None, "disponivel": False, "motivo": motivo, "ano_fiscal": ano_fiscal,
+            "nomes_linha_usados": nomes_linha_usados,
+        }
     payout = abs(dividendos_pagos) / net_income
     return {
         "payout_ratio_calculado": payout,
         "disponivel": True,
         "fonte": (
-            "yfinance — income_stmt (Net Income) / cashflow (Cash Dividends Paid), "
+            f"yfinance — income_stmt ({nome_net_income}) / cashflow ({nome_dividendos_pagos}), "
             f"ano fiscal {ano_fiscal or 'mais recente'} — fallback real usado porque tk.info "
             "não reportou payoutRatio."
         ),
         "ano_fiscal": ano_fiscal,
+        "nomes_linha_usados": nomes_linha_usados,
     }
 
 
