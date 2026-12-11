@@ -1,0 +1,84 @@
+name: Research — extração de premissas em lote
+
+# Workflow NOVO (decisão deliberada, não um step a mais num workflow já
+# existente - ver jobs/research_premissas_lote.py pro racional completo):
+# o job precisa rodar num horário que NÃO compita pela mesma cota diária
+# da Groq (GROQ_API_KEY, TPD 200.000 tokens/dia POR MODELO) com os outros
+# 2 consumidores já agendados, que juntos já cobrem quase todo o dia útil:
+#   - coletores-nuvem.yml: seg-sex, 07:00-20:11 BRT (a cada ~30min)
+#   - comite-noturno.yml: seg-sex, 19:45-20:49 BRT
+# Colocar este job como um step extra em qualquer um dos dois forçaria a
+# MESMA janela de horário que já é concorrida - o próprio objetivo deste
+# agendamento (evitar concorrência de cota) ficaria impossível de cumprir
+# sem um horário próprio. Escolhido 03h BRT (06h UTC) - varias horas depois
+# do último disparo do Comitê Noturno da noite anterior e varias horas
+# antes do primeiro disparo dos coletores-nuvem do dia, dando folga real
+# pro TPD (janela rolante de 24h) não estar comprometido por nenhum dos
+# dois quando este job roda.
+on:
+  schedule:
+    # 03h00/03h15 de Brasília (UTC-3), seg-sex - mesma lógica de reserva
+    # dos outros 3 workflows agendados (GitHub descarta/atrasa disparos de
+    # schedule sob carga, ver MANUAL.md "Disparo externo dos
+    # agendamentos") - minutos quebrados de propósito (:00/:30 são os mais
+    # congestionados).
+    - cron: "3 6 * * 1-5"
+    - cron: "19 6 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: research-premissas-lote
+  cancel-in-progress: false
+
+jobs:
+  extrair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Validar credenciais do Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
+            echo "::error::Configure SUPABASE_URL e SUPABASE_SECRET_KEY em Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Extrair premissas de research em lote (teto pequeno, incremental)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          # Mesma GROQ_API_KEY já configurada desde 2026-11-14 (comite-
+          # noturno.yml/coletores-nuvem.yml) - nenhuma credencial nova.
+          # Opcional de propósito (não entra na checagem "Validar
+          # credenciais" acima, mesmo padrão de coletores-nuvem.yml): sem
+          # ela, config.obter_credenciais_groq() devolve None e o job
+          # cancela com segurança (stats["erro"]="sem_credencial"), sem
+          # quebrar o workflow.
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          # Indexação automática por embeddings (data/research/embeddings.py)
+          # já roda agendada via coletores-nuvem.yml/jobs.coordenador sobre
+          # qualquer linha NOVA de research_premissas - não precisa (e não
+          # deve) ser repetida aqui; GEMINI_API_KEY não é lida por este job.
+          STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+          PYTHONUNBUFFERED: "1"
+        run: python -m jobs.research_premissas_lote
