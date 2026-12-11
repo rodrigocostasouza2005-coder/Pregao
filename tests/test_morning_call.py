@@ -665,6 +665,132 @@ def test_executar_disparo_agendado_tarde_demais_nao_falha_o_job_do_actions(monke
     assert "atrasou" in chamadas_registro[0][1]["erro"]
 
 
+def test_executar_disparo_agendado_cruzando_meia_noite_e_bloqueado_regressao_corte_consciente_de_data(monkeypatch):
+    """Regressão do bug real observado em produção (run 48704129521,
+    madrugada de 10->11/12/2026 - ver
+    docs/diagnostico-morningcall-cron-20261211.md, seção 3): um lote de
+    reservas atrasadas do Morning Call cruzou a meia-noite BRT e chegou
+    às 00:13 - o corte ANTIGO só checava `agora.time() >= 17h`, e
+    `00:13 < 17h` é verdadeiro, então o guard NÃO bloqueava e um e-mail
+    real saiu com dado de madrugada rotulado com a data errada (ocupando
+    a vaga de idempotência diária do dia seguinte). Este teste reproduz
+    exatamente esse horário (00:13 de um dia qualquer, GITHUB_EVENT_NAME=
+    schedule) e confirma que a correção (janela consciente, não só hora
+    do relógio) bloqueia - sem isto, o teste falharia tentando montar o
+    texto/enviar e-mail (nenhum assinante real deveria ser contactado
+    neste horário)."""
+    chamadas_envio = []
+    chamadas_registro = []
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setattr(mc, "diagnosticar_persistencia", lambda: {"ok": True, "etapa": "OK", "detalhe": ""})
+    monkeypatch.setattr(mc, "obter_cliente", lambda: (_ for _ in ()).throw(AssertionError("não deveria nem consultar Supabase - deve pular antes")))
+    monkeypatch.setattr(mc, "montar_morning_call", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("não deveria montar texto - madrugada, fora da janela real dos crons")))
+    monkeypatch.setattr(mc, "enviar_email", lambda *a, **k: chamadas_envio.append((a, k)) or {"ok": True, "erro": None})
+    monkeypatch.setattr(mc, "registrar_tentativa", lambda *a, **k: chamadas_registro.append((a, k)))
+
+    agora_madrugada = datetime(2026, 12, 11, 0, 13, 54, tzinfo=TZ_SP)
+    codigo = mc.executar(agora=agora_madrugada)
+
+    assert codigo == 0
+    assert chamadas_envio == []
+    assert chamadas_registro[0][1]["execucao_ok"] is False
+    assert "antes das" in chamadas_registro[0][1]["erro"]
+
+
+@pytest.mark.parametrize("hora_min", [(0, 0), (2, 30), (4, 59)])
+def test_executar_disparo_agendado_qualquer_hora_da_madrugada_e_bloqueado(monkeypatch, hora_min):
+    """Mesma proteção acima, variando o horário dentro de toda a faixa
+    "madrugada" (00:00 a 04:59 BRT) - qualquer um deles só pode ser
+    entrega atrasada que já virou o dia civil (nenhum cron real de
+    Morning Call dispara antes das 06:03 BRT)."""
+    chamadas_envio = []
+    chamadas_registro = []
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setattr(mc, "diagnosticar_persistencia", lambda: {"ok": True, "etapa": "OK", "detalhe": ""})
+    monkeypatch.setattr(mc, "obter_cliente", lambda: (_ for _ in ()).throw(AssertionError("não deveria nem consultar Supabase - deve pular antes")))
+    monkeypatch.setattr(mc, "montar_morning_call", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("não deveria montar texto - madrugada")))
+    monkeypatch.setattr(mc, "enviar_email", lambda *a, **k: chamadas_envio.append((a, k)) or {"ok": True, "erro": None})
+    monkeypatch.setattr(mc, "registrar_tentativa", lambda *a, **k: chamadas_registro.append((a, k)))
+
+    hora, minuto = hora_min
+    agora = datetime(2026, 12, 11, hora, minuto, tzinfo=TZ_SP)
+    codigo = mc.executar(agora=agora)
+
+    assert codigo == 0
+    assert chamadas_envio == []
+    assert chamadas_registro[0][1]["execucao_ok"] is False
+
+
+def test_executar_envia_dentro_da_janela_real_da_manha_as_06h10(monkeypatch):
+    """Caso legítimo que NÃO pode regredir com a correção: disparo
+    AGENDADO chegando dentro da janela real dos crons (06:03-07:47 BRT,
+    ex: 06:10) precisa continuar enviando normalmente - a correção só
+    deve bloquear ANTES de 05:00 BRT, nunca dentro da janela da manhã."""
+    cliente = _cliente_fake_com_resultado([])
+    chamadas_envio = []
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setattr(mc, "diagnosticar_persistencia", lambda: {"ok": True, "etapa": "OK", "detalhe": ""})
+    monkeypatch.setattr(mc, "obter_cliente", lambda: cliente)
+    monkeypatch.setattr(mc, "listar_assinantes_morning_call", lambda *_a, **_k: ["assinante@exemplo.com"])
+    monkeypatch.setattr(mc, "montar_morning_call", lambda *_a, **_k: "texto")
+    monkeypatch.setattr(mc, "enviar_email", lambda *a, **k: chamadas_envio.append((a, k)) or {"ok": True, "erro": None})
+    monkeypatch.setattr(mc, "registrar_tentativa", lambda *a, **k: None)
+
+    agora_manha = datetime(2026, 12, 11, 6, 10, tzinfo=TZ_SP)
+    codigo = mc.executar(agora=agora_manha)
+
+    assert codigo == 0
+    assert len(chamadas_envio) == 1
+    assert chamadas_envio[0][1].get("destinatario") == "assinante@exemplo.com"
+
+
+@pytest.mark.parametrize("hora_min", [(10, 0), (15, 0)])
+def test_executar_envia_atrasado_mas_no_mesmo_dia_civil_com_aviso_de_atraso(monkeypatch, hora_min):
+    """Caso legítimo que NÃO pode regredir: disparo AGENDADO atrasado mas
+    ainda dentro do mesmo dia civil, antes das 17h (ex: 10h ou 15h BRT) -
+    continua enviando normalmente, COM o aviso de atraso no assunto/corpo
+    (ver _edicao_atrasada/_assunto/_com_aviso_atraso), sem ser bloqueado
+    pelo corte (nem o antigo >=17h, nem a nova janela <05h)."""
+    cliente = _cliente_fake_com_resultado([])
+    chamadas_envio = []
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setattr(mc, "diagnosticar_persistencia", lambda: {"ok": True, "etapa": "OK", "detalhe": ""})
+    monkeypatch.setattr(mc, "obter_cliente", lambda: cliente)
+    monkeypatch.setattr(mc, "listar_assinantes_morning_call", lambda *_a, **_k: ["assinante@exemplo.com"])
+    monkeypatch.setattr(mc, "montar_morning_call", lambda *_a, **_k: "texto")
+    monkeypatch.setattr(mc, "enviar_email", lambda *a, **k: chamadas_envio.append((a, k)) or {"ok": True, "erro": None})
+    monkeypatch.setattr(mc, "registrar_tentativa", lambda *a, **k: None)
+
+    hora, minuto = hora_min
+    agora = datetime(2026, 12, 11, hora, minuto, tzinfo=TZ_SP)
+    codigo = mc.executar(agora=agora)
+
+    assert codigo == 0
+    assert len(chamadas_envio) == 1
+    assunto = chamadas_envio[0][0][0]
+    assert "com atraso" in assunto
+
+
+def test_enviar_teste_nunca_e_bloqueado_pelo_corte_mesmo_de_madrugada(monkeypatch):
+    """enviar_teste() é o envio MANUAL (workflow_dispatch/local, usado
+    pelo próprio Rodrigo pra validar) - nunca deve ganhar o guard de
+    corte agendado, mesmo chamado num horário de madrugada que bloquearia
+    um disparo AGENDADO. O guard em executar() só olha
+    GITHUB_EVENT_NAME == 'schedule'; enviar_teste() nem chama esse trecho
+    de código - este teste prova isso executando de madrugada e
+    confirmando que o e-mail de teste sai."""
+    chamadas_envio = []
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")  # mesmo assim com NAME=schedule setado
+    monkeypatch.setattr(mc, "enviar_email", lambda *a, **k: chamadas_envio.append((a, k)) or {"ok": True, "erro": None})
+
+    agora_madrugada = datetime(2026, 12, 11, 0, 13, tzinfo=TZ_SP)
+    resultado = mc.enviar_teste("teste@exemplo.com", agora=agora_madrugada)
+
+    assert resultado["ok"] is True
+    assert len(chamadas_envio) == 1
+    assert chamadas_envio[0][1].get("destinatario") == "teste@exemplo.com"
+
+
 def test_executar_pula_envio_quando_todos_ja_enviados_hoje_regressao_retry_duplicado(monkeypatch):
     """Regressão: um retry manual (ou "Re-run failed jobs" no GitHub
     Actions) rodando executar() de novo no MESMO dia depois de um
