@@ -1672,6 +1672,91 @@ def test_obter_fundamentos_avancados_fallback_nome_antigo_total_revenue():
     assert resultado["anos_disponiveis_receita"] == [2025, 2024, 2023, 2022]
 
 
+def test_obter_fundamentos_avancados_fallback_nome_alternativo_interest_expense():
+    """Teste de regressão do achado 3/item 13 da auditoria de
+    2026-12-11 (docs/auditoria-valuation-institucional-setores-
+    qualidade-20261211.md): "Interest Expense Non Operating" é o nome
+    alternativo CONFIRMADO com rede real (PETR4/WEGE3 - valores
+    idênticos linha a linha a "Interest Expense") - o fallback tem que
+    continuar calculando cobertura_juros mesmo se o yfinance só expuser
+    esse nome alternativo (nunca o nome atual). Este teste FALHARIA se
+    alguém reintroduzisse uma busca por nome fixo só ("Interest
+    Expense") sem a lista de fallback."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    income_stmt = pd.DataFrame({
+        "Operating Revenue": [100.0], "EBIT": [20.0], "Interest Expense Non Operating": [5.0],
+    }, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": pd.DataFrame()}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("WEGE3")
+    assert resultado["cobertura_juros"] == pytest.approx(4.0)
+    assert resultado["_nomes_linha_usados"]["interest_expense"] == "Interest Expense Non Operating"
+
+
+def test_obter_fundamentos_avancados_fallback_nome_alternativo_fco():
+    """Teste de regressão do achado 3/item 13 (mesma auditoria acima):
+    "Cash Flow From Continuing Operating Activities" é o nome
+    alternativo CONFIRMADO com rede real (PETR4/ITUB4/VALE3/AAPL/MSFT -
+    valores idênticos a "Operating Cash Flow" onde ambos presentes) - o
+    fallback tem que continuar calculando fco mesmo se o yfinance só
+    expuser esse nome alternativo."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    income_stmt = pd.DataFrame({"Operating Revenue": [100.0]}, index=colunas).T
+    cashflow = pd.DataFrame({"Cash Flow From Continuing Operating Activities": [30.0]}, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("WEGE3")
+    assert resultado["fco"] == pytest.approx(30.0)
+    assert resultado["_nomes_linha_usados"]["fco"] == "Cash Flow From Continuing Operating Activities"
+
+
+def test_obter_fundamentos_avancados_nomes_linha_usados_rastreavel():
+    """'_nomes_linha_usados' (achado 3/item 13 da auditoria de
+    2026-12-11 - rastreabilidade pedida) tem que expor o nome REAL de
+    linha usado por campo quando o dado existe (nome primário, nenhum
+    fallback necessário nos dados de teste)."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    dfs = _dfs_fundamentos_anuais_fake()
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("WEGE3")
+    assert resultado["_nomes_linha_usados"] == {
+        "ebit": "EBIT",
+        "interest_expense": "Interest Expense",
+        "receita": "Operating Revenue",
+        "total_assets": "Total Assets",
+        "fco": "Operating Cash Flow",
+    }
+
+
+def test_obter_fundamentos_avancados_nomes_linha_usados_none_para_banco_guard():
+    """Guard de setor financeiro bloqueia ebit/interest_expense pra
+    bancos mesmo que a linha exista no DataFrame mockado -
+    '_nomes_linha_usados' tem que refletir None pra esses 2 campos
+    (consistente com ev_ebit/cobertura_juros também None, ver teste
+    test_obter_fundamentos_avancados_guard_bloqueia_ev_ebit_e_cobertura_
+    juros_para_banco)."""
+    prices_mod.obter_fundamentos_avancados.clear()
+    obter_indicadores.clear()
+    dfs = _dfs_fundamentos_anuais_fake(com_ebit=True)
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs), \
+         patch.object(prices_mod, "obter_indicadores",
+                       return_value={"valor_mercado": 1000.0, "divida_liquida": 100.0}):
+        resultado = prices_mod.obter_fundamentos_avancados("ITUB4")
+    assert resultado["_nomes_linha_usados"]["ebit"] is None
+    assert resultado["_nomes_linha_usados"]["interest_expense"] is None
+
+
 def test_obter_fundamentos_avancados_todos_none_quando_fonte_falha():
     prices_mod.obter_fundamentos_avancados.clear()
     obter_indicadores.clear()
@@ -1746,6 +1831,42 @@ def test_obter_payout_calculado_none_quando_lucro_liquido_negativo_ou_zero():
         resultado = prices_mod.obter_payout_calculado("TESTE")
     assert resultado["disponivel"] is False
     assert resultado["payout_ratio_calculado"] is None
+
+
+def test_obter_payout_calculado_fallback_nomes_alternativos_net_income_e_dividendos():
+    """Teste de regressão do achado 3/item 13 da auditoria de
+    2026-12-11: "Net Income Common Stockholders" e "Common Stock
+    Dividend Paid" são os nomes alternativos CONFIRMADOS com rede real
+    (idênticos a "Net Income"/"Cash Dividends Paid" nos 8 tickers
+    testados) - o fallback tem que continuar calculando o payout mesmo
+    se o yfinance só expuser esses nomes alternativos."""
+    prices_mod.obter_payout_calculado.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    income_stmt = pd.DataFrame({"Net Income Common Stockholders": [15947050000.0]}, index=colunas).T
+    cashflow = pd.DataFrame({"Common Stock Dividend Paid": [-4019818000.0]}, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_payout_calculado("BPAC11")
+    assert resultado["disponivel"] is True
+    assert resultado["payout_ratio_calculado"] == pytest.approx(4019818000.0 / 15947050000.0)
+    assert resultado["nomes_linha_usados"] == {
+        "net_income": "Net Income Common Stockholders",
+        "dividendos_pagos": "Common Stock Dividend Paid",
+    }
+
+
+def test_obter_payout_calculado_nomes_linha_usados_com_nomes_primarios():
+    """'nomes_linha_usados' (rastreabilidade, achado 3/item 13) tem que
+    expor os nomes primários quando são eles que existem no DataFrame -
+    nenhum fallback necessário."""
+    prices_mod.obter_payout_calculado.clear()
+    colunas = [pd.Timestamp("2025-12-31")]
+    income_stmt = pd.DataFrame({"Net Income": [1000.0]}, index=colunas).T
+    cashflow = pd.DataFrame({"Cash Dividends Paid": [-100.0]}, index=colunas).T
+    dfs = {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_payout_calculado("TESTE")
+    assert resultado["nomes_linha_usados"] == {"net_income": "Net Income", "dividendos_pagos": "Cash Dividends Paid"}
 
 
 def test_fundamentos_anuais_com_retry_cache_compartilhado_entre_avancados_e_payout():
