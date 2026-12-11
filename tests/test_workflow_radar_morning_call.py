@@ -158,6 +158,31 @@ def test_primeiro_disparo_chega_antes_da_abertura_da_b3():
     )
 
 
+def test_janela_inicio_envio_agendado_fica_antes_do_primeiro_cron_real():
+    """Guardrail pra missão 'corte consciente de data' (2026-12-11):
+    jobs/morning_call.py bloqueia disparo AGENDADO que chega ANTES de
+    data/morning_call_editorial.py:_JANELA_MANHA_INICIO_ENVIO_AGENDADO
+    (05:00 BRT hoje), partindo da premissa de que NENHUM cron real do
+    Morning Call dispara antes disso. Se algum dia um cron novo for
+    adicionado mais cedo que 05:00 BRT sem atualizar a constante junto,
+    esse disparo legítimo seria bloqueado por engano - este teste
+    detecta essa divergência antes que aconteça em produção."""
+    from data.morning_call_editorial import _JANELA_MANHA_INICIO_ENVIO_AGENDADO
+
+    texto = _conteudo()
+    crons_mc = _crons_do_if(texto, "morning-call")
+    base = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    for cron in crons_mc:
+        minuto, hora = (int(x) for x in cron.split()[:2])
+        momento_brt = base.replace(hour=hora, minute=minuto).astimezone(_TZ_SP)
+        assert momento_brt.time() >= _JANELA_MANHA_INICIO_ENVIO_AGENDADO, (
+            f"cron {cron!r} dispara às {momento_brt:%H:%M} BRT, antes da janela "
+            f"({_JANELA_MANHA_INICIO_ENVIO_AGENDADO}) - esse disparo legítimo seria "
+            "bloqueado por engano pelo corte consciente de data; atualize a "
+            "constante junto com o cron."
+        )
+
+
 def test_concurrency_por_job_nao_por_workflow():
     """Com um grupo único no workflow, o GitHub mantém só 1 pendente e
     cancela o anterior - um Radar enfileirado podia derrubar o Morning

@@ -23,7 +23,7 @@ from data.macro import (
     obter_selic_meta, obter_selic_meta_copom,
 )
 from data.morning_call_editorial import (
-    _CORTE_ENVIO_AGENDADO, _LIMITE_HORARIO_PREVISTO,
+    _CORTE_ENVIO_AGENDADO, _JANELA_MANHA_INICIO_ENVIO_AGENDADO, _LIMITE_HORARIO_PREVISTO,
     _com_fonte_preferida, _macro_rows, _ordem_editorial, _referencia_cotacao, e_noticia_de_empresa,
     editoria_por_assunto, filtrar_noticias, montar_edicao, nota_sessao,
 )
@@ -980,10 +980,32 @@ def executar(agora=None):
     obter_curva_pre()
 
     agora = agora or datetime.now(TZ_SP)
-    if os.getenv("GITHUB_EVENT_NAME") == "schedule" and agora.time() >= _CORTE_ENVIO_AGENDADO:
-        motivo = (f"Disparo agendado do Morning Call chegou às {agora.strftime('%H:%M')} "
-                  f"(depois das {_CORTE_ENVIO_AGENDADO.strftime('%H:%M')}) - edição do dia não enviada. "
-                  "O agendador do GitHub atrasou; ver MANUAL.md, 'Disparo externo dos agendamentos'.")
+    # Corte consciente de JANELA, não só de hora do relógio (missão
+    # "corte consciente de data", 2026-12-11 - bug real observado em
+    # produção, run 48704129521: ver comentário completo e risco residual
+    # em data/morning_call_editorial.py:_JANELA_MANHA_INICIO_ENVIO_AGENDADO).
+    # Antes só bloqueava `agora.time() >= 17h`; um lote de reservas
+    # atrasadas que cruza a meia-noite BRT chegava com `agora.time()` tipo
+    # "00:13" (< 17h) e furava o corte. Agora também bloqueia disparo
+    # AGENDADO que chega ANTES do início da janela real dos 8 crons
+    # (06:03-07:47 BRT) - um disparo agendado nunca chega adiantado
+    # (GitHub Actions atrasa, nunca antecipa `schedule`), então qualquer
+    # coisa antes de 05:00 BRT só pode ser entrega atrasada que já virou
+    # o dia civil.
+    depois_do_corte = agora.time() >= _CORTE_ENVIO_AGENDADO
+    antes_da_janela = agora.time() < _JANELA_MANHA_INICIO_ENVIO_AGENDADO
+    if os.getenv("GITHUB_EVENT_NAME") == "schedule" and (depois_do_corte or antes_da_janela):
+        if antes_da_janela:
+            motivo = (f"Disparo agendado do Morning Call chegou às {agora.strftime('%H:%M')} "
+                      f"(antes das {_JANELA_MANHA_INICIO_ENVIO_AGENDADO.strftime('%H:%M')}, início da "
+                      "janela real dos crons de Morning Call) - isto só acontece quando um lote de "
+                      "reservas atrasadas cruza a meia-noite BRT; edição do dia não enviada pra evitar "
+                      "mandar dado de madrugada rotulado com a data errada. O agendador do GitHub "
+                      "atrasou; ver MANUAL.md, 'Disparo externo dos agendamentos'.")
+        else:
+            motivo = (f"Disparo agendado do Morning Call chegou às {agora.strftime('%H:%M')} "
+                      f"(depois das {_CORTE_ENVIO_AGENDADO.strftime('%H:%M')}) - edição do dia não enviada. "
+                      "O agendador do GitHub atrasou; ver MANUAL.md, 'Disparo externo dos agendamentos'.")
         print(f"::warning::{motivo}")
         registrar_tentativa(
             "MORNING CALL",

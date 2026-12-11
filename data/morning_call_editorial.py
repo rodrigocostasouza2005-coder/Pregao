@@ -68,6 +68,44 @@ _LIMITE_HORARIO_PREVISTO = time(7, 30)
 # ver jobs/morning_call.py:_CORTE_ENVIO_AGENDADO (não mudou nesta missão).
 _CORTE_ENVIO_AGENDADO = time(17, 0)
 
+# Início da janela legítima de disparo AGENDADO (missão "corte consciente
+# de data", 2026-12-11 - ver docs/diagnostico-morningcall-cron-20261211.md,
+# seções 3 e 8/alternativa 2). Bug real observado em produção (run
+# 48704129521, madrugada de 10->11/12): o corte original só olhava
+# `agora.time() >= _CORTE_ENVIO_AGENDADO` (17h) - um lote de reservas
+# atrasadas que cruza a meia-noite BRT chega com `agora.time()` tipo
+# "00:13", que é MENOR que 17h, então o corte (corretamente pensado pra
+# "atrasado dentro do mesmo dia") deixava passar um envio que na verdade
+# estava 17h+ atrasado, só porque o relógio "zerou" ao virar o dia civil.
+#
+# Os 8 crons de Morning Call (.github/workflows/radar-morning-call.yml)
+# disparam TODOS entre 06:03 e 07:47 BRT (09:03-10:47 UTC) - não existe,
+# nem é esperado existir, nenhum disparo agendado legítimo fora dessa
+# janela estreita da manhã. GitHub Actions `schedule` pode atrasar um
+# disparo, nunca antecipá-lo (confirmado na documentação oficial, citada
+# na seção 2 do diagnóstico) - logo um disparo AGENDADO que chega ANTES
+# de 05:00 BRT só pode ser uma entrega atrasada que já cruzou a virada do
+# dia civil (nunca uma execução legítima "adiantada"). 05:00 dá ~1h de
+# margem de segurança antes do cron mais cedo (06:03), suficiente pra
+# absorver qualquer jitter do agendador sem arriscar bloquear um disparo
+# real.
+#
+# LIMITAÇÃO CONHECIDA (documentar honestamente, não escondido): esta é
+# uma heurística de JANELA, não uma verificação real de "qual era a data
+# nominal do slot" - o workflow não passa `github.event.schedule` (nem
+# nenhum timestamp nominal) pro processo Python hoje (confirmado lendo
+# jobs/morning_call.py e .github/workflows/radar-morning-call.yml: só o
+# step de diagnóstico, separado, recebe isso, e só pra log). Um atraso
+# HIPOTÉTICO ainda maior - grande o suficiente pra pousar dentro da
+# janela 05:00-07:47 BRT do dia CIVIL SEGUINTE (ex: 30h+ de atraso) -
+# pareceria "um disparo legítimo da manhã" e não seria pego por esta
+# correção. Isso é um risco residual aceito nesta missão: não há como
+# diferenciar esse caso do caso legítimo sem o GitHub passar o slot
+# nominal real pro script (plumbing nova, fora do escopo desta correção
+# pequena e local - ver alternativa 3 do diagnóstico pra solução mais
+# robusta/definitiva).
+_JANELA_MANHA_INICIO_ENVIO_AGENDADO = time(5, 0)
+
 TAG_FATO = "FATO"
 TAG_ACOMPANHAR = "ACOMPANHAR"
 
