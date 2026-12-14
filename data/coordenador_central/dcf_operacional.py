@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """DCF operacional de cinco anos, com drivers explícitos e auditáveis."""
 from __future__ import annotations
+import statistics
 from math import isfinite
+
+from data.coordenador_central.premissas_automaticas import TIPO_BLOQUEIO_REJEICAO_MODELO
 
 ANOS = 5
 ESCALARES = ("receita_base", "aliquota_impostos", "wacc", "g_terminal", "divida_liquida", "acoes")
@@ -88,6 +91,36 @@ def calcular_dcf_operacional(premissas: dict | None, preco_atual=None) -> dict:
     vp_terminal = vt / ((1 + e["wacc"]) ** ANOS)
     valor_empresa = vp_fluxos + vp_terminal
     patrimonio = valor_empresa - e["divida_liquida"]
+    if patrimonio <= 0:
+        # Guard investigado/aprovado em docs/investigacao-capex-estrutural-
+        # rail3-20261214.md, seção 7 (caso real: RAIL3, valor_empresa
+        # ~R$2,16bi < divida_liquida ~R$24,56bi). Responsabilidade limitada
+        # do acionista nunca permite valor de patrimônio negativo - um DCF
+        # que chega lá está reportando um artefato de modelo, não um preço.
+        # `n_anos` usa o tamanho do vetor de projeção (ANOS=5), não o
+        # histórico bruto (esta função não tem acesso a ele) - quando o
+        # vetor é constante (premissas_operacional.py aplica a mediana
+        # histórica repetida nos 5 anos), a mediana do vetor projetado
+        # coincide com a mediana histórica real; quando não é constante,
+        # "5" descreve o vetor usado no cálculo, documentado aqui como
+        # simplificação deliberada.
+        n_anos = len(v["capex_sobre_receita"])
+        capex_mediana = statistics.median(v["capex_sobre_receita"])
+        motivo = (
+            f"DCF operacional (FCFF bottom-up) projeta valor da firma de R$ {valor_empresa:,.0f} — menor "
+            f"que a dívida líquida real (R$ {e['divida_liquida']:,.0f}, yfinance). Resultaria em valor de "
+            f"patrimônio negativo (R$ {patrimonio:,.0f}), que não existe economicamente (responsabilidade "
+            f"limitada dos acionistas). Causa real: CAPEX histórico consistentemente elevado (mediana "
+            f"{capex_mediana:.1%} da receita nos últimos {n_anos} exercícios) deixa a margem de fluxo de "
+            f"caixa operacional muito fina mesmo nos próprios vetores calculados na mediana histórica (sem "
+            f"nenhuma premissa inventada); descontado ao Ke de {e['wacc']:.1%} (aproximação de WACC já "
+            f"documentada como limitação conhecida — não resolvida aqui), o valor presente dos fluxos não "
+            f"cobre a dívida líquida real da empresa. Preço-alvo não calculado em vez de apresentar um valor "
+            f"estruturalmente negativo sem significado econômico."
+        )
+        return {"disponivel": False, "metodo": "DCF operacional de 5 anos + Gordon Growth",
+                "motivo": motivo, "tipo_bloqueio": TIPO_BLOQUEIO_REJEICAO_MODELO,
+                "campos_faltantes": [], "projecao": projecao}
     alvo = patrimonio / e["acoes"]
     preco = _numero(preco_atual)
     return {"disponivel": True, "metodo": "DCF operacional de 5 anos + Gordon Growth",

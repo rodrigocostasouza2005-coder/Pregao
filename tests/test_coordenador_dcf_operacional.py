@@ -83,6 +83,86 @@ def test_dcf_operacional_nao_aceita_nan_ou_booleano():
     assert r["disponivel"] is False
 
 
+# ---------------------------------------------------------------------------
+# Guard de patrimônio negativo (docs/investigacao-capex-estrutural-
+# rail3-20261214.md, seção 7 - caso real: RAIL3). valor_empresa cobre menos
+# de 1x a dívida líquida real -> patrimônio negativo não existe
+# economicamente (responsabilidade limitada dos acionistas); bloqueia em
+# vez de dividir por ações e devolver um preço-alvo estruturalmente
+# negativo sem significado.
+# ---------------------------------------------------------------------------
+
+def test_dcf_operacional_bloqueia_patrimonio_negativo_tipo_rejeicao_modelo():
+    # Vetores sintéticos que reproduzem o mecanismo real do RAIL3 (seção 4
+    # da investigação): CAPEX estruturalmente alto (mediana 36,57% da
+    # receita, igual ao real), margem/capital de giro deixam o FCF
+    # POSITIVO mas fino (nunca <= 0) e o WACC (Ke) alto (19%, igual ao
+    # real) - o valor da firma resultante é pequeno demais pra cobrir uma
+    # dívida líquida grande.
+    wacc = 0.19
+    capex_sobre_receita = 0.3657
+    base = _premissas(
+        margem_ebit=[0.3135] * 5,
+        capex_sobre_receita=[capex_sobre_receita] * 5,
+        da_sobre_receita=[0.1821] * 5,
+        capital_giro_sobre_receita_incremental=[0.3870] * 5,
+        aliquota_impostos=0.2731,
+        wacc=wacc,
+        g_terminal=0.069,
+    )
+    # dívida líquida ínfima primeiro, só para descobrir o valor_empresa
+    # real destas premissas (divida_liquida não entra na projeção/FCF,
+    # só na subtração final - não "inventa" o número, só o revela).
+    referencia = calcular_dcf_operacional(dict(base, divida_liquida=1.0))
+    assert referencia["disponivel"] is True
+    assert all(ano["fcf"] > 0 for ano in referencia["projecao"])  # positivo, igual ao RAIL3 real
+    valor_empresa = referencia["valor_empresa"]
+
+    divida_liquida_grande = valor_empresa + 5_000_000.0
+    r = calcular_dcf_operacional(dict(base, divida_liquida=divida_liquida_grande))
+    patrimonio = valor_empresa - divida_liquida_grande
+
+    assert r["disponivel"] is False
+    assert r["metodo"] == "DCF operacional de 5 anos + Gordon Growth"
+    assert r["tipo_bloqueio"] == "REJEICAO_MODELO"
+    assert r["campos_faltantes"] == []
+    # a projeção em si é válida (só a conversão final pra patrimônio/preço
+    # falha) - não deve vir vazia, ao contrário dos bloqueios de premissas
+    # ausentes/inválidas.
+    assert len(r["projecao"]) == 5
+    assert "preco_alvo" not in r
+    assert f"{valor_empresa:,.0f}" in r["motivo"]
+    assert f"{divida_liquida_grande:,.0f}" in r["motivo"]
+    assert f"{patrimonio:,.0f}" in r["motivo"]
+    assert f"{capex_sobre_receita:.1%}" in r["motivo"]  # mediana de capex_sobre_receita
+    assert f"{wacc:.1%}" in r["motivo"]  # wacc (Ke)
+    assert "5 exerc" in r["motivo"]
+
+
+def test_dcf_operacional_patrimonio_exatamente_zero_bloqueia():
+    # Regra é "<=0", não "<0" - borda explícita.
+    base = _premissas()
+    referencia = calcular_dcf_operacional(dict(base, divida_liquida=1.0))
+    valor_empresa = referencia["valor_empresa"]
+    r = calcular_dcf_operacional(dict(base, divida_liquida=valor_empresa))
+    assert r["disponivel"] is False
+    assert r["tipo_bloqueio"] == "REJEICAO_MODELO"
+    assert "0" in r["motivo"]
+
+
+def test_dcf_operacional_empresa_saudavel_continua_calculando_sem_regressao():
+    # Patrimônio claramente positivo (divida_liquida pequena frente ao
+    # valor da firma, como SBSP3/VAMO3/CSMG3 na amostra real da
+    # investigação) - o guard novo não deve bloquear nem alterar o
+    # resultado de nenhuma empresa saudável.
+    r = calcular_dcf_operacional(_premissas(divida_liquida=50.0), preco_atual=10.0)
+    assert r["disponivel"] is True
+    assert r.get("tipo_bloqueio") is None
+    assert r["preco_alvo"] > 0
+    assert r["valor_patrimonio"] > 0
+    assert len(r["projecao"]) == 5
+
+
 def test_dcf_operacional_calcula_margem_de_seguranca_quando_ha_preco_atual():
     r = calcular_dcf_operacional(_premissas(), preco_atual=10.0)
     assert r["margem_seguranca_pct"] == pytest.approx((1 - 10.0 / r["preco_alvo"]) * 100)
