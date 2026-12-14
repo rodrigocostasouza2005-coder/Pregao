@@ -483,6 +483,83 @@ def apagar_itens_antigos(dias: int = RETENCAO_DIAS) -> int:
     return total
 
 
+# Tamanho de pagina pras consultas de lote abaixo (mesma defesa de
+# _LOTE_CONSULTA_VERSIONAMENTO/_ler_versoes_atuais - uma unica pagina
+# bastaria hoje, mas nenhuma das duas tabelas tem limite de crescimento
+# garantido, e paginar desde o inicio evita reescrita quando passarem de
+# alguns milhares de linhas).
+_TAMANHO_PAGINA_LOTE = 1000
+
+
+def listar_itens_por_tipo(tipo: str) -> list | None:
+    """Itens de research_itens com `tipo` exato (ex: "ACOES"), paginado em
+    lotes de _TAMANHO_PAGINA_LOTE - usado por jobs/research_premissas_lote.py
+    pra selecionar candidatos a extracao de premissas em lote (ver
+    data/research/resumir.py:_gerar_resumo/store.salvar_premissas, que so'
+    roda pra tipo="ACOES" ou "LIVE"). So' os campos minimos necessarios
+    pra selecionar e chamar obter_resumo (link/casa/titulo/tipo/tickers/
+    data) - nunca o '*' completo, que incluiria resumo/preco_alvo/etc sem
+    necessidade. None se o banco estiver fora do ar."""
+    cliente = obter_cliente()
+    if cliente is None:
+        return None
+    itens = []
+    inicio = 0
+    try:
+        while True:
+            resp = (
+                cliente.table("research_itens")
+                .select("link,casa,titulo,tipo,tickers,data")
+                .eq("tipo", tipo)
+                .range(inicio, inicio + _TAMANHO_PAGINA_LOTE - 1)
+                .execute()
+            )
+            linhas = resp.data or []
+            itens.extend(linhas)
+            if len(linhas) < _TAMANHO_PAGINA_LOTE:
+                break
+            inicio += _TAMANHO_PAGINA_LOTE
+    except Exception as exc:
+        print(f"[research.store] listar_itens_por_tipo({tipo!r}) falhou: {exc!r}")
+        return None
+    return itens
+
+
+def listar_links_premissas_existentes() -> set | None:
+    """Conjunto de todo `link` ja' presente em research_premissas
+    (biblioteca PERMANENTE, nunca apagada - ver salvar_premissas) - usado
+    por jobs/research_premissas_lote.py pra descobrir, por diferenca em
+    memoria (PostgREST/Supabase nao expoe join arbitrario entre tabelas
+    sem view/RPC dedicada), quais itens de research_itens AINDA nao tem
+    premissa extraida. Paginado pelo mesmo motivo de listar_itens_por_tipo -
+    tabela pequena hoje (0 linhas em producao, confirmado 2026-12-11), mas
+    cresce ~10-15 linhas/dia pra sempre (nunca e' limpa) e nao deve exigir
+    reescrita quando passar de alguns milhares. None se o banco estiver
+    fora do ar."""
+    cliente = obter_cliente()
+    if cliente is None:
+        return None
+    links = set()
+    inicio = 0
+    try:
+        while True:
+            resp = (
+                cliente.table("research_premissas")
+                .select("link")
+                .range(inicio, inicio + _TAMANHO_PAGINA_LOTE - 1)
+                .execute()
+            )
+            linhas = resp.data or []
+            links.update(l["link"] for l in linhas if l.get("link"))
+            if len(linhas) < _TAMANHO_PAGINA_LOTE:
+                break
+            inicio += _TAMANHO_PAGINA_LOTE
+    except Exception as exc:
+        print(f"[research.store] listar_links_premissas_existentes() falhou: {exc!r}")
+        return None
+    return links
+
+
 def salvar_premissas(
     link: str, casa: str, titulo: str, tickers: list, data_publicacao,
     tipo_documento, premissas: list, projecoes: dict,
