@@ -233,22 +233,41 @@ _PROMPT_PREMISSAS_PROJECOES = (
 )
 
 
-def _extrair_dados_estruturados(texto: str, titulo: str, chave: str, modelo: str) -> tuple:
+def _extrair_dados_estruturados(
+    texto: str, titulo: str, chave: str, modelo: str, modelo_fallback: str,
+    pular_principal: bool = False,
+) -> tuple:
     """Chamada adicional pequena e barata (max_tokens=60, mesmo texto ja'
     carregado - NENHUMA nova requisicao de rede) pra extrair preco-alvo/
     recomendacao de forma estruturada, SEM tocar no resumo narrativo
     (resumir_com_groq) - documentos sofisticados continuam com a mesma
     nota em prosa de sempre; isso so' alimenta campos extras (ver
     store.salvar_resumo) usados por 'O QUE MUDOU'/Research Radar.
+
+    Usa _chamar_groq_com_fallback (mesma resiliencia da chamada narrativa -
+    achado real, investigacao 2026-12-14: antes desta correcao esta funcao
+    chamava _chamar_groq direto, SEM fallback - a Groq aplica rate limit
+    POR MODELO, entao era perfeitamente possivel o resumo narrativo
+    responder (via principal OU fallback) e esta chamada seguinte, com o
+    MESMO modelo principal ja' proximo do limite por minuto (TPM) dentro
+    da mesma geracao, cair em 429 e devolver None/None silenciosamente -
+    sem nunca tentar o modelo fallback, que pode ter cota livre nesse
+    mesmo minuto). pular_principal repassado de resumir_com_groq: se o
+    principal ja' falhou na chamada narrativa desta MESMA geracao, pula
+    direto pro fallback aqui tambem (mesmo racional de
+    _condensar_texto_longo).
+
     Retorna (preco_alvo: float|None, recomendacao: str|None) - None pros
-    dois se a chamada falhar ou nada for identificado (nunca inventa)."""
-    conteudo, motivo = _chamar_groq(
-        chave, modelo,
+    dois se as duas chamadas falharem ou nada for identificado (nunca
+    inventa)."""
+    conteudo, motivo, _ = _chamar_groq_com_fallback(
+        chave, modelo, modelo_fallback,
         [
             {"role": "system", "content": _PROMPT_DADOS_ESTRUTURADOS},
             {"role": "user", "content": f"Titulo: {titulo}\n\nTexto:\n{texto[:_LIMITE_TEXTO_DIRETO]}"},
         ],
         max_tokens=60,
+        pular_principal=pular_principal,
     )
     if conteudo is None:
         return None, None
@@ -274,23 +293,36 @@ def _extrair_dados_estruturados(texto: str, titulo: str, chave: str, modelo: str
     return preco_alvo, recomendacao
 
 
-def _extrair_premissas_projecoes(texto: str, titulo: str, chave: str, modelo: str) -> tuple:
+def _extrair_premissas_projecoes(
+    texto: str, titulo: str, chave: str, modelo: str, modelo_fallback: str,
+    pular_principal: bool = False,
+) -> tuple:
     """Chamada adicional pequena (mesmo texto ja' carregado, max_tokens=250,
     nenhuma nova requisicao de rede) pra extrair tipo de documento mais
     fino + premissas da tese + projecoes citadas, SEM tocar no resumo
     narrativo - alimenta a biblioteca PERMANENTE (sql/research_premissas.sql,
     ver store.salvar_premissas), que sobrevive aos 5 dias de retencao de
-    research_itens (ver apagar_itens_antigos). Retorna (tipo_documento:
-    str|None, premissas: list[str], projecoes: dict, riscos: list[str]) -
-    tudo vazio/None se a chamada falhar ou nada for identificado (nunca
-    inventa)."""
-    conteudo, motivo = _chamar_groq(
-        chave, modelo,
+    research_itens (ver apagar_itens_antigos).
+
+    Usa _chamar_groq_com_fallback - mesmo achado/correcao de
+    _extrair_dados_estruturados (ver docstring la', 2026-12-14): sem isso,
+    esta era a 3a chamada Groq da mesma geracao (depois do resumo
+    narrativo e dos dados estruturados) e a mais proxima do limite por
+    minuto (TPM) do modelo principal - a causa real confirmada de
+    research_premissas ficar em 0 linhas mesmo quando o resumo narrativo
+    (que ja' tinha fallback) saia normalmente (ver PR #446).
+
+    Retorna (tipo_documento: str|None, premissas: list[str], projecoes:
+    dict, riscos: list[str]) - tudo vazio/None se as duas chamadas
+    falharem ou nada for identificado (nunca inventa)."""
+    conteudo, motivo, _ = _chamar_groq_com_fallback(
+        chave, modelo, modelo_fallback,
         [
             {"role": "system", "content": _PROMPT_PREMISSAS_PROJECOES},
             {"role": "user", "content": f"Titulo: {titulo}\n\nTexto:\n{texto[:_LIMITE_TEXTO_DIRETO]}"},
         ],
         max_tokens=300,
+        pular_principal=pular_principal,
     )
     if conteudo is None:
         return None, [], {}, []
@@ -806,12 +838,25 @@ def resumir_com_groq(texto: str, titulo: str, casa: str = "", tipo: str = "") ->
         # leve (max_tokens=60) pra Groq, nenhum novo download de pagina.
         # Falha aqui nunca derruba o resumo narrativo (ja pronto acima) -
         # so' os campos extra ficam None.
-        preco_alvo, recomendacao = _extrair_dados_estruturados(texto, titulo, chave, modelo)
+        # pular_principal=usou_fallback (vem da chamada narrativa acima):
+        # se o principal ja' falhou NESTA MESMA geracao, nao vale retentar
+        # um modelo que acabou de falhar ha' poucos segundos (mesmo
+        # racional de _condensar_texto_longo) - mas mesmo quando o
+        # principal respondeu de primeira pro resumo narrativo, estas 2
+        # chamadas seguintes ainda tem fallback proprio (ver
+        # _extrair_dados_estruturados/_extrair_premissas_projecoes): o
+        # TPM (limite por minuto) e' por MODELO, a 2a/3a chamada da mesma
+        # geracao pode esgotar o principal mesmo quando a 1a nao esgotou.
+        preco_alvo, recomendacao = _extrair_dados_estruturados(
+            texto, titulo, chave, modelo, modelo_fallback, pular_principal=usou_fallback,
+        )
         dados_estruturados["preco_alvo"] = preco_alvo
         dados_estruturados["recomendacao"] = recomendacao
         # biblioteca permanente (ver _gerar_resumo/store.salvar_premissas) -
         # mesmo texto/escopo da chamada acima, so' mais uma chamada leve.
-        tipo_documento, premissas, projecoes, riscos = _extrair_premissas_projecoes(texto, titulo, chave, modelo)
+        tipo_documento, premissas, projecoes, riscos = _extrair_premissas_projecoes(
+            texto, titulo, chave, modelo, modelo_fallback, pular_principal=usou_fallback,
+        )
         dados_estruturados["tipo_documento"] = tipo_documento
         dados_estruturados["premissas"] = premissas
         dados_estruturados["projecoes"] = projecoes

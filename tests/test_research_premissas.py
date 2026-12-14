@@ -31,7 +31,7 @@ def test_extrai_tipo_documento_premissas_e_projecoes_do_formato_esperado():
     )
     with patch.object(resumir_mod, "_chamar_groq", return_value=(resposta, None)):
         tipo_documento, premissas, projecoes, riscos = resumir_mod._extrair_premissas_projecoes(
-            "texto qualquer", "WEGE3 - Iniciacao de cobertura", "chave", "modelo"
+            "texto qualquer", "WEGE3 - Iniciacao de cobertura", "chave", "modelo", "modelo-fallback"
         )
     assert tipo_documento == "INICIACAO_COBERTURA"
     assert premissas == ["expansao de capacidade conclui em 2027", "ganho de market share em motores industriais"]
@@ -51,7 +51,7 @@ def test_tudo_nao_identificado_retorna_vazio_nunca_inventa():
     )
     with patch.object(resumir_mod, "_chamar_groq", return_value=(resposta, None)):
         tipo_documento, premissas, projecoes, riscos = resumir_mod._extrair_premissas_projecoes(
-            "texto sem sinal", "titulo", "chave", "modelo"
+            "texto sem sinal", "titulo", "chave", "modelo", "modelo-fallback"
         )
     assert tipo_documento is None
     assert premissas == []
@@ -72,7 +72,7 @@ def test_riscos_ausente_na_resposta_nunca_quebra_o_parsing():
     )
     with patch.object(resumir_mod, "_chamar_groq", return_value=(resposta, None)):
         tipo_documento, _, _, riscos = resumir_mod._extrair_premissas_projecoes(
-            "texto", "titulo", "chave", "modelo"
+            "texto", "titulo", "chave", "modelo", "modelo-fallback"
         )
     assert tipo_documento == "VALUATION"
     assert riscos == []
@@ -81,9 +81,44 @@ def test_riscos_ausente_na_resposta_nunca_quebra_o_parsing():
 def test_falha_na_chamada_groq_retorna_vazio_sem_excecao():
     with patch.object(resumir_mod, "_chamar_groq", return_value=(None, "indisponivel")):
         tipo_documento, premissas, projecoes, riscos = resumir_mod._extrair_premissas_projecoes(
-            "texto", "titulo", "chave", "modelo"
+            "texto", "titulo", "chave", "modelo", "modelo-fallback"
         )
     assert (tipo_documento, premissas, projecoes, riscos) == (None, [], {}, [])
+
+
+def test_usa_fallback_quando_principal_falha_nunca_desiste_direto():
+    """Achado real corrigido (2026-12-14): antes desta correcao,
+    _extrair_premissas_projecoes chamava _chamar_groq DIRETO, sem
+    _chamar_groq_com_fallback - era a causa real confirmada de
+    research_premissas ficar em 0 linhas mesmo quando o resumo narrativo
+    (que ja' tinha fallback) saia normalmente na mesma geracao (ver
+    PR #446): um 429 so' no modelo principal nesta 3a chamada da geracao
+    (depois do resumo narrativo e dos dados estruturados) derrubava a
+    extracao inteira, sem nunca tentar o modelo fallback com cota
+    separada."""
+    chamadas = []
+    resposta_fallback = (
+        "TIPO_DOCUMENTO: VALUATION\n"
+        "PREMISSAS: premissa via fallback\n"
+        "PROJECAO_RECEITA: NAO_IDENTIFICADO\n"
+        "PROJECAO_EBITDA_MARGEM: NAO_IDENTIFICADO\n"
+        "PROJECAO_LUCRO: NAO_IDENTIFICADO\n"
+        "RISCOS: NAO_IDENTIFICADO\n"
+    )
+
+    def _fake_chamar_groq(chave, modelo, mensagens, max_tokens):
+        chamadas.append(modelo)
+        if modelo == "modelo-principal":
+            return None, "cota"
+        return resposta_fallback, None
+
+    with patch.object(resumir_mod, "_chamar_groq", side_effect=_fake_chamar_groq):
+        tipo_documento, premissas, projecoes, riscos = resumir_mod._extrair_premissas_projecoes(
+            "texto", "titulo", "chave", "modelo-principal", "modelo-fallback",
+        )
+    assert chamadas == ["modelo-principal", "modelo-fallback"]
+    assert tipo_documento == "VALUATION"
+    assert premissas == ["premissa via fallback"]
 
 
 def test_tipo_documento_fora_da_lista_fechada_e_descartado():
@@ -91,7 +126,7 @@ def test_tipo_documento_fora_da_lista_fechada_e_descartado():
     modelo inventar (ex: fora do vocabulario esperado) nunca e' confiado."""
     resposta = "TIPO_DOCUMENTO: ANALISE_TECNICA_GRAFICA\nPREMISSAS: NAO_IDENTIFICADO\nPROJECAO_RECEITA: NAO_IDENTIFICADO\nPROJECAO_EBITDA_MARGEM: NAO_IDENTIFICADO\nPROJECAO_LUCRO: NAO_IDENTIFICADO\nRISCOS: NAO_IDENTIFICADO\n"
     with patch.object(resumir_mod, "_chamar_groq", return_value=(resposta, None)):
-        tipo_documento, _, _, _ = resumir_mod._extrair_premissas_projecoes("texto", "titulo", "chave", "modelo")
+        tipo_documento, _, _, _ = resumir_mod._extrair_premissas_projecoes("texto", "titulo", "chave", "modelo", "modelo-fallback")
     assert tipo_documento is None
 
 

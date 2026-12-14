@@ -409,27 +409,33 @@ def test_tickers_capturados_hoje_filtra_pela_casa_e_pelo_dia():
 
 def _groq_mock(resposta: str):
     """Mock de resumir._chamar_groq pra testar SO' o parsing de
-    _extrair_dados_estruturados, sem chamada de rede nenhuma."""
+    _extrair_dados_estruturados, sem chamada de rede nenhuma. Mocka no
+    nivel mais baixo (_chamar_groq, chamado por dentro de
+    _chamar_groq_com_fallback) - o principal responde de primeira, o
+    fallback nunca e' acionado nestes testes de parsing."""
     return patch("data.research.resumir._chamar_groq", return_value=(resposta, None))
 
 
 def test_extracao_estruturada_preco_e_recomendacao_explicitos():
     with _groq_mock("PRECO_ALVO: 48.50\nRECOMENDACAO: COMPRA"):
-        preco, rec = _extrair_dados_estruturados("texto qualquer", "titulo", "chave-fake", "modelo-fake")
+        preco, rec = _extrair_dados_estruturados("texto qualquer", "titulo", "chave-fake", "modelo-fake", "modelo-fallback-fake")
     _checar("preco-alvo explicito extraido corretamente", preco == 48.50, f"(preco={preco})")
     _checar("recomendacao explicita extraida corretamente", rec == "COMPRA", f"(rec={rec})")
 
 
 def test_extracao_estruturada_nao_identificado_vira_none():
     with _groq_mock("PRECO_ALVO: NAO_IDENTIFICADO\nRECOMENDACAO: NAO_IDENTIFICADO"):
-        preco, rec = _extrair_dados_estruturados("texto qualquer", "titulo", "chave-fake", "modelo-fake")
+        preco, rec = _extrair_dados_estruturados("texto qualquer", "titulo", "chave-fake", "modelo-fake", "modelo-fallback-fake")
     _checar("NAO_IDENTIFICADO vira None pro preco (nunca inventa)", preco is None, f"(preco={preco})")
     _checar("NAO_IDENTIFICADO vira None pra recomendacao (nunca inventa)", rec is None, f"(rec={rec})")
 
 
 def test_extracao_estruturada_falha_de_rede_retorna_none_none():
+    # os 2 modelos falham (mesmo _chamar_groq mockado pros dois) - confirma
+    # que o fallback de verdade e' tentado (nao so' o principal) e, mesmo
+    # assim, nunca inventa dado.
     with patch("data.research.resumir._chamar_groq", return_value=(None, "erro de rede")):
-        preco, rec = _extrair_dados_estruturados("texto qualquer", "titulo", "chave-fake", "modelo-fake")
+        preco, rec = _extrair_dados_estruturados("texto qualquer", "titulo", "chave-fake", "modelo-fake", "modelo-fallback-fake")
     _checar("falha na chamada nunca inventa dado - preco None", preco is None)
     _checar("falha na chamada nunca inventa dado - recomendacao None", rec is None)
 
@@ -438,8 +444,31 @@ def test_extracao_estruturada_preco_com_formatacao_brl():
     # modelo pode devolver "R$ 48,50" apesar do prompt pedir so' numero -
     # o parsing precisa lidar com isso sem quebrar nem descartar o valor
     with _groq_mock("PRECO_ALVO: R$ 48,50\nRECOMENDACAO: MANTER"):
-        preco, rec = _extrair_dados_estruturados("texto", "titulo", "chave-fake", "modelo-fake")
+        preco, rec = _extrair_dados_estruturados("texto", "titulo", "chave-fake", "modelo-fake", "modelo-fallback-fake")
     _checar("preco com formatacao BRL (R$/virgula) ainda e' parseado certo", preco == 48.50, f"(preco={preco})")
+
+
+def test_extracao_estruturada_usa_fallback_quando_principal_falha():
+    """Achado real corrigido (2026-12-14): antes desta correcao,
+    _extrair_dados_estruturados chamava _chamar_groq DIRETO, sem
+    _chamar_groq_com_fallback - um 429/erro tecnico no modelo principal
+    devolvia None/None na hora, mesmo com o modelo fallback (cota
+    separada, a Groq limita por MODELO) disponivel. Confirma que o
+    fallback e' de fato tentado e usado quando o principal falha."""
+    chamadas = []
+
+    def _fake_chamar_groq(chave, modelo, mensagens, max_tokens):
+        chamadas.append(modelo)
+        if modelo == "modelo-principal-fake":
+            return None, "cota"
+        return "PRECO_ALVO: 30.00\nRECOMENDACAO: VENDA", None
+
+    with patch("data.research.resumir._chamar_groq", side_effect=_fake_chamar_groq):
+        preco, rec = _extrair_dados_estruturados(
+            "texto", "titulo", "chave-fake", "modelo-principal-fake", "modelo-fallback-fake",
+        )
+    _checar("tenta os 2 modelos, nessa ordem", chamadas == ["modelo-principal-fake", "modelo-fallback-fake"], f"(chamadas={chamadas})")
+    _checar("extrai do fallback em vez de desistir", preco == 30.0 and rec == "VENDA", f"(preco={preco}, rec={rec})")
 
 
 # --- resiliencia do pipeline de resumo (2026-10-01): fallback de modelo
