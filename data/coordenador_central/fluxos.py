@@ -307,7 +307,31 @@ def _anexar_dcf_operacional(consolidado: dict, resultados: dict, ticker: str) ->
         premissas_op = premissas_operacional_automatico.montar_premissas_dcf_operacional(
             ticker, fundamentos, premissas_dcf,
         )
-        resultado = calcular_dcf_operacional(premissas_op, preco_atual=fundamentos.get("preco"))
+        # Achado real desta validação (Fase 2, 2026-12-14, bateria com
+        # ITUB4): quando premissas_op vem BLOQUEADO (ex: banco/seguradora,
+        # guard de inconsistência de receita vs EBITDA, histórico
+        # insuficiente), o dict só tem 'motivo_bloqueio' - nenhum dos
+        # ESCALARES/VETORES que calcular_dcf_operacional exige. Chamar
+        # calcular_dcf_operacional direto nesse caso SEMPRE devolvia o
+        # texto genérico "Premissas operacionais insuficientes; nenhuma
+        # taxa foi presumida." (ver data/coordenador_central/
+        # dcf_operacional.py:ESCALARES/VETORES) em vez do motivo REAL e
+        # específico que premissas_operacional.py já tinha calculado -
+        # violava a regra do projeto de bloqueio sempre vir com motivo
+        # claro (nunca um texto genérico escondendo a causa real).
+        # Curto-circuita aqui: motivo_bloqueio já é definitivo, zero
+        # chamada a calcular_dcf_operacional quando ele existe.
+        if premissas_op.get("motivo_bloqueio"):
+            resultado = {
+                "disponivel": False,
+                "metodo": "DCF operacional de 5 anos + Gordon Growth",
+                "motivo": premissas_op["motivo_bloqueio"],
+                "tipo_bloqueio": premissas_op.get("tipo_bloqueio"),
+                "campos_faltantes": [],
+                "projecao": [],
+            }
+        else:
+            resultado = calcular_dcf_operacional(premissas_op, preco_atual=fundamentos.get("preco"))
 
         preco_alvo_agregado = (
             (((resultados.get("model_builder") or {}).get("dados") or {}).get("cenarios") or {})
@@ -324,9 +348,32 @@ def _anexar_dcf_operacional(consolidado: dict, resultados: dict, ticker: str) ->
         resultado["preco_alvo_motor_agregado"] = preco_alvo_agregado
         resultado["divergencia_vs_motor_agregado_pct"] = divergencia_pct
         consolidado["dcf_operacional"] = resultado
+        _anexar_comparacao_research_dcf(consolidado, premissas_op, ticker)
     except Exception as exc:
         print(f"[fluxos] _anexar_dcf_operacional: falha inesperada: {exc!r}")
         consolidado["dcf_operacional"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
+
+
+def _anexar_comparacao_research_dcf(consolidado: dict, premissas_op: dict, ticker: str) -> None:
+    """Camada ADITIVA (2026-12-14, Fase 2 - parte A da missão
+    "confiabilidade do Valuation", seção 2.3.5 do pedido original):
+    acrescenta `consolidado['research_vs_dcf_operacional']` com a
+    comparação lado a lado (ver data/coordenador_central/premissas_
+    operacional.py:comparar_premissas_research_vs_modelo) entre o que o
+    research mencionou (research_premissas, texto livre extraído por IA)
+    e o que o DCF operacional já derivou do histórico real - NUNCA
+    altera `premissas_op`/`resultado` (dict já usado acima pra calcular
+    o DCF), só EXIBE a comparação. `disponivel=False` (research_premissas
+    sem linha pro ticker) é o caso mais comum hoje, não um erro. Protegida
+    (try/except) pra nunca derrubar _anexar_dcf_operacional - mesmo
+    padrão de robustez do resto deste módulo."""
+    try:
+        consolidado["research_vs_dcf_operacional"] = (
+            premissas_operacional_automatico.comparar_premissas_research_vs_modelo(ticker, premissas_op)
+        )
+    except Exception as exc:
+        print(f"[fluxos] _anexar_comparacao_research_dcf: falha inesperada: {exc!r}")
+        consolidado["research_vs_dcf_operacional"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
 
 
 def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: bool = False) -> dict:

@@ -337,3 +337,96 @@ def test_quando_premissas_dcf_nao_fornecida_calcula_via_montar_premissas_dcf_rea
     esperado = pa.montar_premissas_dcf("RADL3", _FUNDAMENTOS_RADL3)
     assert r["wacc"] == pytest.approx(esperado["wacc"])
     assert r["g_terminal"] == pytest.approx(esperado["g_terminal"])
+
+
+# ============================================================
+# comparar_premissas_research_vs_modelo (Fase 2, parte A, 2026-12-14) -
+# NUNCA alimenta o cálculo, só exibe research_premissas (texto livre
+# extraído por IA) ao lado do vetor que o modelo já derivou do
+# histórico real. Zero rede real aqui: listar_premissas sempre mockado
+# (mesmo padrão de test_research_comparador.py).
+# ============================================================
+
+def _premissas_op_ok():
+    with patch.object(po.prices, "obter_historico_financeiro_anual", return_value=_HISTORICO_RADL3):
+        return po.montar_premissas_dcf_operacional(
+            "RADL3", _FUNDAMENTOS_RADL3, _premissas_dcf_mock(wacc=0.1998, g_terminal=0.0690, acoes=1_748_536_251.0),
+        )
+
+
+def test_research_vazio_retorna_disponivel_false_sem_inventar_ausencia():
+    """Regra inegociável do Rodrigo: research_premissas sem nenhuma linha
+    pro ticker (caso mais comum hoje) nunca vira um dado fabricado - só
+    disponivel=False com motivo explícito, mas o dado_historico_observado
+    (vetor do modelo) continua presente, pois é independente."""
+    premissas_op = _premissas_op_ok()
+    with patch.object(po, "listar_premissas", return_value=[]):
+        resultado = po.comparar_premissas_research_vs_modelo("RADL3", premissas_op)
+    assert resultado["disponivel"] is False
+    assert "nenhuma publicação" in resultado["motivo"]
+    assert resultado["estimativa_externa_identificada"] == []
+    assert resultado["dado_historico_observado"]["disponivel"] is True
+    assert resultado["dado_historico_observado"]["crescimento_receita_ano1_pct"] == premissas_op["crescimento_receita"][0]
+    assert resultado["dado_historico_observado"]["margem_ebit_mediana_pct"] == premissas_op["margem_ebit"][0]
+
+
+def test_banco_research_fora_do_ar_nunca_lanca_excecao():
+    premissas_op = _premissas_op_ok()
+    with patch.object(po, "listar_premissas", return_value=None):
+        resultado = po.comparar_premissas_research_vs_modelo("RADL3", premissas_op)
+    assert resultado["disponivel"] is False
+    assert "indisponível" in resultado["motivo"]
+
+
+def test_consulta_research_falha_nunca_propaga_excecao():
+    premissas_op = _premissas_op_ok()
+    with patch.object(po, "listar_premissas", side_effect=RuntimeError("Supabase fora do ar")):
+        resultado = po.comparar_premissas_research_vs_modelo("RADL3", premissas_op)
+    assert resultado["disponivel"] is False
+    assert "falhou" in resultado["motivo"]
+
+
+def test_research_com_publicacao_monta_comparacao_lado_a_lado_sem_alterar_modelo():
+    premissas_op = _premissas_op_ok()
+    crescimento_antes = list(premissas_op["crescimento_receita"])
+    publicacoes = [{
+        "casa": "Genial Analisa", "data_publicacao": "2026-12-01",
+        "projecoes": {"receita": "crescimento de 12% a.a.", "ebitda_margem": "margem de 22%", "lucro": None},
+        "premissas": ["ganho de market share em farma"], "recomendacao": "COMPRA", "link": "https://x/1",
+    }]
+    with patch.object(po, "listar_premissas", return_value=publicacoes):
+        resultado = po.comparar_premissas_research_vs_modelo("RADL3", premissas_op)
+    assert resultado["disponivel"] is True
+    assert resultado["n_publicacoes_com_premissas"] == 1
+    estimativa = resultado["estimativa_externa_identificada"][0]
+    assert estimativa["casa"] == "Genial Analisa"
+    assert estimativa["crescimento_ou_receita_mencionado"] == "crescimento de 12% a.a."
+    assert estimativa["margem_ebitda_mencionada"] == "margem de 22%"
+    # nunca altera o dict já calculado pelo modelo
+    assert premissas_op["crescimento_receita"] == crescimento_antes
+
+
+def test_dcf_bloqueado_ainda_assim_tenta_mostrar_research_se_houver():
+    """dado_historico_observado e estimativa_externa_identificada são
+    independentes - DCF operacional bloqueado não impede de mostrar o
+    que o research já tinha publicado (mas nunca finge ter vetor do
+    modelo que não existe)."""
+    bloqueado = po._bloqueado("EBIT histórico indisponível (mock).", "BRL", "2026-12-14")
+    publicacoes = [{
+        "casa": "XP Investimentos", "data_publicacao": "2026-11-20",
+        "projecoes": {"receita": None, "ebitda_margem": None, "lucro": "crescimento de lucro de 8%"},
+        "premissas": [], "recomendacao": "MANTER", "link": "https://x/2",
+    }]
+    with patch.object(po, "listar_premissas", return_value=publicacoes):
+        resultado = po.comparar_premissas_research_vs_modelo("ITSA4", bloqueado)
+    assert resultado["disponivel"] is True
+    assert resultado["dado_historico_observado"]["disponivel"] is False
+    assert "bloqueado" in resultado["dado_historico_observado"]["motivo"]
+    assert resultado["estimativa_externa_identificada"][0]["lucro_mencionado"] == "crescimento de lucro de 8%"
+
+
+def test_premissas_dcf_operacional_nao_fornecida():
+    with patch.object(po, "listar_premissas", return_value=[]):
+        resultado = po.comparar_premissas_research_vs_modelo("RADL3", None)
+    assert resultado["dado_historico_observado"]["disponivel"] is False
+    assert "não foram fornecidas" in resultado["dado_historico_observado"]["motivo"]

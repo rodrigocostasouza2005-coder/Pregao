@@ -82,6 +82,27 @@ def _premissas_automaticas_mockadas():
         yield mock_auto
 
 
+@pytest.fixture(autouse=True)
+def _research_vs_dcf_mockado():
+    """comparar_premissas_research_vs_modelo (Fase 2, parte A, 2026-12-14)
+    bate em research_premissas (Supabase) via data/research/store.py:
+    listar_premissas - mockado por padrão (autouse) pra manter a mesma
+    garantia de 'zero rede/Supabase real' já documentada no topo deste
+    arquivo. Testes dedicados à integração (ver seção "Research vs DCF
+    operacional" abaixo) sobrescrevem este mock quando precisam verificar
+    o comportamento real da função."""
+    with patch.object(
+        fluxos.premissas_operacional_automatico, "comparar_premissas_research_vs_modelo",
+        return_value={
+            "disponivel": False, "ticker": None,
+            "motivo": "mock padrão de teste (ver _research_vs_dcf_mockado) - nenhuma chamada real a research_premissas",
+            "dado_historico_observado": {"disponivel": False, "motivo": "mock padrão de teste"},
+            "estimativa_externa_identificada": [],
+        },
+    ) as mock_comparacao:
+        yield mock_comparacao
+
+
 def test_analisar_ticker_registra_inicio_antes_de_rodar_especialistas(persistencia_mockada):
     with patch.object(fluxos.executor, "executar_varios", return_value={
         "analise_ticker": _resultado("analise_ticker"),
@@ -656,7 +677,88 @@ def test_analisar_ticker_dcf_operacional_bloqueado_fica_disponivel_false_com_mot
         "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
     }), \
          patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
-                       return_value={"motivo_bloqueio": "sem histórico real suficiente (mock)."}):
+                       return_value={"motivo_bloqueio": "sem histórico real suficiente (mock).",
+                                      "tipo_bloqueio": "DADO_AUSENTE"}):
         consolidado = fluxos.analisar_ticker("PETR4")
 
     assert consolidado["dcf_operacional"]["disponivel"] is False
+    # Achado real da bateria de validação da Fase 2 (2026-12-14, ITUB4):
+    # antes desta correção, calcular_dcf_operacional era chamado mesmo
+    # com premissas_op bloqueado (sem nenhum escalar/vetor) e sempre
+    # devolvia o texto GENÉRICO "Premissas operacionais insuficientes;
+    # nenhuma taxa foi presumida." - escondendo o motivo REAL e
+    # específico (ex: "não se aplica a instituições financeiras...").
+    # O motivo exibido agora precisa ser o motivo_bloqueio ESPECÍFICO,
+    # nunca o texto genérico de contrato de calcular_dcf_operacional.
+    assert consolidado["dcf_operacional"]["motivo"] == "sem histórico real suficiente (mock)."
+    assert consolidado["dcf_operacional"]["tipo_bloqueio"] == "DADO_AUSENTE"
+
+
+# ============================================================
+# Research vs DCF operacional (Fase 2, parte A, 2026-12-14, pedido
+# 2.3.5) - camada ADITIVA sobre a camada ADITIVA acima: acrescenta
+# consolidado['research_vs_dcf_operacional'] com a comparação (SÓ
+# EXIBIÇÃO, nunca altera 'dcf_operacional'/'premissas_op') entre
+# research_premissas e o vetor que o modelo já derivou - ver
+# data/coordenador_central/premissas_operacional.py:
+# comparar_premissas_research_vs_modelo.
+# ============================================================
+
+def test_analisar_ticker_anexa_research_vs_dcf_operacional(persistencia_mockada, _research_vs_dcf_mockado):
+    comparacao_fake = {
+        "disponivel": True, "ticker": "PETR4", "n_publicacoes_com_premissas": 1,
+        "dado_historico_observado": {"disponivel": True, "crescimento_receita_ano1_pct": 0.05},
+        "estimativa_externa_identificada": [{"casa": "Genial Analisa", "crescimento_ou_receita_mencionado": "8% a.a."}],
+    }
+    _research_vs_dcf_mockado.return_value = comparacao_fake
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       return_value={"motivo_bloqueio": None}), \
+         patch.object(fluxos, "calcular_dcf_operacional", return_value={"disponivel": True, "preco_alvo": 10.0}):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    assert consolidado["research_vs_dcf_operacional"] == comparacao_fake
+    # nunca altera o dcf_operacional já calculado - são duas chaves
+    # independentes no consolidado.
+    assert consolidado["dcf_operacional"]["preco_alvo"] == 10.0
+
+
+def test_analisar_ticker_research_vs_dcf_disponivel_false_e_caso_comum_sem_erro(persistencia_mockada):
+    """research_premissas está quase vazia hoje - disponivel=False é o
+    caso ESPERADO (mock autouse já simula isso), nunca um erro no fluxo."""
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       return_value={"motivo_bloqueio": None}), \
+         patch.object(fluxos, "calcular_dcf_operacional", return_value={"disponivel": True, "preco_alvo": 10.0}):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    assert consolidado["research_vs_dcf_operacional"]["disponivel"] is False
+    assert consolidado["status_execucao"] in {"CONCLUIDA", "PARCIAL"}
+
+
+def test_analisar_ticker_research_vs_dcf_falha_inesperada_nunca_derruba_o_fluxo(persistencia_mockada, _research_vs_dcf_mockado):
+    _research_vs_dcf_mockado.side_effect = RuntimeError("boom research")
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       return_value={"motivo_bloqueio": None}), \
+         patch.object(fluxos, "calcular_dcf_operacional", return_value={"disponivel": True, "preco_alvo": 10.0}):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    assert consolidado["research_vs_dcf_operacional"]["disponivel"] is False
+    assert "boom research" in consolidado["research_vs_dcf_operacional"]["motivo"]
+    # dcf_operacional (calculado ANTES, na mesma função) continua intacto -
+    # a falha da comparação de research nunca derruba o que já foi anexado.
+    assert consolidado["dcf_operacional"]["preco_alvo"] == 10.0
+    assert consolidado["status_execucao"] in {"CONCLUIDA", "PARCIAL"}
