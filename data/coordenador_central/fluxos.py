@@ -20,7 +20,9 @@ import time
 import config
 from data import market_researcher
 from data.coordenador_central import consolidacao, executor, persistencia, premissas_automaticas
+from data.coordenador_central import premissas_operacional as premissas_operacional_automatico
 from data.coordenador_central import sintese_ia as sintese_ia_comite
+from data.coordenador_central.dcf_operacional import calcular_dcf_operacional
 
 # Achado real (auditoria híbrida 2026-11-13, teste ponta a ponta com
 # PETR4 sem mock de rede): o timeout PADRÃO do executor (30s, ver
@@ -265,6 +267,68 @@ def _anexar_sintese_ia(consolidado: dict, ticker: str) -> None:
         consolidado["sintese_divergencia_comite_ia"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
 
 
+def _anexar_dcf_operacional(consolidado: dict, resultados: dict, ticker: str) -> None:
+    """Camada ADITIVA (2026-12-11/14, missão "integração DCF operacional"
+    - docs/auditoria-valuation-institucional-nucleo-dcf-wacc-20261211.md,
+    achado 2 da seção 3): roda o motor de projeção REAL de demonstrações
+    (data/coordenador_central/dcf_operacional.py:calcular_dcf_
+    operacional) alimentado automaticamente (ver data/coordenador_
+    central/premissas_operacional.py) em CIMA do que já foi calculado -
+    NUNCA substitui model_builder/valuation_reviewer (que continuam
+    rodando o motor agregado de sempre, dcf.py), só acrescenta a chave
+    'dcf_operacional' ao consolidado, com o preço-alvo do motor
+    operacional e a divergência percentual contra o preço-alvo-base do
+    motor agregado já calculado (pedido 2.2.4: tornar visível/explicável
+    quando os dois motores discordam pra um ticker real - UI dedicada
+    fica pra depois, mas o DADO já passa a existir em todo
+    analisar_ticker).
+
+    Reaproveita o `premissas_dcf` JÁ montado por `_anexar_premissas_dcf`
+    acima (mesma Ke/g, zero segunda chamada a data.macro/CAPM - ver
+    docstring de premissas_operacional.py) - só busca histórico anual
+    real NOVO (yfinance income_stmt/cashflow, via data/prices.py:
+    obter_historico_financeiro_anual, cacheada) pra derivar os 5 vetores.
+    Isso é UMA chamada de rede adicional por ticker nesta função (não
+    existia antes desta missão) - mais leve que o ZIP da CVM (comentário
+    acima sobre _TIMEOUT_GRUPO_PRINCIPAL_SEG), mas ainda assim uma
+    chamada nova; qualquer falha/timeout vira 'disponivel': False aqui
+    dentro (try/except), nunca propaga nem derruba o resto do fluxo -
+    mesmo padrão de robustez de _anexar_sintese_ia acima.
+
+    `metodo_adequado` já filtra instituições financeiras/seguradoras
+    (sem EBIT tradicional) dentro de premissas_operacional.py - essas
+    sempre voltam bloqueadas aqui (disponivel=False, motivo explícito),
+    nunca uma exceção."""
+    try:
+        analise = resultados.get("analise_ticker") or {}
+        dados_analise = analise.get("dados") or {}
+        fundamentos = dados_analise.get("fundamentos") or {}
+        premissas_dcf = dados_analise.get("premissas_dcf")
+        premissas_op = premissas_operacional_automatico.montar_premissas_dcf_operacional(
+            ticker, fundamentos, premissas_dcf,
+        )
+        resultado = calcular_dcf_operacional(premissas_op, preco_atual=fundamentos.get("preco"))
+
+        preco_alvo_agregado = (
+            (((resultados.get("model_builder") or {}).get("dados") or {}).get("cenarios") or {})
+            .get("base", {})
+            .get("preco_alvo")
+        )
+        divergencia_pct = None
+        if (
+            resultado.get("disponivel")
+            and isinstance(preco_alvo_agregado, (int, float)) and not isinstance(preco_alvo_agregado, bool)
+            and preco_alvo_agregado
+        ):
+            divergencia_pct = (resultado["preco_alvo"] / preco_alvo_agregado - 1) * 100
+        resultado["preco_alvo_motor_agregado"] = preco_alvo_agregado
+        resultado["divergencia_vs_motor_agregado_pct"] = divergencia_pct
+        consolidado["dcf_operacional"] = resultado
+    except Exception as exc:
+        print(f"[fluxos] _anexar_dcf_operacional: falha inesperada: {exc!r}")
+        consolidado["dcf_operacional"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
+
+
 def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: bool = False) -> dict:
     """Fluxo A: fundamentos/catalisadores/cobertura (analise_ticker) +
     comparação entre casas (comparador) + publicações originais
@@ -276,7 +340,13 @@ def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: 
     muda de comportamento) aciona a camada híbrida real de IA (ver
     _anexar_sintese_ia) depois que o consolidado determinístico já está
     pronto - quem decide gastar essa chamada é explicitamente quem
-    invoca este fluxo, nunca um padrão silencioso."""
+    invoca este fluxo, nunca um padrão silencioso.
+
+    DCF operacional automático (2026-12-11/14, ver _anexar_dcf_
+    operacional): sempre roda (não é opt-in) depois do consolidado
+    pronto, só adiciona consolidado['dcf_operacional'] - model_builder/
+    valuation_reviewer continuam sendo o motor agregado oficial (dcf.py),
+    nunca substituídos."""
     ticker = (ticker or "").strip().upper()
     analise_id = persistencia.iniciar_analise(f"Analisar {ticker}", "analise_ticker", ticker)
     inicio = time.monotonic()
@@ -335,6 +405,7 @@ def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: 
         resultados['valuation_reviewer'] = resultado_valor
         telemetria_ok = _registrar_execucoes(analise_id, resultados)
         consolidado = consolidacao.consolidar(resultados, ticker=ticker)
+        _anexar_dcf_operacional(consolidado, resultados, ticker)
         if sintese_ia:
             _anexar_sintese_ia(consolidado, ticker)
         duracao_ms = int((time.monotonic() - inicio) * 1000)

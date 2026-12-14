@@ -1773,6 +1773,113 @@ def test_obter_fundamentos_avancados_todos_none_quando_fonte_falha():
 
 
 # ============================================================
+# obter_historico_financeiro_anual (2026-12-11/14, missão "integração
+# DCF operacional" - data/coordenador_central/premissas_operacional.py):
+# histórico anual REAL (income_stmt/cashflow) de receita/EBIT/D&A/
+# CAPEX/variação de capital de giro/alíquota, usado pra derivar os 5
+# vetores do DCF operacional automático. Reaproveita EXATAMENTE
+# _fundamentos_anuais_com_retry (mesmo mock de cima) - zero coletor
+# novo.
+# ============================================================
+
+def _dfs_historico_financeiro_fake(colunas_cashflow_extra=False, com_da=True):
+    """income_stmt com 4 colunas anuais (2025-2022); cashflow com as
+    MESMAS 4 colunas por padrão, ou 5 (uma a mais, vazia) quando
+    `colunas_cashflow_extra=True` - reproduz o achado real (CSNA3,
+    2026-12-11) de income_stmt e cashflow terem números de colunas
+    DIFERENTES pro mesmo ticker, exigindo alinhamento por ANO (não por
+    posição)."""
+    colunas_income = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"),
+                       pd.Timestamp("2023-12-31"), pd.Timestamp("2022-12-31")]
+    income_stmt = pd.DataFrame({
+        "Operating Revenue": [100.0, 90.0, 85.0, 80.0],
+        "EBIT": [20.0, 15.0, 17.0, 16.0],
+        "Tax Provision": [5.0, 4.0, 4.5, 4.2],
+        "Pretax Income": [18.0, 13.0, 15.5, 14.5],
+    }, index=colunas_income).T
+
+    colunas_cashflow = list(colunas_income)
+    if colunas_cashflow_extra:
+        colunas_cashflow = [pd.Timestamp("2026-12-31")] + colunas_cashflow
+    linhas_cashflow = {
+        "Capital Expenditure": [-10.0, -9.0, -8.0, -7.0],
+        "Change In Working Capital": [-3.0, -2.0, 1.0, -4.0],
+    }
+    if colunas_cashflow_extra:
+        linhas_cashflow = {k: [np.nan] + v for k, v in linhas_cashflow.items()}
+    if com_da:
+        linhas_cashflow["Depreciation And Amortization"] = (
+            ([np.nan] if colunas_cashflow_extra else []) + [4.0, 3.5, 3.2, 3.0]
+        )
+    cashflow = pd.DataFrame(linhas_cashflow, index=colunas_cashflow).T
+    return {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
+
+
+def test_obter_historico_financeiro_anual_extrai_os_7_campos_alinhados_por_ano():
+    prices_mod.obter_historico_financeiro_anual.clear()
+    dfs = _dfs_historico_financeiro_fake()
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_historico_financeiro_anual("WEGE3")
+    assert resultado["disponivel"] is True
+    assert resultado["anos"] == [2025, 2024, 2023, 2022]
+    assert resultado["receita"] == [100.0, 90.0, 85.0, 80.0]
+    assert resultado["ebit"] == [20.0, 15.0, 17.0, 16.0]
+    assert resultado["depreciacao_amortizacao"] == [4.0, 3.5, 3.2, 3.0]
+    # CAPEX normalizado pra magnitude positiva (yfinance reporta negativo).
+    assert resultado["capex"] == [10.0, 9.0, 8.0, 7.0]
+    # consumo de capital de giro = INVERSO do sinal bruto do yfinance.
+    assert resultado["variacao_capital_giro_consumo"] == [3.0, 2.0, -1.0, 4.0]
+    assert resultado["tax_provision"] == [5.0, 4.0, 4.5, 4.2]
+    assert resultado["pretax_income"] == [18.0, 13.0, 15.5, 14.5]
+
+
+def test_obter_historico_financeiro_anual_alinha_por_ano_quando_colunas_divergem():
+    """Achado real (CSNA3, 2026-12-11): income_stmt e cashflow podem ter
+    números de colunas diferentes pro mesmo ticker - o 5º ano extra (e
+    vazio) do cashflow aqui NUNCA pode contaminar o alinhamento dos 4
+    anos reais de receita (que vêm só do income_stmt)."""
+    prices_mod.obter_historico_financeiro_anual.clear()
+    dfs = _dfs_historico_financeiro_fake(colunas_cashflow_extra=True)
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_historico_financeiro_anual("WEGE3")
+    assert resultado["disponivel"] is True
+    assert resultado["anos"] == [2025, 2024, 2023, 2022]
+    assert resultado["capex"] == [10.0, 9.0, 8.0, 7.0]
+    assert resultado["depreciacao_amortizacao"] == [4.0, 3.5, 3.2, 3.0]
+
+
+def test_obter_historico_financeiro_anual_linha_ausente_vira_none_nunca_interpolada():
+    """CSNA3 real (2026-12-11): yfinance não reporta NENHUMA linha de
+    D&A pra este ticker - ausência real da fonte, não falha de rede;
+    o resto do histórico (receita/EBIT/CAPEX/ΔWC) continua disponível."""
+    prices_mod.obter_historico_financeiro_anual.clear()
+    dfs = _dfs_historico_financeiro_fake(com_da=False)
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_historico_financeiro_anual("CSNA3")
+    assert resultado["disponivel"] is True
+    assert resultado["depreciacao_amortizacao"] == [None, None, None, None]
+    assert resultado["receita"] == [100.0, 90.0, 85.0, 80.0]
+
+
+def test_obter_historico_financeiro_anual_guard_bloqueia_banco_seguradora():
+    prices_mod.obter_historico_financeiro_anual.clear()
+    dfs = _dfs_historico_financeiro_fake()
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_historico_financeiro_anual("ITUB4")
+    assert resultado["disponivel"] is False
+    assert "COSIF" in resultado["motivo"]
+
+
+def test_obter_historico_financeiro_anual_sem_receita_fica_indisponivel():
+    prices_mod.obter_historico_financeiro_anual.clear()
+    dfs_vazio = {"income_stmt": None, "balance_sheet": None, "cashflow": None}
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs_vazio):
+        resultado = prices_mod.obter_historico_financeiro_anual("TESTE_FONTE_INDISPONIVEL")
+    assert resultado["disponivel"] is False
+    assert resultado["anos"] == []
+
+
+# ============================================================
 # obter_payout_calculado (2026-12-07, achado real BPAC11): fallback REAL
 # (nunca aproximação inventada) pra payout_ratio quando tk.info não
 # reporta payoutRatio - dividendos pagos (cashflow) ÷ lucro líquido

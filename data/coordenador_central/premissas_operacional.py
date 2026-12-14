@@ -1,0 +1,399 @@
+# -*- coding: utf-8 -*-
+"""Alimentador automático do DCF operacional (data/coordenador_central/
+dcf_operacional.py:calcular_dcf_operacional) - missão "integração DCF
+operacional" (2026-12-11, Fase 2.2, ver docs/auditoria-valuation-
+institucional-nucleo-dcf-wacc-20261211.md, achado 2 da seção 3).
+
+POR QUE ESTE MÓDULO EXISTE
+--------------------------
+O PREGÃO já tem DOIS motores de DCF: o agregado (data/coordenador_
+central/dcf.py, projeta 1 linha de FCF já líquido) e o operacional
+(dcf_operacional.py, projeta receita → EBIT → NOPAT → FCF a partir de
+5 vetores anuais explícitos - projeção real de demonstrações). Até esta
+missão, o operacional só era alimentado por um formulário manual
+(ui/dcf_operacional.py) - nunca pelo pipeline automático (Comitê
+Noturno, Visão 360, fluxos.analisar_ticker). Este módulo monta as
+mesmas 11 premissas (6 escalares + 5 vetores de 5 anos) 100% a partir
+de dado real já coletado - nunca um número inventado, nunca uma taxa
+genérica fixa.
+
+O QUE É REAPROVEITADO (nunca recalculado aqui)
+-----------------------------------------------
+1. `wacc` (na prática, Ke puro - ver docstring de premissas_automaticas.
+   py) e `g_terminal`: lidos DIRETO do dict `premissas_dcf` que
+   `premissas_automaticas.montar_premissas_dcf` já calculou pro motor
+   agregado (CAPM com Rf normalizada, beta, ERP_BRASIL; crescimento
+   sustentável ROE×(1−payout) com teto macro) - MESMA fonte, garantindo
+   que os dois motores nunca divirjam por terem Ke/g calculados duas
+   vezes de formas sutilmente diferentes (pedido 2.2.4: consistência
+   entre os dois motores). Zero chamada nova a data.macro/CAPM aqui.
+2. `acoes`: lido de `premissas_dcf["acoes"]` (valor de mercado ÷
+   cotação, já calculado por montar_premissas_dcf) - nunca recalculado.
+
+O QUE É DELIBERADAMENTE DIFERENTE do motor agregado (decisão
+documentada, não um bug de "esquecer de reaproveitar")
+--------------------------------------------------------
+`divida_liquida`: o motor agregado (dcf.py, via montar_premissas_dcf)
+fixa 0.0 porque trata `fcf_base` (FCF já líquido do yfinance) como
+proxy de FCFE (fluxo já pós-serviço da dívida) - ver docstring de
+premissas_automaticas.py, item 5. O motor OPERACIONAL constrói o FCF
+de baixo pra cima via NOPAT = EBIT×(1−imposto) - isto é FCFF genuíno
+(fluxo PRÉ-financiamento, nunca subtrai juros), então zerar a dívida
+aqui estaria errado: inflaria o valor do patrimônio ignorando o
+endividamento real. Por isso este módulo usa a dívida líquida REAL
+(`fundamentos["divida_liquida"]`, MESMA fonte que data/prices.py já
+calcula - total_debt − total_cash do yfinance, nunca recalculada, só
+lida de onde já existia) em vez do 0.0 do motor agregado. Esta é a
+causa estrutural mais provável de uma eventual divergência entre os
+dois preços-alvo pra empresas alavancadas (ver `divergencia_vs_motor_
+agregado_pct` em data/coordenador_central/fluxos.py) - documentada
+aqui, não escondida.
+
+LIMITAÇÃO HERDADA (não nova, não escondida): descontar um fluxo FCFF a
+Ke (em vez de um WACC completo com Kd real) é a mesma aproximação já
+documentada e aceita pelo motor agregado (`metodo_wacc =
+"KE_PURO_FCFE_APROXIMADO"`) - causa raiz é a mesma de sempre (conta CVM
+"3.06 - Resultado Financeiro" não mapeada, ver premissas_automaticas.
+py). Aplicar a MESMA Ke a um FCFF com dívida real subtraída, em vez de
+um FCFE com dívida zerada, troca uma aproximação por outra - nenhuma
+das duas é um WACC completo, e nenhuma inventa Kd. `metodo_wacc` no
+retorno é rotulado "KE_SOBRE_FCFF_DIVIDA_REAL" (nunca aparenta ser WACC
+completo).
+
+OS 5 VETORES - REGRA DE DERIVAÇÃO (histórico real, nunca taxa genérica)
+------------------------------------------------------------------------
+Fonte: data/prices.py:obter_historico_financeiro_anual (yfinance
+income_stmt/cashflow anual - MESMA coleta já usada por obter_
+fundamentos_avancados/obter_payout_calculado, zero coletor novo).
+Profundidade real confirmada nesta sessão (PETR4/WEGE3/RADL3/CSNA3,
+2026-12-11): 4 exercícios anuais utilizáveis (3-4 anos, conforme
+pedido).
+
+- `crescimento_receita` (FADE linear de múltiplos estágios, pedido
+  2.2.3): taxa_inicial = MEDIANA dos crescimentos YoY reais de receita
+  disponíveis (robusta a 1 ano atípico, ao contrário da taxa do último
+  ano isolado) - o vetor de 5 anos interpola LINEARMENTE de taxa_inicial
+  (ano 1) até g_terminal (ano 5): vetor[i] = taxa_inicial + (g_terminal
+  − taxa_inicial) × i/4. Justificativa: é a forma mais simples de fade
+  multi-estágio (Damodaran/prática de mercado - convergência gradual pro
+  crescimento perpétuo, nunca um salto abrupto no ano 6 como o motor
+  agregado faz) - qualquer curva mais sofisticada (ex.: exponencial)
+  exigiria uma premissa extra sobre a FORMA da convergência que nenhum
+  dado real sustenta; linear é a única forma sem parâmetro livre
+  adicional.
+- `margem_ebit`: CONSTANTE na mediana histórica das margens EBIT reais
+  (EBIT ÷ receita, ano a ano). Decisão: constante, não convergente -
+  diferente do crescimento de receita (que tem uma âncora real pra
+  convergir, g_terminal), não há nenhuma "margem terminal" real
+  equivalente no projeto hoje; inventar uma margem normalizada
+  diferente da mediana histórica violaria a regra de nunca estimar o
+  que não foi medido. Mediana (não média) por ser robusta a 1 ano
+  atípico (ex.: PETR4 2024 com EBIT comprimido).
+- `da_sobre_receita` / `capex_sobre_receita`: CONSTANTE na mediana
+  histórica real (D&A÷receita / CAPEX÷receita) - mesmo racional da
+  margem EBIT (sem âncora real pra convergência, mediana evita
+  sobre-ajustar ao ano mais recente).
+- `capital_giro_sobre_receita_incremental`: CONSTANTE na mediana das
+  razões reais ΔWC_consumo(t) ÷ ΔReceita(t) (t sobre os anos em que
+  AMBOS existem e ΔReceita(t) ≠ 0) - `disponivel=False` com motivo
+  explícito quando não houver nenhum par válido (nunca um número
+  inventado pra completar o vetor, regra inegociável do Rodrigo).
+
+Alíquota de impostos efetiva (`aliquota_impostos`, escalar - não é um
+dos 5 vetores, mas também histórico real): MEDIANA de (Tax Provision ÷
+Pretax Income) só nos anos com Pretax Income > 0 (alíquota efetiva
+sobre prejuízo não tem leitura real - mesmo princípio de obter_payout_
+calculado, que só aceita Net Income > 0)."""
+from __future__ import annotations
+
+from math import isfinite
+
+import config
+from data import prices
+from data.coordenador_central.premissas_automaticas import (
+    TIPO_BLOQUEIO_DADO_AUSENTE,
+    _bloqueado,
+    _moeda_compativel,
+    _num,
+    montar_premissas_dcf,
+)
+from data.coordenador_central.valuation_setorial import metodo_adequado
+
+
+def _mediana(valores: list) -> float | None:
+    """Mediana de uma lista já filtrada (sem None) - None se vazia.
+    Usada em vez de média em todo este módulo por ser robusta a 1 ano
+    atípico no histórico real (ver docstring do módulo)."""
+    vs = sorted(v for v in valores if isinstance(v, (int, float)) and not isinstance(v, bool) and isfinite(v))
+    n = len(vs)
+    if n == 0:
+        return None
+    meio = n // 2
+    if n % 2 == 1:
+        return vs[meio]
+    return (vs[meio - 1] + vs[meio]) / 2
+
+
+def _construir_vetores_operacionais(historico: dict, g_terminal: float) -> dict:
+    """Deriva os 5 vetores + a alíquota efetiva a partir do histórico
+    REAL de data/prices.py:obter_historico_financeiro_anual (ver
+    docstring do módulo pra regra de cada vetor). Retorna
+    {'motivo' (None se deu certo), 'crescimento_receita', 'margem_ebit',
+    'da_sobre_receita', 'capex_sobre_receita',
+    'capital_giro_sobre_receita_incremental', 'aliquota_impostos',
+    '_diagnostico'} - 'motivo' aponta exatamente qual vetor faltou,
+    nunca um "insuficiente" genérico."""
+    receita = historico.get("receita") or []
+    ebit = historico.get("ebit") or []
+    da = historico.get("depreciacao_amortizacao") or []
+    capex = historico.get("capex") or []
+    consumo_cg = historico.get("variacao_capital_giro_consumo") or []
+    tax_provision = historico.get("tax_provision") or []
+    pretax_income = historico.get("pretax_income") or []
+
+    n = len(receita)
+    if n < 2:
+        return {"motivo": "Histórico com menos de 2 exercícios anuais de receita (yfinance) - "
+                           "impossível calcular nenhum crescimento histórico real."}
+
+    crescimentos_yoy = []
+    for i in range(n - 1):
+        r0, r1 = receita[i], receita[i + 1]
+        if r0 is not None and r1 is not None and r1 > 0:
+            crescimentos_yoy.append(r0 / r1 - 1)
+    taxa_inicial = _mediana(crescimentos_yoy)
+    if taxa_inicial is None:
+        return {"motivo": "Nenhum crescimento YoY de receita calculável no histórico real disponível "
+                           "(receita anual ausente ou não-positiva nos períodos comparáveis)."}
+
+    margens = [e / r for e, r in zip(ebit, receita) if e is not None and r not in (None, 0)]
+    margem_mediana = _mediana(margens)
+    if margem_mediana is None:
+        return {"motivo": "EBIT histórico indisponível (yfinance income_stmt) para esta empresa - "
+                           "sem EBIT real não há como montar o vetor de margem EBIT."}
+
+    das = [d / r for d, r in zip(da, receita) if d is not None and r not in (None, 0)]
+    da_mediana = _mediana(das)
+    if da_mediana is None:
+        return {"motivo": "Depreciação/amortização histórica indisponível no fluxo de caixa (yfinance "
+                           "cashflow) para esta empresa - linha ausente, não falha de rede."}
+
+    capexs = [c / r for c, r in zip(capex, receita) if c is not None and r not in (None, 0)]
+    capex_mediana = _mediana(capexs)
+    if capex_mediana is None:
+        return {"motivo": "CAPEX histórico indisponível no fluxo de caixa (yfinance cashflow) para "
+                           "esta empresa."}
+
+    razoes_cg = []
+    for i in range(n - 1):
+        consumo, r0, r1 = consumo_cg[i], receita[i], receita[i + 1]
+        if consumo is not None and r0 is not None and r1 is not None and (r0 - r1) != 0:
+            razoes_cg.append(consumo / (r0 - r1))
+    cg_mediana = _mediana(razoes_cg)
+    if cg_mediana is None:
+        return {"motivo": "Variação de capital de giro histórica insuficiente (ΔWC/ΔReceita indisponível "
+                           "ou receita sem variação ano a ano nos períodos comparáveis) - nenhum número "
+                           "é inventado para completar este vetor."}
+
+    aliquotas = []
+    for tp, pt in zip(tax_provision, pretax_income):
+        if tp is not None and pt is not None and pt > 0:
+            taxa = tp / pt
+            if 0 <= taxa < 1:
+                aliquotas.append(taxa)
+    aliquota_mediana = _mediana(aliquotas)
+    if aliquota_mediana is None:
+        return {"motivo": "Alíquota efetiva de impostos indisponível - nenhum exercício recente com "
+                           "lucro antes de impostos positivo e alíquota efetiva real entre 0% e 100%."}
+
+    crescimento_receita = [taxa_inicial + (g_terminal - taxa_inicial) * (i / 4) for i in range(5)]
+
+    return {
+        "motivo": None,
+        "crescimento_receita": crescimento_receita,
+        "margem_ebit": [margem_mediana] * 5,
+        "da_sobre_receita": [da_mediana] * 5,
+        "capex_sobre_receita": [capex_mediana] * 5,
+        "capital_giro_sobre_receita_incremental": [cg_mediana] * 5,
+        "aliquota_impostos": aliquota_mediana,
+        "_diagnostico": {
+            "taxa_inicial_crescimento": taxa_inicial,
+            "crescimentos_yoy_historicos": crescimentos_yoy,
+            "margem_ebit_mediana": margem_mediana,
+            "margens_historicas": margens,
+            "da_sobre_receita_mediana": da_mediana,
+            "da_sobre_receita_historicas": das,
+            "capex_sobre_receita_mediana": capex_mediana,
+            "capex_sobre_receita_historicas": capexs,
+            "capital_giro_incremental_mediana": cg_mediana,
+            "capital_giro_incremental_historicas": razoes_cg,
+            "aliquota_efetiva_mediana": aliquota_mediana,
+            "aliquotas_historicas_anos_com_lucro": aliquotas,
+        },
+    }
+
+
+def montar_premissas_dcf_operacional(ticker: str, fundamentos: dict | None, premissas_dcf: dict | None = None) -> dict:
+    """Monta o dict de premissas (contrato de dcf_operacional.py:
+    calcular_dcf_operacional) 100% a partir de dado real - ver docstring
+    do módulo pro racional completo de cada campo.
+
+    `premissas_dcf` (opcional): o dict JÁ construído por premissas_
+    automaticas.montar_premissas_dcf pro MESMO ticker/fundamentos - quem
+    chama (ex.: fluxos.py, que já roda montar_premissas_dcf antes) deve
+    sempre passá-lo pra evitar recalcular Ke/g/CAPM uma segunda vez
+    (zero chamada de rede extra a data.macro). Quando omitido, esta
+    função calcula por conta própria (uso standalone/testes) - nunca
+    recalcula a FÓRMULA do CAPM, só chama a mesma função.
+
+    `motivo_bloqueio`/`tipo_bloqueio` reais e específicos quando
+    qualquer insumo necessário faltar - nunca presume."""
+    ticker = (ticker or "").strip().upper()
+    fundamentos = fundamentos or {}
+    moeda = fundamentos.get("moeda")
+    consultado_em = fundamentos.get("consultado_em")
+
+    if premissas_dcf is None:
+        premissas_dcf = montar_premissas_dcf(ticker, fundamentos)
+
+    if not isinstance(premissas_dcf, dict) or premissas_dcf.get("motivo_bloqueio"):
+        motivo_base = (premissas_dcf or {}).get("motivo_bloqueio") or "premissas do motor agregado indisponíveis."
+        return _bloqueado(
+            "DCF operacional reaproveita o MESMO Ke/g do motor agregado (consistência entre os dois "
+            "motores) - e esse cálculo está bloqueado: " + str(motivo_base),
+            moeda, consultado_em,
+            tipo=(premissas_dcf or {}).get("tipo_bloqueio") or TIPO_BLOQUEIO_DADO_AUSENTE,
+            classificacao_g=(premissas_dcf or {}).get("classificacao_g"),
+        )
+
+    classificacao = metodo_adequado(
+        fundamentos.get("setor"),
+        config.IBOVESPA_SETORES.get(ticker),
+        payout=_num(fundamentos.get("payout_ratio")),
+    )
+    if not classificacao.get("dcf_fcff_aplicavel"):
+        return _bloqueado(
+            "DCF operacional (projeção bottom-up por EBIT) não se aplica a instituições financeiras/"
+            "seguradoras (plano de contas COSIF, sem EBIT tradicional) - mesma classificação setorial "
+            "de data/coordenador_central/valuation_setorial.py:metodo_adequado usada pelo motor agregado.",
+            moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
+        )
+
+    ke = _num(premissas_dcf.get("wacc"))
+    g_terminal = _num(premissas_dcf.get("g_terminal"))
+    if ke is None or g_terminal is None:
+        return _bloqueado(
+            "Ke/g automático do motor agregado ausente no dict reaproveitado; DCF operacional não "
+            "recalcula CAPM por conta própria.",
+            moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
+        )
+
+    acoes = _num(premissas_dcf.get("acoes"))
+    if acoes is None:
+        preco = _num(fundamentos.get("preco"))
+        valor_mercado = _num(fundamentos.get("valor_mercado"))
+        if preco and preco > 0 and valor_mercado is not None and _moeda_compativel(moeda, fundamentos.get("moeda_fonte")):
+            acoes = valor_mercado / preco
+    if acoes is None or acoes <= 0:
+        return _bloqueado(
+            "Ações implícitas (valor de mercado ÷ cotação) indisponíveis.",
+            moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
+        )
+
+    # Dívida líquida REAL (não zerada) - ver docstring do módulo pro
+    # porquê de ser deliberadamente diferente do motor agregado aqui.
+    divida_liquida = _num(fundamentos.get("divida_liquida"))
+    if divida_liquida is None:
+        return _bloqueado(
+            "Dívida líquida real (yfinance: dívida total − caixa, data/prices.py) indisponível - o "
+            "motor operacional constrói FCFF (fluxo pré-financiamento), diferente do motor agregado "
+            "(que trata o FCF como proxy de FCFE e zera a dívida); sem dívida líquida real não dá pra "
+            "ir de valor da firma a valor do patrimônio sem presumir zero.",
+            moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
+        )
+
+    historico = prices.obter_historico_financeiro_anual(ticker)
+    if not historico.get("disponivel"):
+        return _bloqueado(
+            "Histórico financeiro anual (yfinance income_stmt/cashflow) indisponível: "
+            + str(historico.get("motivo") or "motivo não especificado pela fonte."),
+            moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
+        )
+
+    vetores = _construir_vetores_operacionais(historico, g_terminal)
+    if vetores.get("motivo"):
+        return _bloqueado(vetores["motivo"], moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"))
+
+    receita_base = historico["receita"][0]
+    if receita_base is None or receita_base <= 0:
+        return _bloqueado(
+            "Receita-base (exercício anual mais recente) ausente ou não-positiva.",
+            moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
+        )
+
+    # Guarda de consistência (achado real desta missão, 2026-12-11/14,
+    # testando PETR4 com rede real): o income_stmt anual do yfinance
+    # pra PETR4.SA reporta 'Operating Revenue' ~R$89,2bi (2025) - 36%
+    # abaixo até do PRÓPRIO EBITDA já reportado por tk.info pro mesmo
+    # ticker (~R$269,6bi, via obter_indicadores/fundamentos['ebitda']) -
+    # contabilmente IMPOSSÍVEL (EBITDA nunca excede a receita; a conta
+    # bate internamente dentro do próprio income_stmt - Receita − Custo
+    # = Lucro Bruto confere - então não é erro de rótulo de 1 linha, é
+    # a demonstração anual inteira vindo numa escala menor do que a
+    # real pra este ticker, bug/latência de dado confirmado do lado do
+    # yfinance, não deste código). Sem este guard, receita_base errado
+    # produziria um preço-alvo fabricado a partir de dado estruturalmente
+    # inconsistente (ex.: PETR4 saiu NEGATIVO, -R$7,15, só por causa
+    # disso) - bloqueia em vez de apresentar um número fundamentado em
+    # dado que o próprio projeto já sabe estar errado. Checagem só
+    # dispara quando EBITDA de fundamentos existir (nunca um motivo
+    # novo de bloqueio pra quem já teria aliquota_impostos/vetores
+    # indisponíveis por outro motivo antes de chegar aqui).
+    ebitda_fundamentos = _num(fundamentos.get("ebitda"))
+    if ebitda_fundamentos is not None and ebitda_fundamentos > receita_base:
+        return _bloqueado(
+            f"Receita anual extraída do histórico (yfinance income_stmt, R$ {receita_base:,.0f}) é menor "
+            f"que o EBITDA já reportado para este ticker (R$ {ebitda_fundamentos:,.0f}) - contabilmente "
+            "impossível (EBITDA nunca excede a receita). Indica inconsistência de escala nos dados "
+            "estruturais anuais do yfinance para este ticker específico (confirmado real para PETR4 "
+            "nesta missão, 2026-12-11/14) - bloqueado em vez de calcular um preço-alvo a partir de dado "
+            "que o próprio projeto já sabe estar inconsistente.",
+            moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
+        )
+
+    fonte_premissas = (
+        "Automático — Ke/g_terminal reaproveitados do motor agregado (" + str(premissas_dcf.get("fonte_premissas") or "") + "); "
+        f"receita/EBIT/D&A/CAPEX/capital de giro: histórico real de {len(historico['anos'])} exercícios "
+        f"anuais ({historico['anos'][-1]}-{historico['anos'][0]}, yfinance income_stmt/cashflow) — "
+        f"crescimento de receita em FADE linear da taxa histórica recente (mediana YoY = "
+        f"{vetores['_diagnostico']['taxa_inicial_crescimento']:.2%}) até o g_terminal reaproveitado "
+        f"({g_terminal:.2%}) ao longo de 5 anos; margem EBIT/D&A/CAPEX/capital de giro incremental "
+        "constantes na mediana histórica real (ver data/coordenador_central/premissas_operacional.py "
+        "pela regra completa de cada vetor); alíquota de impostos efetiva: mediana real (Tax Provision "
+        "÷ Pretax Income, só anos com lucro antes de impostos positivo). Dívida líquida: REAL "
+        "(yfinance, dívida total − caixa) — diferente do motor agregado, que zera a dívida por tratar "
+        "o fluxo como proxy de FCFE; aqui o fluxo é FCFF genuíno (NOPAT-based)."
+    )
+
+    return {
+        "receita_base": receita_base,
+        "aliquota_impostos": vetores["aliquota_impostos"],
+        "wacc": ke,
+        "g_terminal": g_terminal,
+        "divida_liquida": divida_liquida,
+        "acoes": acoes,
+        "crescimento_receita": vetores["crescimento_receita"],
+        "margem_ebit": vetores["margem_ebit"],
+        "da_sobre_receita": vetores["da_sobre_receita"],
+        "capex_sobre_receita": vetores["capex_sobre_receita"],
+        "capital_giro_sobre_receita_incremental": vetores["capital_giro_sobre_receita_incremental"],
+        "moeda": moeda,
+        "fonte_premissas": fonte_premissas,
+        "data_base": premissas_dcf.get("data_base") or str(consultado_em or ""),
+        "motivo_bloqueio": None,
+        "tipo_bloqueio": None,
+        "metodo_wacc": "KE_SOBRE_FCFF_DIVIDA_REAL",
+        "classificacao_g": premissas_dcf.get("classificacao_g"),
+        "historico_anos_usados": historico["anos"],
+        "_diagnostico": vetores["_diagnostico"],
+    }

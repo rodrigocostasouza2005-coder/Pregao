@@ -1068,6 +1068,26 @@ _NOMES_ALTERNATIVOS = {
     "fco": ("Operating Cash Flow", "Cash Flow From Continuing Operating Activities"),
     "net_income": ("Net Income", "Net Income Common Stockholders"),
     "dividendos_pagos": ("Cash Dividends Paid", "Common Stock Dividend Paid"),
+    # depreciacao_amortizacao/capex/variacao_capital_giro/tax_provision/
+    # pretax_income (2026-12-11, missão "integração DCF operacional" -
+    # data/coordenador_central/premissas_operacional.py): MESMAS 5 linhas
+    # anuais (income_stmt/cashflow) confirmadas presentes com rede real
+    # pra PETR4/WEGE3/RADL3 (2026, nesta sessão) - usadas pra derivar os
+    # 5 vetores históricos do DCF operacional (receita/EBIT/D&A/CAPEX/
+    # capital de giro). "Capital Expenditure" e "Change In Working
+    # Capital" vêm com o SINAL de impacto no caixa (CAPEX sempre
+    # negativo = saída; ΔWC negativo quando o capital de giro consome
+    # caixa) - normalizados pra magnitude/convenção de consumo de caixa
+    # só em obter_historico_financeiro_anual, nunca aqui (esta lista é
+    # só de nomes, não de sinal). Um único nome por campo nesta versão -
+    # nenhum alternativo equivalente confirmado ainda (mesma ressalva de
+    # "total_assets" acima: lista cresce se o provedor renomear no
+    # futuro, mesmo padrão defensivo do resto do dicionário).
+    "depreciacao_amortizacao": ("Depreciation And Amortization",),
+    "capex": ("Capital Expenditure",),
+    "variacao_capital_giro": ("Change In Working Capital",),
+    "tax_provision": ("Tax Provision",),
+    "pretax_income": ("Pretax Income",),
 }
 
 # Alias mantido por compatibilidade com comentários que já citavam este
@@ -1367,6 +1387,138 @@ def obter_payout_calculado(ticker: str) -> dict:
         ),
         "ano_fiscal": ano_fiscal,
         "nomes_linha_usados": nomes_linha_usados,
+    }
+
+
+# obter_historico_financeiro_anual (2026-12-11, missão "integração DCF
+# operacional" - docs/auditoria-valuation-institucional-nucleo-dcf-wacc-
+# 20261211.md, achado 2 da seção 3: o motor de projeção real de
+# demonstrações já existe (data/coordenador_central/dcf_operacional.py)
+# mas nunca foi alimentado automaticamente). Esta função é a fonte de
+# HISTÓRICO REAL que data/coordenador_central/premissas_operacional.py
+# usa pra derivar os 5 vetores anuais do motor (crescimento de receita,
+# margem EBIT, D&A/receita, CAPEX/receita, capital de giro incremental/
+# receita) - zero taxa genérica fixa, zero premissa inventada.
+#
+# Reaproveita EXATAMENTE _fundamentos_anuais_com_retry (MESMO coletor/
+# cache/telemetria já usado por obter_fundamentos_avancados/
+# obter_payout_calculado acima) - zero chamada de rede nova, zero
+# coletor novo em Saúde dos Dados. Alinha cada linha por ANO (coluna do
+# DataFrame), não por posição - achado real nesta sessão: income_stmt e
+# cashflow podem ter números de colunas diferentes pro mesmo ticker
+# (ex.: CSNA3, 2026-12-11: income_stmt com 4 colunas, cashflow com 5,
+# a 5ª vazia) - comparar por índice posicional misturaria exercícios
+# fiscais diferentes entre as duas demonstrações.
+#
+# Profundidade REAL testada com rede real nesta sessão (PETR4/WEGE3/
+# RADL3/CSNA3, 2026-12-11): 4 exercícios anuais utilizáveis pra todas
+# as linhas em PETR4/WEGE3/RADL3 (mesma profundidade já documentada pra
+# CAGR de receita em obter_fundamentos_avancados); CSNA3 tem os 4 anos
+# de receita/EBIT/CAPEX/ΔWC mas NENHUM 'Depreciation And Amortization'
+# (linha ausente pra este ticker, não erro de rede) - usado nesta missão
+# como o caso real de "histórico incompleto" (ver PR).
+def _serie_anual_por_ano(df, nomes_linha) -> dict:
+    """{ano: valor} pra a primeira linha de `nomes_linha` presente no
+    índice de `df` - ignora colunas sem ano (não deveria ocorrer no
+    yfinance, defensivo) e valores não finitos. {} se `df` vazio/None ou
+    nenhum nome presente."""
+    if df is None or df.empty:
+        return {}
+    for nome in nomes_linha:
+        if nome not in df.index:
+            continue
+        serie = {}
+        for coluna, valor in df.loc[nome].items():
+            ano = getattr(coluna, "year", None)
+            if ano is None:
+                continue
+            numero = _numero_finito(valor)
+            if numero is not None:
+                serie[int(ano)] = numero
+        return serie
+    return {}
+
+
+@st.cache_data(ttl=_TTL_INDICADORES, show_spinner=False)
+def obter_historico_financeiro_anual(ticker: str) -> dict:
+    """Histórico anual REAL (yfinance income_stmt/cashflow) de receita,
+    EBIT, depreciação/amortização, CAPEX, variação de capital de giro,
+    provisão de imposto e lucro antes de impostos - insumo de
+    data/coordenador_central/premissas_operacional.py pra derivar os 5
+    vetores do DCF operacional (ver bloco de comentário acima).
+
+    CAPEX normalizado pra MAGNITUDE positiva (yfinance reporta como
+    saída de caixa, valor negativo - ver docstring de cvm_dfc.py pro
+    mesmo cuidado de sinal numa fonte diferente). 'variacao_capital_
+    giro_consumo' é o INVERSO do sinal bruto do yfinance: 'Change In
+    Working Capital' vem como impacto no caixa (negativo = capital de
+    giro consumiu caixa) - invertido aqui pra "consumo positivo",
+    mesma convenção de `capital_giro_sobre_receita_incremental` em
+    data/coordenador_central/dcf_operacional.py (delta_cg positivo =
+    consumo de caixa, subtraído do FCF).
+
+    Retorna {'disponivel', 'motivo' (None se deu certo), 'anos' (mais
+    recente primeiro), 'receita', 'ebit', 'depreciacao_amortizacao',
+    'capex', 'variacao_capital_giro_consumo', 'tax_provision',
+    'pretax_income' (listas alinhadas por posição com 'anos' - None
+    onde a linha/ano específico não existir, NUNCA interpolado nem
+    estimado), 'fonte'}.
+
+    EBIT usa o MESMO guard de setor financeiro de obter_fundamentos_
+    avancados (_setor_financeiro) - bancos/seguradoras não têm EBIT
+    tradicional no plano de contas COSIF; `disponivel=False` direto
+    pra esses setores (quem decide o método de valuation por setor é
+    data/coordenador_central/valuation_setorial.py, não esta função -
+    mas sem EBIT não há como montar nenhum vetor aqui, então bloquear
+    cedo evita 5 "ausências" individuais pelo mesmo motivo)."""
+    ticker_norm = (ticker or "").strip().upper()
+    if _setor_financeiro(ticker_norm):
+        return {
+            "disponivel": False,
+            "motivo": "Instituição financeira/seguradora (plano de contas COSIF) não tem EBIT "
+                      "tradicional - histórico anual de demonstrações não se aplica.",
+            "anos": [], "fonte": None,
+        }
+    symbol = _para_symbol_yf(ticker_norm)
+    dfs = _fundamentos_anuais_com_retry(symbol)
+    income, cashflow = dfs.get("income_stmt"), dfs.get("cashflow")
+    if (income is None or income.empty) and (cashflow is None or cashflow.empty):
+        return {
+            "disponivel": False,
+            "motivo": "income_stmt/cashflow (yfinance, anual) indisponíveis para este ticker nesta checagem.",
+            "anos": [], "fonte": None,
+        }
+
+    receita_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["receita"])
+    if not receita_por_ano:
+        return {
+            "disponivel": False,
+            "motivo": "Receita anual (Operating Revenue/Total Revenue) indisponível em income_stmt para este ticker.",
+            "anos": [], "fonte": None,
+        }
+    ebit_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["ebit"])
+    da_por_ano = _serie_anual_por_ano(cashflow, _NOMES_ALTERNATIVOS["depreciacao_amortizacao"])
+    capex_bruto_por_ano = _serie_anual_por_ano(cashflow, _NOMES_ALTERNATIVOS["capex"])
+    wc_bruto_por_ano = _serie_anual_por_ano(cashflow, _NOMES_ALTERNATIVOS["variacao_capital_giro"])
+    tax_provision_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["tax_provision"])
+    pretax_income_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["pretax_income"])
+
+    anos = sorted(receita_por_ano.keys(), reverse=True)
+    capex_por_ano = {ano: abs(valor) for ano, valor in capex_bruto_por_ano.items()}
+    consumo_cg_por_ano = {ano: -valor for ano, valor in wc_bruto_por_ano.items()}
+
+    return {
+        "disponivel": True,
+        "motivo": None,
+        "anos": anos,
+        "receita": [receita_por_ano.get(a) for a in anos],
+        "ebit": [ebit_por_ano.get(a) for a in anos],
+        "depreciacao_amortizacao": [da_por_ano.get(a) for a in anos],
+        "capex": [capex_por_ano.get(a) for a in anos],
+        "variacao_capital_giro_consumo": [consumo_cg_por_ano.get(a) for a in anos],
+        "tax_provision": [tax_provision_por_ano.get(a) for a in anos],
+        "pretax_income": [pretax_income_por_ano.get(a) for a in anos],
+        "fonte": "yfinance (income_stmt/cashflow, anual) — mesma coleta de obter_fundamentos_avancados",
     }
 
 
