@@ -391,6 +391,14 @@
       "idade_maxima_horas": 30,
       "instrumentado": true,
       "nome": "EQUITY (Fundamentos)"
+    },
+    {
+      "categoria": "Fundamentos",
+      "fonte": "yfinance (tk.income_stmt/balance_sheet/cashflow - EV/EBIT, cobertura de juros, giro de ativos, FCO, CAGR receita 3 anos, payout real)",
+      "frequencia_esperada": "sob demanda (cache 12h)",
+      "idade_maxima_horas": 30,
+      "instrumentado": true,
+      "nome": "EQUITY (Fundamentos anuais)"
     }
   ],
   "estados": {
