@@ -855,6 +855,133 @@ def test_37_cvm_balanco_trimestral_aparece_no_painel():
     )
 
 
+def test_38_equity_fundamentos_anuais_aparece_no_painel():
+    """Mesma classe de bug do test_31/34/35/36/37, achada de novo na
+    auditoria de 2026-12-11 (docs/auditoria-valuation-institucional-
+    setores-qualidade-20261211.md, achado 14 - '8a recorrencia'):
+    data/prices.py:_fundamentos_anuais_com_retry ja' chama
+    registrar_tentativa(_NOME_COLETOR_FUNDAMENTOS_ANUAIS, ...) desde
+    2026-12-04, mas a entrada nunca tinha sido adicionada em
+    REGISTRO_COLETORES - o coletor que alimenta EBIT/receita/Total
+    Assets/FCO (obter_fundamentos_avancados) e Net Income/Cash
+    Dividends Paid (obter_payout_calculado, fallback real de payout do
+    Valuation) ficava invisivel nesta aba."""
+    registrados_no_codigo = _nomes_registrados_por_ast("data/prices.py")
+    _checar(
+        "38a a leitura da AST achou chamadas de registrar_tentativa em data/prices.py",
+        len(registrados_no_codigo) >= 2,
+        f"(achou {sorted(registrados_no_codigo)})",
+    )
+    nomes_painel = {c["nome"] for c in saude_mod.REGISTRO_COLETORES}
+    faltando = registrados_no_codigo - nomes_painel
+    _checar(
+        "38b nenhum coletor de data/prices.py falta no inventario do painel",
+        not faltando,
+        f"faltando: {sorted(faltando)}",
+    )
+    _checar(
+        "38c especificamente 'EQUITY (Fundamentos anuais)' esta registrado",
+        "EQUITY (Fundamentos anuais)" in nomes_painel,
+    )
+    _checar(
+        "38d esta' tambem marcado sem cron autonomo (so' sob acao do usuario - Visao 360/Excel/Comite)",
+        "EQUITY (Fundamentos anuais)" in saude_mod._COLETORES_SOB_DEMANDA_SEM_CRON,
+    )
+
+
+def test_39_resumo_qualidade_fundamentos_sem_universo_quando_supabase_fora_do_ar():
+    """uniao_watchlists_todos_usuarios()=None (Supabase fora do ar) nunca
+    deve virar 'nenhum ticker monitorado' nem travar o resumo - mesma
+    distincao de None vs [] documentada em
+    _tickers_monitorados_fundamentos_anuais/data.user_prefs."""
+    with patch("data.user_prefs.uniao_watchlists_todos_usuarios", return_value=None):
+        resumo = saude_mod.resumo_qualidade_fundamentos_anuais()
+    _checar("39a tickers_sem_universo=True", resumo["tickers_sem_universo"] is True)
+    _checar("39b tickers_testados vazio", resumo["tickers_testados"] == [])
+    _checar(
+        "39c por_campo cobre os 7 campos, todos zerados",
+        all(
+            resumo["por_campo"][c] == {"ausente": 0, "nome_alternativo": 0, "primario": 0}
+            for c in saude_mod._CAMPOS_FUNDAMENTOS_ANUAIS
+        ),
+    )
+
+
+def test_40_resumo_qualidade_fundamentos_agrega_campos_ausentes_e_nomes_alternativos():
+    """Nucleo da secao 2.1.2 (achados 13/14 da auditoria 2026-12-11):
+    agrega, pra uma lista REAL de tickers, quantos ficaram sem cada um
+    dos 7 campos (ex: EBIT ausente em banco por guard de setor) e
+    quantos usaram um NOME DE LINHA ALTERNATIVO (PR #445) em vez do
+    primario - nunca recalcula o fallback aqui, so' LE o que
+    data/prices.py ja' calculou (_nomes_linha_usados/nomes_linha_usados)."""
+    def _fake_avancados(ticker):
+        if ticker == "BANCO4":
+            return {"_nomes_linha_usados": {
+                "ebit": None, "interest_expense": None, "receita": "Operating Revenue",
+                "total_assets": "Total Assets", "fco": "Operating Cash Flow",
+            }}
+        return {"_nomes_linha_usados": {
+            "ebit": "EBIT", "interest_expense": "Interest Expense Non Operating",
+            "receita": "Operating Revenue", "total_assets": "Total Assets",
+            "fco": "Operating Cash Flow",
+        }}
+
+    def _fake_payout(ticker):
+        return {"nomes_linha_usados": {"net_income": "Net Income", "dividendos_pagos": "Cash Dividends Paid"}}
+
+    def _fake_indicadores(ticker):
+        return {"moeda_fonte": "BRL"}
+
+    with patch("data.prices.obter_fundamentos_avancados", side_effect=_fake_avancados), \
+         patch("data.prices.obter_payout_calculado", side_effect=_fake_payout), \
+         patch("data.prices.obter_indicadores", side_effect=_fake_indicadores):
+        resumo = saude_mod.resumo_qualidade_fundamentos_anuais(tickers=["PETR4", "BANCO4"])
+
+    _checar("40a tickers_sem_universo=False", resumo["tickers_sem_universo"] is False)
+    _checar("40b nenhum ticker totalmente sem dado", resumo["tickers_sem_nenhum_dado"] == [])
+    _checar(
+        "40c EBIT ausente pra 1 dos 2 (BANCO4, guard de setor financeiro)",
+        resumo["por_campo"]["ebit"] == {"ausente": 1, "nome_alternativo": 0, "primario": 1},
+    )
+    _checar(
+        "40d Interest Expense usou nome ALTERNATIVO pra PETR4 ('Interest Expense Non Operating' != primario 'Interest Expense')",
+        resumo["por_campo"]["interest_expense"] == {"ausente": 1, "nome_alternativo": 1, "primario": 0},
+    )
+    _checar(
+        "40e receita/total_assets/fco vieram primarios pros 2 tickers",
+        all(
+            resumo["por_campo"][c] == {"ausente": 0, "nome_alternativo": 0, "primario": 2}
+            for c in ("receita", "total_assets", "fco")
+        ),
+    )
+    _checar(
+        "40f net_income/dividendos_pagos (via obter_payout_calculado) vieram primarios pros 2 tickers",
+        all(
+            resumo["por_campo"][c] == {"ausente": 0, "nome_alternativo": 0, "primario": 2}
+            for c in ("net_income", "dividendos_pagos")
+        ),
+    )
+    _checar("40g moeda reportada (nao recalculada) pros 2 tickers", resumo["moedas"] == {"PETR4": "BRL", "BANCO4": "BRL"})
+
+
+def test_41_resumo_qualidade_fundamentos_ticker_com_falha_total_nunca_derruba_o_resumo():
+    """Uma excecao real (rede) ao consultar 1 ticker especifico so' marca
+    ESSE ticker como totalmente sem dado (7 campos ausentes) - nunca
+    lanca excecao nem derruba o resumo inteiro (mesmo espirito de
+    obter_painel_saude)."""
+    with patch("data.prices.obter_fundamentos_avancados", side_effect=Exception("rede fora do ar")), \
+         patch("data.prices.obter_payout_calculado", side_effect=Exception("rede fora do ar")), \
+         patch("data.prices.obter_indicadores", side_effect=Exception("rede fora do ar")):
+        resumo = saude_mod.resumo_qualidade_fundamentos_anuais(tickers=["XPTO9"])
+    _checar("41a nao lanca excecao e retorna resumo normal", isinstance(resumo, dict))
+    _checar("41b XPTO9 marcado como totalmente sem dado", resumo["tickers_sem_nenhum_dado"] == ["XPTO9"])
+    _checar(
+        "41c todos os 7 campos contam XPTO9 como ausente",
+        all(resumo["por_campo"][c]["ausente"] == 1 for c in saude_mod._CAMPOS_FUNDAMENTOS_ANUAIS),
+    )
+    _checar("41d moeda de XPTO9 e' None (falha ao consultar)", resumo["moedas"]["XPTO9"] is None)
+
+
 if __name__ == "__main__":
     for nome, fn in list(globals().items()):
         if nome.startswith("test_") and callable(fn):

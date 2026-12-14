@@ -276,6 +276,82 @@ def render_saude_dados():
                 unsafe_allow_html=True,
             )
 
+    # Qualidade de campo do coletor "EQUITY (Fundamentos anuais)"
+    # (secao 2.1.2, docs/auditoria-valuation-institucional-setores-
+    # qualidade-20261211.md, achados 13/14): a tabela acima so' diz se a
+    # COLETA (chamada de rede) funcionou - nao se um CAMPO especifico
+    # (EBIT, receita, FCO, Total Assets, dividendos, etc.) veio ausente
+    # pra um ticker, ou se usou um nome de linha ALTERNATIVO (PR #445)
+    # em vez do primario. SOB DEMANDA de proposito (nunca roda sozinho
+    # no carregamento da aba - mesmo principio ja' documentado em
+    # data/prices.py:obter_fundamentos_avancados de nunca chamar
+    # yfinance sem acao explicita do usuario): so' dispara ao clicar,
+    # reaproveitando o MESMO cache de 12h que Visao 360/Excel ja usam.
+    with st.expander("QUALIDADE DE FUNDAMENTOS ANUAIS — por que um valuation pode ter limitação"):
+        st.markdown(
+            "<div class='cinza' style='font-size:0.65rem; margin-bottom:0.4rem;'>"
+            "Resumo agregado e real, sob demanda (só roda ao clicar — reaproveita o mesmo "
+            "cache de 12h da Visão 360/Export Excel, nenhuma chamada de rede nova além dessa). "
+            "Mostra quantos dos tickers monitorados (união das watchlists de todos os usuários, "
+            "o mesmo universo que o Comitê noturno analisa) ficaram sem um campo específico de "
+            "EBIT/receita/Total Assets/FCO/Net Income/dividendos, ou tiveram que usar um nome de "
+            "linha alternativo do yfinance em vez do primário — informação que o estado 'coleta "
+            "OK' do coletor acima não captura.</div>",
+            unsafe_allow_html=True,
+        )
+        if st.button("VERIFICAR QUALIDADE DE FUNDAMENTOS ANUAIS", key="saude_dados_qualidade_fundamentos"):
+            with st.spinner("Consultando fundamentos anuais dos tickers monitorados..."):
+                st.session_state["_saude_dados_resumo_fundamentos"] = saude_dados.resumo_qualidade_fundamentos_anuais()
+
+        resumo = st.session_state.get("_saude_dados_resumo_fundamentos")
+        if resumo is None:
+            st.caption("Ainda não verificado nesta sessão.")
+        elif resumo.get("tickers_sem_universo"):
+            st.warning(
+                "Não foi possível obter a união das watchlists (Supabase indisponível) — "
+                "sem universo de tickers monitorados pra testar agora."
+            )
+        elif not resumo["tickers_testados"]:
+            st.caption("Nenhum ticker monitorado (nenhuma watchlist cadastrada ainda).")
+        else:
+            n = len(resumo["tickers_testados"])
+            linhas = []
+            # Rotulos legiveis por campo vem de data.saude_dados, nao
+            # recriados aqui (mesmo principio de nunca duplicar logica).
+            rotulos_campo = saude_dados._ROTULOS_CAMPOS_FUNDAMENTOS_ANUAIS
+            for campo, contagem in resumo["por_campo"].items():
+                rotulo = rotulos_campo.get(campo, campo)
+                ausentes, alternativo = contagem["ausente"], contagem["nome_alternativo"]
+                if ausentes:
+                    linhas.append(f"<div>{rotulo}: <span class='alerta'>ausente</span> pra {ausentes} dos {n} tickers testados hoje</div>")
+                if alternativo:
+                    linhas.append(
+                        f"<div>{rotulo}: usando <span class='alerta'>nome de linha alternativo</span> "
+                        f"(não o primário do yfinance) pra {alternativo} dos {n} tickers testados hoje</div>"
+                    )
+            if resumo["tickers_sem_nenhum_dado"]:
+                linhas.append(
+                    f"<div class='baixa'>Sem nenhum dos 7 campos pra: {', '.join(resumo['tickers_sem_nenhum_dado'])} "
+                    "(coleta pode ter falhado pra este ticker específico — ver estado do coletor acima)</div>"
+                )
+            if linhas:
+                st.markdown(
+                    f"<div style='font-size:0.72rem;'>{''.join(linhas)}</div>", unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    f"<div class='alta' style='font-size:0.72rem;'>Todos os 7 campos vieram completos, "
+                    f"com o nome de linha primário, pros {n} tickers testados hoje "
+                    f"({', '.join(resumo['tickers_testados'])}).</div>",
+                    unsafe_allow_html=True,
+                )
+            moedas_distintas = sorted({m for m in resumo["moedas"].values() if m})
+            if len(moedas_distintas) > 1:
+                st.caption(
+                    f"Moedas distintas entre os tickers testados: {', '.join(moedas_distintas)} "
+                    "— reportado como já vem de obter_indicadores, não recalculado aqui."
+                )
+
     # Consumo efetivo (Modulo 1, auditoria 2026-10-22): coleta/persistencia
     # OK nao garante que o dado foi USADO - ver docstring de
     # data/saude_dados.py:obter_painel_consumo. Secao separada de

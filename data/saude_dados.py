@@ -279,6 +279,16 @@ def _leitor_hibrido(nome: str, leitor_fallback):
 # - "EQUITY (Fundamentos)" (data/prices.py:obter_indicadores, tk.info):
 #   so' ui/analises_tab.py (aba Fundamentos) - nenhum jobs/*.py ou
 #   coletor_local.py chama obter_indicadores.
+# - "EQUITY (Fundamentos anuais)" (data/prices.py:
+#   _fundamentos_anuais_com_retry/obter_fundamentos_avancados/
+#   obter_payout_calculado - income_stmt/balance_sheet/cashflow anual):
+#   so' ui/visao_360_tab.py (aba Valuation/Visao 360) e
+#   jobs/export_excel.py (exportacao manual, `python -m
+#   jobs.export_excel`, sem workflow/cron associado - confirmado por grep
+#   em .github/workflows) chamam essas 3 funcoes; o fallback de payout
+#   usado por data/coordenador_central/premissas_automaticas.py:
+#   _payout_real tambem passa por aqui, mas so' sob acao do usuario
+#   (Comite rodando pra 1 ticker), nunca um job autonomo.
 # - "MACRO (BCB - Selic Copom)" (data/macro.py:obter_selic_meta_copom,
 #   historico oficial de reunioes em www.bcb.gov.br): e' o PLANO B da meta
 #   Selic, e so' roda quando o plano A ja' falhou. jobs/morning_call.py
@@ -311,6 +321,7 @@ _COLETORES_SOB_DEMANDA_SEM_CRON = frozenset({
     "SEC EDGAR (XBRL)",
     "EARNINGS REVIEWER (persistencia)",
     "EQUITY (Fundamentos)",
+    "EQUITY (Fundamentos anuais)",
     "MACRO (BCB - Selic Copom)",
 })
 
@@ -835,6 +846,34 @@ REGISTRO_COLETORES = [
         "categoria": "Fundamentos", "frequencia_esperada": "sob demanda (cache 12h)",
         "idade_maxima_horas": 30, "instrumentado": True,
     },
+    {
+        # Achado NOVO da auditoria de 2026-12-11 (achado 3/item 14,
+        # docs/auditoria-valuation-institucional-setores-qualidade-
+        # 20261211.md): data/prices.py:_fundamentos_anuais_com_retry JA'
+        # chama registrar_tentativa(_NOME_COLETOR_FUNDAMENTOS_ANUAIS =
+        # "EQUITY (Fundamentos anuais)", ...) desde 2026-12-04 - so'
+        # faltava esta entrada em REGISTRO_COLETORES, a 8a recorrencia do
+        # mesmo padrao de bug ja visto em CVM (Fluxo de Caixa/Balanco
+        # trimestral) (docs/auditoria-coletores-saude-dados-20261201.md).
+        # Sem esta entrada, o coletor que alimenta EBIT/Interest Expense/
+        # receita/Total Assets/FCO (via obter_fundamentos_avancados) e
+        # Net Income/Cash Dividends Paid (via obter_payout_calculado,
+        # fallback real de payout do Valuation - ver
+        # data/coordenador_central/premissas_automaticas.py:_payout_real)
+        # ficava INVISIVEL nesta aba - nem "OK" nem "falhou", mesmo ja
+        # registrando tentativa de verdade.
+        # idade_maxima_horas=30: mesma folga x2.5 do TTL de 12h
+        # (_TTL_INDICADORES) ja' usada por "EQUITY (Fundamentos)" acima e
+        # por CVM DRE/SEC XBRL - nao e' a frequencia em si, so' o limite
+        # antes de "dados desatualizados" (ver _COLETORES_SOB_DEMANDA_
+        # SEM_CRON acima: coletor sem cron proprio, silencio sem uso
+        # recente vira AGUARDANDO_USO, nunca alarme falso).
+        "nome": "EQUITY (Fundamentos anuais)",
+        "fonte": "yfinance (tk.income_stmt/balance_sheet/cashflow - EV/EBIT, cobertura de juros, "
+                  "giro de ativos, FCO, CAGR receita 3 anos, payout real)",
+        "categoria": "Fundamentos", "frequencia_esperada": "sob demanda (cache 12h)",
+        "idade_maxima_horas": 30, "instrumentado": True,
+    },
 ]
 
 
@@ -984,6 +1023,137 @@ def obter_painel_consumo(edicao=_SEM_VALOR) -> list:
             "rotulo_estado": rotulo,
         })
     return painel
+
+
+# --- Qualidade de campo do coletor "EQUITY (Fundamentos anuais)" -----
+# Achado 2/3 da secao 2.1.2 (docs/auditoria-valuation-institucional-
+# setores-qualidade-20261211.md, achados 13/14): o estado OK/FALHA de
+# "EQUITY (Fundamentos anuais)" acima so' sabe dizer se a CHAMADA DE REDE
+# funcionou (income_stmt/balance_sheet/cashflow responderam) - nao se um
+# CAMPO especifico (EBIT, Interest Expense, receita, Total Assets, FCO,
+# Net Income, Cash Dividends Paid - os 7 de data/prices.py:
+# _NOMES_ALTERNATIVOS) veio ausente pra um ticker, ou se teve que usar um
+# NOME DE LINHA ALTERNATIVO (PR #445) em vez do primario - nenhuma das
+# duas coisas e' "falha de coleta" (rede respondeu, dado real foi lido),
+# mas as duas SAO informacao real de confiabilidade/limitacao de
+# Valuation que nao aparecia em lugar nenhum desta aba. Resumo agregado
+# SOB DEMANDA (nunca automatico no carregamento normal da aba - mesmo
+# principio ja documentado em data/prices.py:obter_fundamentos_avancados
+# de nunca chamar yfinance sem acao explicita do usuario): so' roda
+# quando ui/saude_dados_tab.py chama resumo_qualidade_fundamentos_anuais()
+# a partir de um clique, reaproveitando o MESMO cache de 12h
+# (@st.cache_data) que Visao 360/Excel ja usam - zero chamada de rede
+# nova alem da que ja aconteceria se o usuario abrisse a Visao 360 desses
+# tickers. Nao recria nenhum sistema paralelo de saude: continua lendo
+# so' o que data/prices.py ja calcula e expoe (_nomes_linha_usados/
+# nomes_linha_usados), nunca reimplementa a logica de fallback aqui.
+_CAMPOS_FUNDAMENTOS_ANUAIS = (
+    "ebit", "interest_expense", "receita", "total_assets", "fco",
+    "net_income", "dividendos_pagos",
+)
+
+_ROTULOS_CAMPOS_FUNDAMENTOS_ANUAIS = {
+    "ebit": "EBIT", "interest_expense": "Interest Expense", "receita": "Receita (Total/Operating Revenue)",
+    "total_assets": "Total Assets", "fco": "FCO (Operating Cash Flow)", "net_income": "Net Income",
+    "dividendos_pagos": "Cash Dividends Paid",
+}
+
+
+def _tickers_monitorados_fundamentos_anuais(limite: int = 12) -> list | None:
+    """Tickers 'monitorados' pra fins deste resumo: a uniao REAL das
+    watchlists de todos os usuarios (data.user_prefs.
+    uniao_watchlists_todos_usuarios) - o MESMO universo que
+    jobs/comite_noturno.py ja usa pra decidir quais tickers o Comite de
+    Valuation analisa de verdade (nao uma lista inventada so' pra esta
+    tela). None (nao []) se Supabase estiver indisponivel - mesma
+    distincao ja' usada por uniao_watchlists_todos_usuarios, repassada
+    sem mudanca pra quem chama nunca confundir "sem watchlist cadastrada"
+    com "nao deu pra saber agora". `limite` so' corta a amostra (ordem
+    alfabetica, deterministica) pra um clique nao disparar uma rodada de
+    rede sem limite - nao afeta nenhum outro consumidor da uniao."""
+    from data.user_prefs import uniao_watchlists_todos_usuarios
+    tickers = uniao_watchlists_todos_usuarios()
+    if tickers is None:
+        return None
+    return sorted(tickers)[:limite]
+
+
+def resumo_qualidade_fundamentos_anuais(tickers: list | None = None) -> dict:
+    """Resumo AGREGADO e REAL (nunca estimado) de quao completos os 7
+    campos de data/prices.py:obter_fundamentos_avancados/
+    obter_payout_calculado vieram pros tickers realmente monitorados (ver
+    _tickers_monitorados_fundamentos_anuais). `tickers` e' injetavel pra
+    teste puro; por padrao usa _tickers_monitorados_fundamentos_anuais().
+
+    Moeda (pedido do Rodrigo, item 'moeda/unidade'): so' REPORTA
+    indicadores.moeda_fonte (data/prices.py:obter_indicadores, ja
+    calculado) por ticker testado - nunca recalcula nem normaliza nada
+    aqui; serve so' pra confirmar visualmente se os tickers testados
+    compartilham a mesma moeda de fonte ou nao.
+
+    Retorna {"tickers_testados": [...], "tickers_sem_universo": bool
+    (True so' quando uniao_watchlists_todos_usuarios() = None, Supabase
+    fora do ar), "tickers_sem_nenhum_dado": [...] (todos os 7 campos
+    ausentes - rede provavelmente falhou pra este ticker especifico),
+    "por_campo": {campo: {"ausente": int, "nome_alternativo": int,
+    "primario": int}}, "moedas": {ticker: moeda_fonte ou None}}.
+
+    Nunca lanca excecao - falha ao consultar 1 ticker so' marca aquele
+    ticker com os 7 campos ausentes, nunca derruba o resumo inteiro
+    (mesmo espirito de obter_painel_saude)."""
+    from data import prices
+
+    if tickers is None:
+        tickers = _tickers_monitorados_fundamentos_anuais()
+    por_campo = {
+        campo: {"ausente": 0, "nome_alternativo": 0, "primario": 0}
+        for campo in _CAMPOS_FUNDAMENTOS_ANUAIS
+    }
+    if tickers is None:
+        return {
+            "tickers_testados": [], "tickers_sem_universo": True,
+            "tickers_sem_nenhum_dado": [], "por_campo": por_campo, "moedas": {},
+        }
+
+    moedas = {}
+    tickers_sem_nenhum_dado = []
+    for ticker in tickers:
+        nomes_usados = {}
+        try:
+            avancados = prices.obter_fundamentos_avancados(ticker) or {}
+            nomes_usados.update(avancados.get("_nomes_linha_usados") or {})
+        except Exception:
+            pass
+        try:
+            payout = prices.obter_payout_calculado(ticker) or {}
+            nomes_usados.update(payout.get("nomes_linha_usados") or {})
+        except Exception:
+            pass
+        try:
+            ind = prices.obter_indicadores(ticker) or {}
+            moedas[ticker] = ind.get("moeda_fonte")
+        except Exception:
+            moedas[ticker] = None
+
+        if all(nomes_usados.get(campo) is None for campo in _CAMPOS_FUNDAMENTOS_ANUAIS):
+            tickers_sem_nenhum_dado.append(ticker)
+
+        for campo in _CAMPOS_FUNDAMENTOS_ANUAIS:
+            nome_usado = nomes_usados.get(campo)
+            if nome_usado is None:
+                por_campo[campo]["ausente"] += 1
+                continue
+            primeiro_nome = (prices._NOMES_ALTERNATIVOS.get(campo) or (None,))[0]
+            if nome_usado == primeiro_nome:
+                por_campo[campo]["primario"] += 1
+            else:
+                por_campo[campo]["nome_alternativo"] += 1
+
+    return {
+        "tickers_testados": tickers, "tickers_sem_universo": False,
+        "tickers_sem_nenhum_dado": tickers_sem_nenhum_dado,
+        "por_campo": por_campo, "moedas": moedas,
+    }
 
 
 def auditar_registro_coletores(registro=None) -> list:
