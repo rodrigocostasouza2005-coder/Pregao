@@ -118,6 +118,7 @@ from data.coordenador_central.premissas_automaticas import (
     montar_premissas_dcf,
 )
 from data.coordenador_central.valuation_setorial import metodo_adequado
+from data.research.store import listar_premissas
 
 
 def _mediana(valores: list) -> float | None:
@@ -396,4 +397,161 @@ def montar_premissas_dcf_operacional(ticker: str, fundamentos: dict | None, prem
         "classificacao_g": premissas_dcf.get("classificacao_g"),
         "historico_anos_usados": historico["anos"],
         "_diagnostico": vetores["_diagnostico"],
+    }
+
+
+# ============================================================
+# Research -> SUGESTÃO (nunca insumo) pro DCF operacional (2026-12-14,
+# Fase 2 - missão "confiabilidade do Valuation", parte A/2.3.5 do pedido
+# original do Rodrigo).
+#
+# REGRA INEGOCIÁVEL (repetida aqui de propósito, é a razão de este
+# módulo existir em vez de simplesmente ligar research_premissas direto
+# em montar_premissas_dcf_operacional): o fluxo correto é Pesquisa ->
+# Evidências -> Premissas SUGERIDAS -> Validação (humana) -> Modelo
+# determinístico -> Valuation. A IA (que já rodou, em data/research/
+# resumir.py, pra extrair `research_premissas` a partir do texto livre
+# de cada relatório) NUNCA alimenta o cálculo do DCF diretamente - ela
+# só vira um DADO A MAIS pra exibir ao lado do que o modelo já calculou
+# sozinho a partir de histórico real. Esta função NÃO MODIFICA nenhum
+# vetor/escalar de `montar_premissas_dcf_operacional` - ela só LÊ o
+# resultado já pronto (passado como argumento, nunca recalculado aqui)
+# e o que já está em research_premissas, e devolve os dois lado a lado,
+# rotulados de forma que nunca se confundam.
+# ============================================================
+
+def _dado_historico_observado(premissas_dcf_operacional: dict | None) -> dict:
+    """Extrai, do dict JÁ produzido por `montar_premissas_dcf_operacional`
+    (nunca recalculado aqui), os pontos do vetor derivado de histórico
+    real que fazem sentido comparar com o texto livre do research
+    (crescimento de receita do ano 1 da projeção e margem EBIT mediana -
+    os dois "escalares" mais próximos do que uma casa de research
+    costuma mencionar em texto). `disponivel=False` com motivo explícito
+    quando o DCF operacional está bloqueado ou não foi fornecido - nunca
+    finge ter um vetor que não existe."""
+    if not isinstance(premissas_dcf_operacional, dict):
+        return {
+            "disponivel": False,
+            "motivo": "premissas do DCF operacional não foram fornecidas a esta comparação.",
+        }
+    if premissas_dcf_operacional.get("motivo_bloqueio"):
+        return {
+            "disponivel": False,
+            "motivo": "DCF operacional bloqueado para este ticker - " + str(premissas_dcf_operacional["motivo_bloqueio"]),
+        }
+    crescimento_vetor = premissas_dcf_operacional.get("crescimento_receita") or []
+    margem_vetor = premissas_dcf_operacional.get("margem_ebit") or []
+    return {
+        "disponivel": True,
+        "crescimento_receita_ano1_pct": crescimento_vetor[0] if crescimento_vetor else None,
+        "crescimento_receita_vetor_5anos_pct": crescimento_vetor,
+        "g_terminal_pct": premissas_dcf_operacional.get("g_terminal"),
+        "margem_ebit_mediana_pct": margem_vetor[0] if margem_vetor else None,
+        "historico_anos_usados": premissas_dcf_operacional.get("historico_anos_usados"),
+        "fonte": (
+            "histórico real (yfinance income_stmt/cashflow, mediana/fade - ver docstring de "
+            "data/coordenador_central/premissas_operacional.py) - NUNCA um número de research."
+        ),
+    }
+
+
+def _estimativas_externas_identificadas(linhas_research: list) -> list:
+    """Uma entrada por publicação já estruturada em research_premissas
+    pro ticker (texto livre extraído por IA de cada relatório, ver
+    data/research/resumir.py) - só REORGANIZA o que já está salvo, zero
+    cálculo/inferência nova. Cada campo aqui é o que a CASA mencionou no
+    relatório dela, nunca um número do modelo."""
+    estimativas = []
+    for linha in linhas_research or []:
+        projecoes = linha.get("projecoes") or {}
+        estimativas.append({
+            "casa": linha.get("casa"),
+            "data_publicacao": linha.get("data_publicacao"),
+            "crescimento_ou_receita_mencionado": projecoes.get("receita"),
+            "margem_ebitda_mencionada": projecoes.get("ebitda_margem"),
+            "lucro_mencionado": projecoes.get("lucro"),
+            "premissas_texto": linha.get("premissas") or [],
+            "recomendacao": linha.get("recomendacao"),
+            "link": linha.get("link"),
+        })
+    return estimativas
+
+
+def comparar_premissas_research_vs_modelo(ticker: str, premissas_dcf_operacional: dict | None = None) -> dict:
+    """Compara, SÓ PRA EXIBIÇÃO (nunca altera nenhum número do DCF), o
+    que o research mencionou sobre crescimento/margem/lucro pro ticker
+    (`research_premissas`, extraído por IA de relatórios reais - ver
+    data/research/resumir.py) com o que `montar_premissas_dcf_
+    operacional` já derivou do histórico real (yfinance). As duas
+    fontes são rotuladas de forma explícita e nunca uma é dita "melhor"
+    que a outra:
+    - `dado_historico_observado`: o vetor/escalar que O MODELO já
+      calculou a partir de demonstrações financeiras reais.
+    - `estimativa_externa_identificada`: o que uma casa de research
+      mencionou em texto livre (pode ter 0, 1 ou várias publicações).
+
+    `disponivel` refere-se EXCLUSIVAMENTE a research_premissas ter (ou
+    não) alguma linha pro ticker - é a regra inegociável desta função:
+    research_premissas está quase vazia hoje (esperado), então o caso
+    mais comum É `disponivel=False` com motivo explícito ("nenhuma
+    publicação com premissas extraídas pra este ticker ainda"), NUNCA
+    inventando uma "ausência" como se fosse um dado real coletado.
+    `dado_historico_observado` pode estar presente mesmo com
+    `disponivel=False` (o modelo pode ter rodado mesmo sem cobertura de
+    research) - os dois são independentes.
+
+    Nunca lança exceção: falha de banco (research_premissas fora do ar)
+    é um estado explícito no retorno, mesmo padrão do resto do projeto
+    (ver data/research/comparador.py)."""
+    ticker = (ticker or "").strip().upper()
+    historico_observado = _dado_historico_observado(premissas_dcf_operacional)
+
+    try:
+        linhas = listar_premissas(tickers=[ticker])
+    except Exception as exc:
+        return {
+            "disponivel": False,
+            "ticker": ticker,
+            "motivo": f"consulta a research_premissas falhou de forma inesperada: {exc!r}",
+            "dado_historico_observado": historico_observado,
+            "estimativa_externa_identificada": [],
+        }
+
+    if linhas is None:
+        return {
+            "disponivel": False,
+            "ticker": ticker,
+            "motivo": "banco de research (research_premissas) indisponível nesta checagem.",
+            "dado_historico_observado": historico_observado,
+            "estimativa_externa_identificada": [],
+        }
+
+    if not linhas:
+        return {
+            "disponivel": False,
+            "ticker": ticker,
+            "motivo": (
+                "nenhuma publicação de research com premissas/projeções extraídas por IA pra este "
+                "ticker ainda (research_premissas sem linhas pra este ativo - biblioteca ainda está "
+                "quase vazia no geral, isso é esperado nesta fase, não um erro)."
+            ),
+            "dado_historico_observado": historico_observado,
+            "estimativa_externa_identificada": [],
+        }
+
+    estimativas = _estimativas_externas_identificadas(linhas)
+    return {
+        "disponivel": True,
+        "ticker": ticker,
+        "n_publicacoes_com_premissas": len(estimativas),
+        "dado_historico_observado": historico_observado,
+        "estimativa_externa_identificada": estimativas,
+        "nota_metodologica": (
+            "Comparação lado a lado apenas, pra eventual exibição na UI - nenhum valor aqui "
+            "substitui ou alimenta o cálculo do DCF operacional (regra do Rodrigo: a IA nunca "
+            "modifica diretamente o resultado matemático; research vira SUGESTÃO a ser validada por "
+            "humano, nunca insumo automático). 'dado_historico_observado' é o que o modelo mediu do "
+            "histórico real da empresa; 'estimativa_externa_identificada' é o que casas de research "
+            "mencionaram em texto - naturezas diferentes, nenhuma rotulada como mais correta."
+        ),
     }
