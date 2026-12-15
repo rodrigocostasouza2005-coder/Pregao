@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from data.coordenador_central.dcf import calcular_dcf
+from data.coordenador_central.dcf import calcular_dcf, resolver_crescimento_implicito
 from data.coordenador_central import premissas_automaticas as _pa
 
 
@@ -96,6 +96,59 @@ def test_fluxo_monta_premissas_somente_com_dados_observados_e_taxas_manuais():
     assert premissas["acoes"] == 500.0
     assert premissas["wacc"] == 0.12
     assert premissas["crescimento_fcf_base"] == 0.08
+
+
+# ============================================================================
+# resolver_crescimento_implicito (Fase 3, módulo M4 - reverse DCF sobre o
+# motor agregado) - testes puros, zero rede.
+# ============================================================================
+
+def test_reverse_dcf_agregado_acha_g_que_reproduz_preco_de_mercado_sintetico():
+    premissas = _premissas()
+    # Preço de mercado sintético: o próprio preço-alvo com g=0.05 (dentro
+    # do domínio [0, wacc=0.12)) - prova que a bisseção converge pro MESMO
+    # g usado para gerar o preço, não um número aproximado qualquer.
+    preco_sintetico = calcular_dcf({**premissas, "g_terminal": 0.05})["cenarios"]["base"]["preco_alvo"]
+
+    resultado = resolver_crescimento_implicito(premissas, preco_sintetico)
+
+    assert resultado["disponivel"] is True
+    assert resultado["g_terminal_implicito"] == pytest.approx(0.05, abs=1e-4)
+    # Round-trip: recalcular com o g encontrado tem que bater com o preço de
+    # mercado usado como alvo (prova de convergência correta da bisseção).
+    assert resultado["preco_alvo_round_trip"] == pytest.approx(preco_sintetico, rel=1e-4)
+    assert abs(resultado["diferenca_round_trip_pct"]) < 0.01
+
+
+def test_reverse_dcf_agregado_sem_solucao_quando_g_implicito_seria_negativo():
+    premissas = _premissas()
+    preco_em_g0 = calcular_dcf({**premissas, "g_terminal": 0.0})["cenarios"]["base"]["preco_alvo"]
+    # Preço de mercado abaixo do preço-alvo em g=0% só seria explicável com
+    # g negativo - fora do domínio aceito por calcular_dcf (guard "g < 0").
+    resultado = resolver_crescimento_implicito(premissas, preco_em_g0 * 0.5)
+
+    assert resultado["disponivel"] is False
+    assert resultado["tipo_resultado"] == "SEM_SOLUCAO_G_IMPLICITO_NEGATIVO"
+    assert resultado["g_terminal_implicito"] is None
+
+
+def test_reverse_dcf_agregado_recusa_quando_motor_ja_bloqueado():
+    resultado = resolver_crescimento_implicito({"motivo_bloqueio": "instituição financeira"}, 20.0)
+    assert resultado["disponivel"] is False
+    assert "bloqueado" in resultado["motivo"]
+
+
+def test_reverse_dcf_agregado_recusa_premissas_insuficientes():
+    resultado = resolver_crescimento_implicito({"wacc": 0.12}, 20.0)
+    assert resultado["disponivel"] is False
+    assert resultado["g_terminal_implicito"] is None
+
+
+def test_reverse_dcf_agregado_recusa_preco_mercado_invalido():
+    resultado = resolver_crescimento_implicito(_premissas(), 0.0)
+    assert resultado["disponivel"] is False
+    resultado2 = resolver_crescimento_implicito(_premissas(), None)
+    assert resultado2["disponivel"] is False
 
 
 def test_fluxo_nao_inventa_dados_base_quando_fundamentos_faltam():

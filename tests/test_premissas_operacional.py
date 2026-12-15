@@ -674,3 +674,96 @@ def test_premissas_dcf_operacional_nao_fornecida():
         resultado = po.comparar_premissas_research_vs_modelo("RADL3", None)
     assert resultado["dado_historico_observado"]["disponivel"] is False
     assert "não foram fornecidas" in resultado["dado_historico_observado"]["motivo"]
+
+
+# ============================================================
+# comparar_premissas_tres_fontes (Fase 3, módulo M4, 2026-12-15 - reverse
+# DCF) - reaproveita comparar_premissas_research_vs_modelo (sem alterar
+# seu comportamento, testado acima) e acrescenta a 3ª fonte,
+# premissa_implicita_mercado. Zero rede real: listar_premissas sempre
+# mockado (mesmo padrão da seção acima); os reverses em si (dcf.py/
+# dcf_operacional.py) são puros, zero rede.
+# ============================================================
+
+def _premissas_dcf_agregado_completo(**overrides):
+    base = {
+        "fcf_base": 1_747_230_464.0,
+        "crescimento_fcf_otimista": 0.0790,
+        "crescimento_fcf_base": 0.0690,
+        "crescimento_fcf_pessimista": 0.0590,
+        "wacc": 0.1998, "g_terminal": 0.0690,
+        "divida_liquida": 0.0, "acoes": 1_748_536_251.0,
+        "moeda": "BRL", "fonte_premissas": "mock do motor agregado", "data_base": "2026-12-14",
+        "motivo_bloqueio": None, "tipo_bloqueio": None, "metodo_wacc": "KE_PURO_FCFE_APROXIMADO",
+        "classificacao_g": None,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_tres_fontes_inclui_premissa_implicita_de_mercado_sem_alterar_research_vs_modelo():
+    premissas_op = _premissas_op_ok()
+    premissas_agregado = _premissas_dcf_agregado_completo()
+    with patch.object(po, "listar_premissas", return_value=[]):
+        comparacao_2_fontes = po.comparar_premissas_research_vs_modelo("RADL3", premissas_op)
+        resultado = po.comparar_premissas_tres_fontes("RADL3", premissas_op, premissas_agregado, preco_atual=15.73)
+
+    # As 2 fontes antigas continuam IDÊNTICAS (função irmã, não alterou o
+    # contrato existente nem a função reaproveitada).
+    assert resultado["dado_historico_observado"] == comparacao_2_fontes["dado_historico_observado"]
+    assert resultado["estimativa_externa_identificada"] == comparacao_2_fontes["estimativa_externa_identificada"]
+    assert resultado["disponivel"] == comparacao_2_fontes["disponivel"]
+
+    mercado = resultado["premissa_implicita_mercado"]
+    assert mercado["disponivel"] is True
+    crescimento = mercado["crescimento_terminal_implicito_motor_agregado"]
+    margem = mercado["margem_ebit_implicita_motor_operacional"]
+    assert crescimento["disponivel"] is True
+    assert margem["disponivel"] is True
+    # Prova de round-trip de cada motor, repassada intacta.
+    assert crescimento["preco_alvo_round_trip"] == pytest.approx(15.73, rel=1e-3)
+    assert margem["preco_alvo_round_trip"] == pytest.approx(15.73, rel=1e-3)
+
+    assert set(resultado["rotulos"]) == {
+        "dado_historico_observado", "premissa_implicita_mercado", "estimativa_externa_identificada",
+    }
+    # Nenhuma das 3 fontes é rotulada como "melhor" - checagem textual da
+    # nota metodológica (regra inegociável do Rodrigo).
+    assert "nenhuma" in resultado["nota_metodologica"].lower()
+
+
+def test_tres_fontes_sem_preco_atual_nao_tenta_bisseccao():
+    premissas_op = _premissas_op_ok()
+    premissas_agregado = _premissas_dcf_agregado_completo()
+    with patch.object(po, "listar_premissas", return_value=[]):
+        resultado = po.comparar_premissas_tres_fontes("RADL3", premissas_op, premissas_agregado, preco_atual=None)
+    mercado = resultado["premissa_implicita_mercado"]
+    assert mercado["disponivel"] is False
+    assert mercado["crescimento_terminal_implicito_motor_agregado"]["disponivel"] is False
+    assert mercado["margem_ebit_implicita_motor_operacional"]["disponivel"] is False
+
+
+def test_tres_fontes_motor_agregado_bloqueado_banco_nao_tenta_bisseccao():
+    """Banco/seguradora: nenhum dos 2 motores de DCF FCFF se aplica (ver
+    valuation_setorial.py:metodo_adequado) - o reverse recusa de forma
+    explícita em vez de tentar bisseção sobre premissas que não existem
+    pra essa estrutura de capital."""
+    bloqueado_operacional = po._bloqueado("instituição financeira - P/VP Gordon, não DCF FCFF.", "BRL", "2026-12-14")
+    bloqueado_agregado = {"motivo_bloqueio": "instituição financeira - P/VP Gordon, não DCF FCFF.", "wacc": None}
+    with patch.object(po, "listar_premissas", return_value=[]):
+        resultado = po.comparar_premissas_tres_fontes("ITUB4", bloqueado_operacional, bloqueado_agregado, preco_atual=30.0)
+    mercado = resultado["premissa_implicita_mercado"]
+    assert mercado["disponivel"] is False
+    assert "bloqueado" in mercado["crescimento_terminal_implicito_motor_agregado"]["motivo"]
+    assert "bloqueado" in mercado["margem_ebit_implicita_motor_operacional"]["motivo"]
+
+
+def test_tres_fontes_premissas_agregado_nao_fornecida():
+    premissas_op = _premissas_op_ok()
+    with patch.object(po, "listar_premissas", return_value=[]):
+        resultado = po.comparar_premissas_tres_fontes("RADL3", premissas_op, None, preco_atual=15.73)
+    mercado = resultado["premissa_implicita_mercado"]
+    assert mercado["crescimento_terminal_implicito_motor_agregado"]["disponivel"] is False
+    assert "não foram fornecidas" in mercado["crescimento_terminal_implicito_motor_agregado"]["motivo"]
+    # margem operacional continua funcionando normalmente (independente)
+    assert mercado["margem_ebit_implicita_motor_operacional"]["disponivel"] is True

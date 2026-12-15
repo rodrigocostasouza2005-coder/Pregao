@@ -171,6 +171,8 @@ from math import isfinite
 
 import config
 from data import prices
+from data.coordenador_central.dcf import resolver_crescimento_implicito
+from data.coordenador_central.dcf_operacional import resolver_margem_ebit_implicita
 from data.coordenador_central.premissas_automaticas import (
     TIPO_BLOQUEIO_DADO_AUSENTE,
     _bloqueado,
@@ -811,3 +813,158 @@ def comparar_premissas_research_vs_modelo(ticker: str, premissas_dcf_operacional
             "mencionaram em texto - naturezas diferentes, nenhuma rotulada como mais correta."
         ),
     }
+
+
+# ============================================================================
+# 3ª fonte: premissa implícita de MERCADO (Fase 3, módulo M4, 2026-12-15 -
+# reverse DCF). `comparar_premissas_research_vs_modelo` acima já
+# contrasta 2 fontes ("o que o modelo mediu do histórico real" x "o que
+# research mencionou em texto"); esta função IRMÃ (não uma modificação
+# da função acima - reaproveitada sem alterar seu contrato, chamada
+# existente, nem o teste existente) acrescenta uma 3ª, sem hierarquia
+# entre as três: "o que o PREÇO DE MERCADO de hoje já embute", resolvido
+# por bisseção nos dois motores de DCF (data/coordenador_central/
+# dcf.py:resolver_crescimento_implicito no motor agregado -> crescimento
+# perpétuo implícito; data/coordenador_central/
+# dcf_operacional.py:resolver_margem_ebit_implicita no motor operacional
+# -> margem EBIT implícita).
+#
+# POR QUE FUNÇÃO IRMÃ, NÃO EXTENSÃO DA FUNÇÃO ACIMA: `comparar_premissas_
+# research_vs_modelo` já tem contrato e testes próprios (ver
+# tests/test_premissas_operacional.py) e é chamada direto por
+# data/coordenador_central/fluxos.py:_anexar_comparacao_research_dcf -
+# mudar o retorno dela adicionaria uma chave nova sem quebrar nada hoje,
+# mas arriscaria regressão em qualquer consumidor futuro que faça
+# asserção estrita de chaves. Seguindo o MESMO padrão já usado neste
+# módulo (calcular_cenarios_dcf_operacional/calcular_sensibilidade_dcf_
+# operacional são funções irmãs sobre calcular_dcf_operacional, nunca
+# parâmetros novos na função original) - esta função REAPROVEITA
+# comparar_premissas_research_vs_modelo por dentro (zero duplicação de
+# lógica de research) e só acrescenta a 3ª chave por cima.
+#
+# POR QUE O REVERSE NUNCA MEXE EM g_terminal/crescimento_receita DO
+# MOTOR OPERACIONAL: `montar_premissas_dcf_operacional` (acima, item 1
+# da docstring do módulo) REAPROVEITA o MESMO g_terminal já resolvido
+# pelo motor agregado - nunca recalcula CAPM/crescimento por conta
+# própria. Se o reverse operacional também resolvesse um g_terminal/
+# crescimento implícito PRÓPRIO (em vez de margem EBIT), o "crescimento
+# implícito de mercado" apurado pelos DOIS motores colidiria: duas
+# respostas potencialmente diferentes pra mesma pergunta ("que
+# crescimento perpétuo o mercado embute?"), quando na real arquitetura
+# do projeto só existe UM g_terminal por ticker (o do motor agregado,
+# reaproveitado). Por isso o reverse operacional resolve margem EBIT -
+# um parâmetro que só existe no motor operacional, sem equivalente no
+# agregado - e os dois resultados são complementares, não concorrentes.
+# ============================================================================
+
+def comparar_premissas_tres_fontes(
+    ticker: str,
+    premissas_dcf_operacional: dict | None = None,
+    premissas_dcf_agregado: dict | None = None,
+    preco_atual=None,
+) -> dict:
+    """Estende `comparar_premissas_research_vs_modelo` (reaproveitada
+    por dentro, sem alterar seu contrato) com uma 3ª fonte,
+    `premissa_implicita_mercado` - o crescimento perpétuo implícito
+    (motor agregado, via `data.coordenador_central.dcf.
+    resolver_crescimento_implicito`) e a margem EBIT implícita (motor
+    operacional, via `data.coordenador_central.dcf_operacional.
+    resolver_margem_ebit_implicita`) que fariam o preço-alvo de cada
+    motor bater com `preco_atual` (preço de mercado REAL de hoje -
+    NUNCA um preço-alvo do próprio modelo).
+
+    3 rótulos SEM hierarquia (nenhuma fonte é "melhor" que outra - ver
+    `rotulos` no retorno):
+      - `dado_historico_observado`  -> "Modelo calcula (histórico real)"
+      - `premissa_implicita_mercado` -> "Mercado implica (preço atual)"
+      - `estimativa_externa_identificada` -> "Research sugere (texto IA)"
+
+    `premissas_dcf_agregado` (opcional): o dict de premissas JÁ
+    construído por `premissas_automaticas.montar_premissas_dcf` (ou
+    `montar_premissas_automaticas`) pro MESMO ticker - necessário só
+    pro reverse do motor AGREGADO; quando ausente ou bloqueado
+    (`motivo_bloqueio`, ex.: banco/seguradora - nunca passa pelo motor
+    DCF_FCFF, ver valuation_setorial.py:metodo_adequado), o lado
+    agregado da premissa implícita de mercado vem `disponivel=False`
+    com motivo explícito, sem tentar bisseção nenhuma.
+
+    `premissas_dcf_operacional` segue a MESMA regra pro lado operacional
+    (reaproveitado também por `comparar_premissas_research_vs_modelo`
+    pra `dado_historico_observado` - já vem bloqueado/`None` pra banco/
+    seguradora, ver `montar_premissas_dcf_operacional`).
+
+    Nunca lança exceção: qualquer falha inesperada num dos dois reverses
+    vira `disponivel=False` com motivo, nunca derruba a comparação
+    inteira (mesmo padrão de robustez do resto deste módulo)."""
+    comparacao = comparar_premissas_research_vs_modelo(ticker, premissas_dcf_operacional)
+    preco_num = _num(preco_atual)
+
+    crescimento_implicito = None
+    margem_implicita = None
+    if preco_num is None or preco_num <= 0:
+        motivo_sem_preco = "preço de mercado atual ausente ou não positivo - premissa implícita de mercado não calculada."
+        crescimento_implicito = {"disponivel": False, "motivo": motivo_sem_preco}
+        margem_implicita = {"disponivel": False, "motivo": motivo_sem_preco}
+    else:
+        if not isinstance(premissas_dcf_agregado, dict):
+            crescimento_implicito = {
+                "disponivel": False,
+                "motivo": "premissas do motor agregado (dcf.py) não foram fornecidas a esta comparação.",
+            }
+        elif premissas_dcf_agregado.get("motivo_bloqueio"):
+            crescimento_implicito = {
+                "disponivel": False,
+                "motivo": "motor agregado bloqueado para este ticker (ex.: banco/seguradora, fora do DCF_FCFF) - " + str(premissas_dcf_agregado["motivo_bloqueio"]),
+            }
+        else:
+            try:
+                crescimento_implicito = resolver_crescimento_implicito(premissas_dcf_agregado, preco_num)
+            except Exception as exc:
+                crescimento_implicito = {"disponivel": False, "motivo": f"reverse do motor agregado falhou de forma inesperada: {exc!r}"}
+
+        if not isinstance(premissas_dcf_operacional, dict):
+            margem_implicita = {
+                "disponivel": False,
+                "motivo": "premissas do motor operacional (dcf_operacional.py) não foram fornecidas a esta comparação.",
+            }
+        elif premissas_dcf_operacional.get("motivo_bloqueio"):
+            margem_implicita = {
+                "disponivel": False,
+                "motivo": "motor operacional bloqueado para este ticker (ex.: banco/seguradora, fora do FCFF bottom-up) - " + str(premissas_dcf_operacional["motivo_bloqueio"]),
+            }
+        else:
+            try:
+                margem_implicita = resolver_margem_ebit_implicita(premissas_dcf_operacional, preco_num)
+            except Exception as exc:
+                margem_implicita = {"disponivel": False, "motivo": f"reverse do motor operacional falhou de forma inesperada: {exc!r}"}
+
+    premissa_implicita_mercado = {
+        "disponivel": bool((crescimento_implicito or {}).get("disponivel") or (margem_implicita or {}).get("disponivel")),
+        "preco_mercado_usado": preco_num,
+        "crescimento_terminal_implicito_motor_agregado": crescimento_implicito,
+        "margem_ebit_implicita_motor_operacional": margem_implicita,
+        "fonte": (
+            "bisseção sobre os motores de DCF já existentes (data/coordenador_central/dcf.py e "
+            "dcf_operacional.py), achando o parâmetro que faz o preço-alvo do modelo bater com o preço de "
+            "mercado REAL de hoje - NUNCA um número de research nem uma re-estimativa do histórico."
+        ),
+    }
+
+    resultado = dict(comparacao)
+    resultado["premissa_implicita_mercado"] = premissa_implicita_mercado
+    resultado["rotulos"] = {
+        "dado_historico_observado": "Modelo calcula (histórico real)",
+        "premissa_implicita_mercado": "Mercado implica (preço atual)",
+        "estimativa_externa_identificada": "Research sugere (texto IA)",
+    }
+    resultado["nota_metodologica"] = (
+        str(comparacao.get("nota_metodologica") or "")
+        + " 'premissa_implicita_mercado' (3ª fonte, Fase 3/M4) é o parâmetro que faria o preço-alvo do "
+        "modelo bater com o preço de mercado de hoje - resolvido por bisseção, nunca um valor digitado ou "
+        "presumido. As 3 fontes respondem perguntas DIFERENTES (o que o histórico real sustenta, o que o "
+        "mercado já precifica, o que casas de research mencionam em texto) - nenhuma é rotulada como mais "
+        "correta que as outras duas; 'sem solução' num dos dois motores (guard matemático - ex.: "
+        "crescimento perpétuo implícito negativo no agregado, ou patrimônio nunca positivo dentro do "
+        "intervalo plausível de margem no operacional) é um resultado VÁLIDO, não um erro."
+    )
+    return resultado
