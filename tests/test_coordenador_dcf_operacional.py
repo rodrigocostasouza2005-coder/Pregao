@@ -4,6 +4,7 @@ import pytest
 from data.coordenador_central.dcf_operacional import (
     calcular_cenarios_dcf_operacional,
     calcular_dcf_operacional,
+    calcular_sensibilidade_capex_crescimento_dcf_operacional,
     calcular_sensibilidade_dcf_operacional,
 )
 
@@ -237,3 +238,78 @@ def test_sensibilidade_operacional_sem_premissas_nao_disponivel():
     r = calcular_sensibilidade_dcf_operacional({"receita_base": 1000.0})
     assert r["disponivel"] is False
     assert r["linhas"] == []
+
+
+# ---------------------------------------------------------------------------
+# Sensibilidade estendida (Fase 3, M5 - CAPEX/receita x crescimento de
+# receita, mesma mecânica de dict copiado + override + recálculo real da
+# função WACC x g acima, função irmã - ver docstring de
+# calcular_sensibilidade_capex_crescimento_dcf_operacional pro porquê de
+# não ter virado um parâmetro novo na função existente).
+# ---------------------------------------------------------------------------
+
+def test_sensibilidade_capex_crescimento_matriz_5x5_com_centro_igual_ao_base():
+    r = calcular_sensibilidade_capex_crescimento_dcf_operacional(_premissas(), preco_atual=10.0)
+    assert r["disponivel"] is True
+    assert len(r["linhas"]) == 5
+    linha_central = r["linhas"][2]
+    assert linha_central["delta_capex_pp"] == 0.0
+    assert len(linha_central["celulas"]) == 5
+    celula_central = next(c for c in linha_central["celulas"] if c["delta_crescimento_pp"] == 0.0)
+    assert celula_central["preco_alvo"] == pytest.approx(r["preco_alvo_base"])
+
+
+def test_sensibilidade_capex_crescimento_preco_alvo_cai_quando_capex_sobe():
+    r = calcular_sensibilidade_capex_crescimento_dcf_operacional(
+        _premissas(), preco_atual=10.0, passos_capex_pp=(-1.0, 0.0, 1.0, 2.0, 3.0),
+    )
+    linha_capex_menor = next(l for l in r["linhas"] if l["delta_capex_pp"] == -1.0)
+    linha_capex_maior = next(l for l in r["linhas"] if l["delta_capex_pp"] == 3.0)
+    preco_capex_menor = next(c for c in linha_capex_menor["celulas"] if c["delta_crescimento_pp"] == 0.0)["preco_alvo"]
+    preco_capex_maior = next(c for c in linha_capex_maior["celulas"] if c["delta_crescimento_pp"] == 0.0)["preco_alvo"]
+    assert preco_capex_menor > preco_capex_maior
+
+
+def test_sensibilidade_capex_crescimento_preco_alvo_sobe_com_crescimento_maior():
+    r = calcular_sensibilidade_capex_crescimento_dcf_operacional(_premissas(), preco_atual=10.0)
+    linha_central = r["linhas"][2]
+    preco_crescimento_menor = next(c for c in linha_central["celulas"] if c["delta_crescimento_pp"] == -3.0)["preco_alvo"]
+    preco_crescimento_maior = next(c for c in linha_central["celulas"] if c["delta_crescimento_pp"] == 3.0)["preco_alvo"]
+    assert preco_crescimento_maior > preco_crescimento_menor
+
+
+def test_sensibilidade_capex_crescimento_sem_premissas_nao_disponivel():
+    r = calcular_sensibilidade_capex_crescimento_dcf_operacional({"receita_base": 1000.0})
+    assert r["disponivel"] is False
+    assert r["linhas"] == []
+
+
+def test_sensibilidade_capex_crescimento_rail3_real_confirma_capex_deprime_preco():
+    # Mesmos vetores sintéticos (seção 4 da investigação real RAIL3,
+    # docs/investigacao-capex-estrutural-rail3-20261214.md) usados no
+    # teste de bloqueio de patrimônio negativo acima - aqui com dívida
+    # líquida pequena (pra o DCF ficar disponível em toda a matriz) só
+    # pra confirmar que a sensibilidade reproduz o que já se sabe:
+    # CAPEX mais alto deprime o preço-alvo, CAPEX mais baixo o eleva.
+    base = _premissas(
+        margem_ebit=[0.3135] * 5,
+        capex_sobre_receita=[0.3657] * 5,
+        da_sobre_receita=[0.1821] * 5,
+        capital_giro_sobre_receita_incremental=[0.3870] * 5,
+        aliquota_impostos=0.2731,
+        wacc=0.19,
+        g_terminal=0.069,
+        divida_liquida=1.0,
+    )
+    r = calcular_sensibilidade_capex_crescimento_dcf_operacional(
+        base, passos_capex_pp=(-2.0, -1.0, 0.0, 1.0, 2.0),
+    )
+    assert r["disponivel"] is True
+    precos_por_delta_capex = {
+        l["delta_capex_pp"]: next(c for c in l["celulas"] if c["delta_crescimento_pp"] == 0.0)["preco_alvo"]
+        for l in r["linhas"]
+    }
+    deltas_ordenados = sorted(precos_por_delta_capex)
+    precos_ordenados = [precos_por_delta_capex[d] for d in deltas_ordenados]
+    # CAPEX crescente (linhas em ordem) -> preço-alvo estritamente decrescente.
+    assert all(precos_ordenados[i] > precos_ordenados[i + 1] for i in range(len(precos_ordenados) - 1))

@@ -266,3 +266,119 @@ def calcular_sensibilidade_dcf_operacional(
             "margens, D&A, CAPEX, capital de giro, dívida líquida e ações constantes."
         ),
     }
+
+
+# ============================================================================
+# Sensibilidade CAPEX x crescimento de receita (Fase 3, módulo M5,
+# 2026-12-15, missão "red flags/sensibilidade estendida").
+#
+# POR QUE UMA FUNÇÃO IRMÃ, NÃO UM PARÂMETRO NOVO NA FUNÇÃO ACIMA
+# -----------------------------------------------------------------
+# `calcular_sensibilidade_dcf_operacional` acima NÃO suporta eixos
+# arbitrários hoje - "wacc"/"g_terminal" são ESCALARES (uma chave, um
+# número) e entram direto no dict de premissas; "capex_sobre_receita"/
+# "crescimento_receita" são VETORES de 5 anos (mesma mecânica de
+# `calcular_cenarios_dcf_operacional`: um delta uniforme somado a TODOS
+# os 5 valores do vetor, não 1 valor escalar substituído). Generalizar a
+# função acima pra aceitar qualquer um dos 4 campos como eixo exigiria
+# ramificar a lógica de "como aplicar a variação" (escalar vs. vetor) E
+# mudar o formato de retorno (hoje com chaves específicas 'wacc'/
+# 'g_terminal'/'delta_wacc'/'delta_g', já lidas por ui/dcf_operacional.py
+# e cobertas pelos testes existentes em tests/test_coordenador_dcf_
+# operacional.py) - risco de regressão sem necessidade. O próprio módulo
+# já segue esse padrão: `calcular_cenarios_dcf_operacional` e
+# `calcular_sensibilidade_dcf_operacional` são funções SEPARADAS sobre o
+# mesmo `calcular_dcf_operacional`, cada uma com seu próprio formato de
+# retorno - esta função segue a mesma convenção, em vez de inventar
+# parametrização genérica que o resto do módulo não usa.
+#
+# MESMA MECÂNICA (dict copiado + override + recálculo real, nunca
+# interpolação) - só a variável que recebe o delta muda: aqui, CAPEX/
+# receita (linhas) x crescimento de receita (colunas), ambos aplicados
+# como delta UNIFORME somado aos 5 valores do vetor correspondente
+# (mesmo princípio de calcular_cenarios_dcf_operacional pro crescimento
+# de receita).
+# ============================================================================
+
+def calcular_sensibilidade_capex_crescimento_dcf_operacional(
+    premissas: dict | None,
+    preco_atual=None,
+    passos_capex_pp=(-10.0, -5.0, 0.0, 5.0, 10.0),
+    passos_crescimento_pp=(-3.0, -1.5, 0.0, 1.5, 3.0),
+) -> dict:
+    """Matriz do preço-alvo sob variações de CAPEX/receita (linhas, em
+    pontos percentuais somados a todo o vetor `capex_sobre_receita`) x
+    crescimento de receita (colunas, em pontos percentuais somados a
+    todo o vetor `crescimento_receita`) - mantém receita-base, margem
+    EBIT, D&A, capital de giro, WACC, g terminal, dívida líquida e ações
+    constantes. Pensada pro caso real documentado em docs/investigacao-
+    capex-estrutural-rail3-20261214.md (RAIL3: CAPEX/receita alto e
+    subindo é a causa raiz de o FCF ficar fino) - permite ver, pro MESMO
+    ticker, como o preço-alvo reage a CAPEX mais alto/baixo combinado
+    com crescimento de receita mais alto/baixo, sem recalcular Ke/g
+    (herdados das premissas recebidas, nunca uma segunda chamada a
+    data.macro/CAPM).
+
+    `passos_capex_pp`/`passos_crescimento_pp` default a ±10pp/±5pp e
+    ±3pp/±1,5pp (escolha explícita de quem chama, igual aos defaults de
+    WACC/g da função irmã acima) - nunca um range presumido a partir do
+    próprio ticker."""
+    p = premissas if isinstance(premissas, dict) else {}
+    base = calcular_dcf_operacional(p, preco_atual=preco_atual)
+    if not base.get("disponivel"):
+        return {"disponivel": False, "motivo": base.get("motivo") or "Premissas insuficientes.", "linhas": []}
+
+    capex_base = p.get("capex_sobre_receita")
+    crescimento_base = p.get("crescimento_receita")
+    if (
+        not isinstance(capex_base, (list, tuple)) or len(capex_base) != ANOS
+        or not isinstance(crescimento_base, (list, tuple)) or len(crescimento_base) != ANOS
+    ):
+        return {
+            "disponivel": False,
+            "motivo": "capex_sobre_receita ou crescimento_receita ausente/incompleto (precisam dos 5 anos).",
+            "linhas": [],
+        }
+    capex_base_num = [_numero(x) for x in capex_base]
+    crescimento_base_num = [_numero(x) for x in crescimento_base]
+    if any(x is None for x in capex_base_num + crescimento_base_num):
+        return {"disponivel": False, "motivo": "capex_sobre_receita ou crescimento_receita não numéricos.", "linhas": []}
+
+    linhas = []
+    for delta_capex_pp in passos_capex_pp:
+        delta_capex = float(delta_capex_pp) / 100
+        capex_variado = [x + delta_capex for x in capex_base_num]
+        celulas = []
+        for delta_crescimento_pp in passos_crescimento_pp:
+            delta_crescimento = float(delta_crescimento_pp) / 100
+            crescimento_variado = [x + delta_crescimento for x in crescimento_base_num]
+            variacao = dict(p)
+            variacao["capex_sobre_receita"] = capex_variado
+            variacao["crescimento_receita"] = crescimento_variado
+            calculo = calcular_dcf_operacional(variacao, preco_atual=preco_atual)
+            celulas.append({
+                "delta_crescimento_pp": float(delta_crescimento_pp),
+                "preco_alvo": calculo.get("preco_alvo"),
+                "upside_pct": calculo.get("upside_pct"),
+                "disponivel": bool(calculo.get("disponivel")),
+                "motivo": calculo.get("motivo"),
+            })
+        linhas.append({
+            "delta_capex_pp": float(delta_capex_pp),
+            "capex_sobre_receita_ano1": capex_variado[0],
+            "celulas": celulas,
+        })
+
+    return {
+        "disponivel": True,
+        "metodo": "Sensibilidade do DCF operacional (CAPEX/receita x crescimento de receita)",
+        "linhas": linhas,
+        "passos_capex_pp": [float(x) for x in passos_capex_pp],
+        "passos_crescimento_pp": [float(x) for x in passos_crescimento_pp],
+        "preco_alvo_base": base.get("preco_alvo"),
+        "observacao": (
+            "Varia CAPEX/receita e crescimento de receita um em relação ao outro (delta uniforme somado "
+            "aos 5 anos de cada vetor); mantém receita-base, margem EBIT, D&A, capital de giro, WACC, "
+            "g terminal, dívida líquida e ações constantes."
+        ),
+    }

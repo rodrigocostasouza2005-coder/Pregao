@@ -1782,21 +1782,31 @@ def test_obter_fundamentos_avancados_todos_none_quando_fonte_falha():
 # novo.
 # ============================================================
 
-def _dfs_historico_financeiro_fake(colunas_cashflow_extra=False, com_da=True):
+def _dfs_historico_financeiro_fake(colunas_cashflow_extra=False, com_da=True, com_qualidade=False):
     """income_stmt com 4 colunas anuais (2025-2022); cashflow com as
     MESMAS 4 colunas por padrão, ou 5 (uma a mais, vazia) quando
     `colunas_cashflow_extra=True` - reproduz o achado real (CSNA3,
     2026-12-11) de income_stmt e cashflow terem números de colunas
     DIFERENTES pro mesmo ticker, exigindo alinhamento por ANO (não por
-    posição)."""
+    posição).
+
+    `com_qualidade=True` (Fase 3, M2) acrescenta 'Net Income'/'Interest
+    Expense' (income_stmt) e 'Operating Cash Flow' (cashflow) - as 3
+    linhas novas que obter_historico_financeiro_anual passou a expor
+    como série (ver teste dedicado abaixo); False por padrão pra não
+    alterar nenhuma fixture já usada pelos testes existentes."""
     colunas_income = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"),
                        pd.Timestamp("2023-12-31"), pd.Timestamp("2022-12-31")]
-    income_stmt = pd.DataFrame({
+    linhas_income = {
         "Operating Revenue": [100.0, 90.0, 85.0, 80.0],
         "EBIT": [20.0, 15.0, 17.0, 16.0],
         "Tax Provision": [5.0, 4.0, 4.5, 4.2],
         "Pretax Income": [18.0, 13.0, 15.5, 14.5],
-    }, index=colunas_income).T
+    }
+    if com_qualidade:
+        linhas_income["Net Income"] = [13.0, 9.0, 11.0, 10.3]
+        linhas_income["Interest Expense"] = [2.0, 1.8, 1.6, 1.5]
+    income_stmt = pd.DataFrame(linhas_income, index=colunas_income).T
 
     colunas_cashflow = list(colunas_income)
     if colunas_cashflow_extra:
@@ -1810,6 +1820,10 @@ def _dfs_historico_financeiro_fake(colunas_cashflow_extra=False, com_da=True):
     if com_da:
         linhas_cashflow["Depreciation And Amortization"] = (
             ([np.nan] if colunas_cashflow_extra else []) + [4.0, 3.5, 3.2, 3.0]
+        )
+    if com_qualidade:
+        linhas_cashflow["Operating Cash Flow"] = (
+            ([np.nan] if colunas_cashflow_extra else []) + [18.0, 14.0, 15.5, 14.8]
         )
     cashflow = pd.DataFrame(linhas_cashflow, index=colunas_cashflow).T
     return {"income_stmt": income_stmt, "balance_sheet": pd.DataFrame(), "cashflow": cashflow}
@@ -1831,6 +1845,36 @@ def test_obter_historico_financeiro_anual_extrai_os_7_campos_alinhados_por_ano()
     assert resultado["variacao_capital_giro_consumo"] == [3.0, 2.0, -1.0, 4.0]
     assert resultado["tax_provision"] == [5.0, 4.0, 4.5, 4.2]
     assert resultado["pretax_income"] == [18.0, 13.0, 15.5, 14.5]
+
+
+def test_obter_historico_financeiro_anual_expoe_series_de_net_income_juros_fco():
+    """Fase 3, M2 (framework de red flags): net_income/interest_expense/
+    fco agora saem como série histórica alinhada a 'anos', não só o valor
+    do ano fiscal mais recente (já exposto separadamente por
+    obter_fundamentos_avancados) - zero coletor novo, mesmos DataFrames."""
+    prices_mod.obter_historico_financeiro_anual.clear()
+    dfs = _dfs_historico_financeiro_fake(com_qualidade=True)
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_historico_financeiro_anual("WEGE3")
+    assert resultado["disponivel"] is True
+    assert resultado["anos"] == [2025, 2024, 2023, 2022]
+    assert resultado["net_income"] == [13.0, 9.0, 11.0, 10.3]
+    assert resultado["interest_expense"] == [2.0, 1.8, 1.6, 1.5]
+    assert resultado["fco"] == [18.0, 14.0, 15.5, 14.8]
+
+
+def test_obter_historico_financeiro_anual_net_income_ausente_vira_none():
+    """Sem as linhas novas na fixture (com_qualidade=False, padrão), as 3
+    séries novas viram None em vez de quebrar o resto do histórico já
+    testado acima - mesma convenção de D&A ausente (CSNA3)."""
+    prices_mod.obter_historico_financeiro_anual.clear()
+    dfs = _dfs_historico_financeiro_fake()
+    with patch.object(prices_mod, "_fundamentos_anuais_com_retry", return_value=dfs):
+        resultado = prices_mod.obter_historico_financeiro_anual("WEGE3")
+    assert resultado["disponivel"] is True
+    assert resultado["net_income"] == [None, None, None, None]
+    assert resultado["interest_expense"] == [None, None, None, None]
+    assert resultado["fco"] == [None, None, None, None]
 
 
 def test_obter_historico_financeiro_anual_alinha_por_ano_quando_colunas_divergem():

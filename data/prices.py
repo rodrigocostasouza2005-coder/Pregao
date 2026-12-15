@@ -1460,9 +1460,22 @@ def obter_historico_financeiro_anual(ticker: str) -> dict:
     Retorna {'disponivel', 'motivo' (None se deu certo), 'anos' (mais
     recente primeiro), 'receita', 'ebit', 'depreciacao_amortizacao',
     'capex', 'variacao_capital_giro_consumo', 'tax_provision',
-    'pretax_income' (listas alinhadas por posição com 'anos' - None
-    onde a linha/ano específico não existir, NUNCA interpolado nem
-    estimado), 'fonte'}.
+    'pretax_income', 'net_income', 'interest_expense', 'fco' (listas
+    alinhadas por posição com 'anos' - None onde a linha/ano específico
+    não existir, NUNCA interpolado nem estimado), 'fonte'}.
+
+    'net_income'/'interest_expense'/'fco' (Fase 3, M2 - framework de red
+    flags, 2026-12-15, missão "red flags/sensibilidade estendida"): MESMAS
+    3 linhas que obter_fundamentos_avancados já lê de income_stmt/cashflow
+    pra expor só o valor do ano fiscal mais recente (_NOMES_ALTERNATIVOS
+    ["net_income"/"interest_expense"/"fco"]) - aqui expostas como SÉRIE
+    histórica completa (mesma técnica de _serie_anual_por_ano já usada
+    pras outras 7 linhas acima), pra dar aos red flags de qualidade
+    contábil (data/coordenador_central/qualidade_contabil.py) o
+    suficiente pra comparar "lucro vs. caixa operacional gerado" e
+    "cobertura de juros" ano a ano, não só no último exercício. Zero
+    coletor novo, zero chamada de rede nova - mesmos DataFrames já
+    buscados acima nesta função.
 
     EBIT usa o MESMO guard de setor financeiro de obter_fundamentos_
     avancados (_setor_financeiro) - bancos/seguradoras não têm EBIT
@@ -1502,6 +1515,15 @@ def obter_historico_financeiro_anual(ticker: str) -> dict:
     wc_bruto_por_ano = _serie_anual_por_ano(cashflow, _NOMES_ALTERNATIVOS["variacao_capital_giro"])
     tax_provision_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["tax_provision"])
     pretax_income_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["pretax_income"])
+    # net_income/interest_expense/fco (Fase 3, M2) - mesmo guard de setor
+    # financeiro de EBIT/interest_expense já aplicado acima (função já
+    # retorna cedo pra bancos/seguradoras antes de chegar aqui); net_income
+    # e fco não dependem desse guard (existem pra qualquer setor), mas são
+    # lidos aqui mesmo assim pra manter as 3 séries alinhadas ao mesmo
+    # conjunto de 'anos' das demais.
+    net_income_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["net_income"])
+    interest_expense_por_ano = _serie_anual_por_ano(income, _NOMES_ALTERNATIVOS["interest_expense"])
+    fco_por_ano = _serie_anual_por_ano(cashflow, _NOMES_ALTERNATIVOS["fco"])
 
     anos = sorted(receita_por_ano.keys(), reverse=True)
     capex_por_ano = {ano: abs(valor) for ano, valor in capex_bruto_por_ano.items()}
@@ -1518,6 +1540,9 @@ def obter_historico_financeiro_anual(ticker: str) -> dict:
         "variacao_capital_giro_consumo": [consumo_cg_por_ano.get(a) for a in anos],
         "tax_provision": [tax_provision_por_ano.get(a) for a in anos],
         "pretax_income": [pretax_income_por_ano.get(a) for a in anos],
+        "net_income": [net_income_por_ano.get(a) for a in anos],
+        "interest_expense": [interest_expense_por_ano.get(a) for a in anos],
+        "fco": [fco_por_ano.get(a) for a in anos],
         "fonte": "yfinance (income_stmt/cashflow, anual) — mesma coleta de obter_fundamentos_avancados",
     }
 
