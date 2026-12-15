@@ -30,9 +30,26 @@ Dentro de cada grupo (coberto/nao coberto), mais recente primeiro.
 Teto por execucao (ver TETO_ITENS_POR_EXECUCAO_PADRAO abaixo): a
 investigacao mediu o limite real do tier gratuito da Groq em ~12-23
 itens tipo=ACOES/dia, travado pelo TPD (tokens/dia), nao pelo RPD
-(requisicoes/dia) - 200.000 TPD / ~8.600-15.900 tokens/item (3 chamadas
-Groq por item: resumo narrativo + dados estruturados + premissas/
-projecoes, ver resumir.py:resumir_com_groq). Usamos 12 (ponta
+(requisicoes/dia) - 200.000 TPD / ~8.600-15.900 tokens/item (NA EPOCA
+dessa medicao, 3 chamadas Groq por item: resumo narrativo + dados
+estruturados + premissas/projecoes, ver resumir.py:resumir_com_groq).
+
+ATUALIZACAO (Fase 3, modulo M3, 2026-12-14): quando o item tem pelo
+menos 1 premissa/projecao/risco extraido, resumir.py:_gerar_resumo agora
+faz uma 4a chamada Groq (gate de citacao+verificacao determinista contra
+alucinacao, ver resumir.py:verificar_e_filtrar_premissas e
+data/research/qualidade_premissas.py) ANTES de gravar em
+research_premissas - sem isso, premissas/projecoes/riscos eram gravados
+sem NENHUMA checagem propria contra o texto-fonte (gap real confirmado
+nesta missao). Isso consome MAIS tokens/item do que a medicao original
+(~8.600-15.900) considerou - o TETO_ITENS_POR_EXECUCAO_PADRAO (12) NAO
+foi remedido/alterado nesta missao (fora do escopo autorizado: "nao mude
+horario/teto/concorrencia") - e' um risco residual documentado, nao
+corrigido: o numero real de itens/dia cabivel no TPD pode ter caido um
+pouco por causa da chamada extra. Se research_premissas_novas cair
+visivelmente abaixo do historico depois desta mudanca, essa e' a causa
+mais provavel a investigar primeiro (remedir TPD/item e, so' entao,
+ajustar o teto - decisao de produto, nao deste PR). Usamos 12 (ponta
 conservadora da faixa 10-15 pedida) porque esta MESMA chave Groq ja' e'
 compartilhada com pregerar_resumos_news (data/news.py, ate' 25/execucao,
 varias vezes por dia) e com a sintese de IA do Comite Noturno (ate' 20
