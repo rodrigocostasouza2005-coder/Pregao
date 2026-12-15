@@ -71,6 +71,21 @@ MÉTODO (decidido por Rodrigo, não escolhido por este agente)
    explícita pra quando Kd real não está disponível. `metodo_wacc` no
    retorno sinaliza exatamente essa escolha ("KE_PURO_FCFE_APROXIMADO"),
    nunca escondida dentro de um "WACC" que pareceria completo.
+
+   ATUALIZAÇÃO (2026-12-15, Fase 3/M1): um Kd IMPLÍCITO (despesa
+   financeira yfinance ÷ dívida bruta yfinance, nunca um spread de
+   crédito inventado) passou a compor um WACC completo, mas SÓ no motor
+   OPERACIONAL (data/coordenador_central/premissas_operacional.py -
+   ver docstring de lá pro racional/fórmula/limitação completos) -
+   DELIBERADAMENTE NÃO aqui. Este módulo (motor agregado) zera
+   `divida_liquida` por desenho (item 5 acima: `fcf_base` é tratado
+   como proxy de FCFE, fluxo já pós-serviço da dívida) - ponderar um
+   WACC completo (que pressupõe dívida real no denominador da estrutura
+   de capital) sobre um fluxo que finge dívida zero no numerador seria
+   metodologicamente inconsistente (a dívida contaria em sentidos
+   opostos nos dois lados da conta). Ke puro continua a taxa de desconto
+   correta aqui - não é uma limitação esquecida, é a combinação
+   coerente com `divida_liquida = 0.0` desta função.
 6. g_terminal / cenários de crescimento do FCF: crescimento sustentável
    por fundamento - g_roe = ROE × (1 − payout), ambos reportados
    (yfinance via data/prices.py:obter_indicadores -> payout_ratio/roe,

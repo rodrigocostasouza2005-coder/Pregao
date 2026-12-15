@@ -214,6 +214,195 @@ def test_usa_divida_liquida_real_do_fundamentos_nao_a_zerada_do_agregado():
 
 
 # ============================================================
+# WACC completo via Kd implícito (Fase 3, módulo M1, 2026-12-15) -
+# _kd_implicito/_compor_wacc isolados + integração via
+# montar_premissas_dcf_operacional (obter_fundamentos_avancados sempre
+# mockado - zero rede real neste arquivo).
+# ============================================================
+
+def test_kd_implicito_none_quando_despesa_financeira_ausente():
+    r = po._kd_implicito(None, 1_000_000.0)
+    assert r["kd"] is None
+    assert "despesa financeira" in r["motivo"]
+
+
+def test_kd_implicito_none_quando_divida_bruta_ausente():
+    r = po._kd_implicito(-50_000.0, None)
+    assert r["kd"] is None
+
+
+def test_kd_implicito_caso_trivial_divida_bruta_zero_ou_negativa():
+    r = po._kd_implicito(-50_000.0, 0.0)
+    assert r["kd"] is None
+    assert "caso trivial" in r["motivo"]
+    r2 = po._kd_implicito(-50_000.0, -10.0)
+    assert r2["kd"] is None
+
+
+def test_kd_implicito_usa_abs_da_despesa_financeira():
+    # Interest Expense pode vir negativo (convenção de despesa) - kd
+    # sempre positivo via abs(), nunca inverte o sinal do resultado.
+    r = po._kd_implicito(-80_000.0, 1_000_000.0)
+    assert r["kd"] == pytest.approx(0.08)
+
+
+def test_kd_implicito_none_quando_resultado_nao_positivo():
+    # despesa financeira "negativa" na convenção da fonte (receita
+    # financeira líquida, não uma despesa real) -> abs() daria positivo
+    # artificialmente; aqui cobrimos o caso em que o cálculo já dá <= 0
+    # mesmo após abs (interest_expense == 0.0).
+    r = po._kd_implicito(0.0, 1_000_000.0)
+    assert r["kd"] is None
+    assert "não positiva" in r["motivo"]
+
+
+def test_compor_wacc_cai_pro_ke_puro_quando_kd_indisponivel():
+    kd_info = {"kd": None, "motivo": "mock: Kd indisponível."}
+    r = po._compor_wacc(ke=0.15, kd_info=kd_info, divida_bruta=1_000.0, valor_mercado=10_000.0, aliquota_impostos=0.30)
+    assert r["wacc"] == 0.15
+    assert r["metodo_wacc"] == "KE_SOBRE_FCFF_DIVIDA_REAL"
+    assert r["motivo_kd_indisponivel"] == "mock: Kd indisponível."
+
+
+def test_compor_wacc_caso_trivial_divida_bruta_zero_e_ke_puro_sem_vies():
+    kd_info = {"kd": 0.10, "motivo": None}  # nunca deveria chegar aqui com kd preenchido e D=0, mas o guard cobre
+    r = po._compor_wacc(ke=0.15, kd_info=kd_info, divida_bruta=0.0, valor_mercado=10_000.0, aliquota_impostos=0.30)
+    assert r["wacc"] == 0.15
+    assert r["metodo_wacc"] == "KE_SOBRE_FCFF_DIVIDA_REAL"
+    assert r["peso_divida"] == 0.0
+    assert r["peso_patrimonio"] == 1.0
+
+
+def test_compor_wacc_kd_maior_ou_igual_ke_e_implausivel_cai_pro_ke_puro():
+    """Achado real (ABEV3, 2026-12-15): base de dívida bruta pequena fez
+    o Kd implícito sair > 100% a.a., maior que o próprio Ke - sem esta
+    guarda, o WACC ponderado poderia superar o Ke (bug de sinal: dívida
+    nunca é a fonte de capital mais cara numa estrutura real)."""
+    kd_info = {"kd": 1.0022, "motivo": None}  # Kd implícito > 100% a.a. (artefato real, ABEV3)
+    r = po._compor_wacc(ke=0.1491, kd_info=kd_info, divida_bruta=100.0, valor_mercado=9_000.0, aliquota_impostos=0.08)
+    assert r["wacc"] == pytest.approx(0.1491)
+    assert r["metodo_wacc"] == "KE_SOBRE_FCFF_DIVIDA_REAL"
+    assert "não é economicamente plausível" in r["motivo_kd_indisponivel"]
+    assert r["kd_usado"] is None
+
+
+def test_compor_wacc_kd_igual_ke_tambem_implausivel():
+    kd_info = {"kd": 0.15, "motivo": None}
+    r = po._compor_wacc(ke=0.15, kd_info=kd_info, divida_bruta=100.0, valor_mercado=9_000.0, aliquota_impostos=0.10)
+    assert r["wacc"] == pytest.approx(0.15)
+    assert r["metodo_wacc"] == "KE_SOBRE_FCFF_DIVIDA_REAL"
+
+
+def test_compor_wacc_pondera_estrutura_de_capital_e_fica_entre_ke_e_kd_apos_imposto():
+    e, d = 7_000.0, 3_000.0
+    ke, kd, aliquota = 0.20, 0.08, 0.30
+    kd_info = {"kd": kd, "motivo": None}
+    r = po._compor_wacc(ke=ke, kd_info=kd_info, divida_bruta=d, valor_mercado=e, aliquota_impostos=aliquota)
+    esperado = (e / (e + d)) * ke + (d / (e + d)) * kd * (1 - aliquota)
+    assert r["wacc"] == pytest.approx(esperado)
+    assert r["metodo_wacc"] == "WACC_KD_IMPLICITO_YFINANCE"
+    # Kd após imposto é menor que Ke (caso típico) -> WACC fica estritamente
+    # entre Kd*(1-aliquota) e Ke, e sempre < Ke (nunca um bug de sinal).
+    assert kd * (1 - aliquota) < r["wacc"] < ke
+    assert r["peso_divida"] == pytest.approx(d / (e + d))
+    assert r["peso_patrimonio"] == pytest.approx(e / (e + d))
+
+
+# ============================================================
+# Integração: WACC completo via montar_premissas_dcf_operacional
+# (RAIL3-like - empresa alavancada - e caso trivial sem dívida bruta)
+# ============================================================
+
+# Fundamentos sintéticos "RAIL3-like" (estrutura alavancada, dívida
+# líquida ~87% do valor de mercado - mesmo padrão citado na missão) -
+# divida_bruta/interest_expense são valores ILUSTRATIVOS construídos
+# pra validar a FÓRMULA (peso de capital/sinal do WACC), não uma
+# medição de rede nesta suíte (a medição de rede real acontece na
+# validação manual fora dos testes, documentada no PR).
+_FUNDAMENTOS_ALAVANCADA = dict(
+    _FUNDAMENTOS_RADL3,
+    valor_mercado=10_000_000_000.0,
+    divida_liquida=8_700_000_000.0,
+    divida_bruta=9_500_000_000.0,
+)
+
+
+def test_wacc_completo_fica_abaixo_do_ke_puro_para_empresa_alavancada():
+    """Caso típico (dívida mais barata que capital próprio, após
+    benefício fiscal): WACC completo < Ke puro - nunca o contrário
+    (bug de sinal)."""
+    ke = 0.1998
+    premissas_dcf = _premissas_dcf_mock(wacc=ke, g_terminal=0.0690, acoes=1_748_536_297.0)
+    with patch.object(po.prices, "obter_historico_financeiro_anual", return_value=_HISTORICO_RADL3), \
+         patch.object(po.prices, "obter_fundamentos_avancados",
+                      return_value={"interest_expense": -950_000_000.0}):
+        r = po.montar_premissas_dcf_operacional("RAIL3", _FUNDAMENTOS_ALAVANCADA, premissas_dcf)
+    assert r["motivo_bloqueio"] is None
+    assert r["metodo_wacc"] == "WACC_KD_IMPLICITO_YFINANCE"
+    assert r["kd_implicito"] == pytest.approx(950_000_000.0 / 9_500_000_000.0)
+    assert r["ke_puro"] == pytest.approx(ke)
+    assert r["wacc"] < r["ke_puro"]
+    assert r["peso_divida_wacc"] > 0.0
+
+
+def test_wacc_completo_sem_divida_bruta_cai_pro_ke_puro_sem_chamar_avancados():
+    """Fixtures já existentes (RADL3 sem divida_bruta no dict de
+    fundamentos) continuam no comportamento Ke puro de sempre - nunca
+    dispara a chamada nova a obter_fundamentos_avancados quando a
+    dívida bruta já está ausente (custo de rede evitado)."""
+    premissas_dcf = _premissas_dcf_mock(wacc=0.1998, g_terminal=0.0690, acoes=1_748_536_297.0)
+    with patch.object(po.prices, "obter_historico_financeiro_anual", return_value=_HISTORICO_RADL3), \
+         patch.object(po.prices, "obter_fundamentos_avancados") as mock_avancados:
+        r = po.montar_premissas_dcf_operacional("RADL3", _FUNDAMENTOS_RADL3, premissas_dcf)
+    mock_avancados.assert_not_called()
+    assert r["motivo_bloqueio"] is None
+    assert r["metodo_wacc"] == "KE_SOBRE_FCFF_DIVIDA_REAL"
+    assert r["wacc"] == pytest.approx(0.1998)
+
+
+def test_wacc_completo_falha_ao_buscar_avancados_nunca_bloqueia_cai_pro_ke_puro():
+    fundamentos = dict(_FUNDAMENTOS_ALAVANCADA)
+    premissas_dcf = _premissas_dcf_mock(wacc=0.1998, g_terminal=0.0690, acoes=1_748_536_297.0)
+    with patch.object(po.prices, "obter_historico_financeiro_anual", return_value=_HISTORICO_RADL3), \
+         patch.object(po.prices, "obter_fundamentos_avancados", side_effect=RuntimeError("yfinance fora do ar")):
+        r = po.montar_premissas_dcf_operacional("RAIL3", fundamentos, premissas_dcf)
+    assert r["motivo_bloqueio"] is None
+    assert r["metodo_wacc"] == "KE_SOBRE_FCFF_DIVIDA_REAL"
+    assert r["wacc"] == pytest.approx(0.1998)
+
+
+def test_wacc_completo_divida_bruta_zero_e_caso_trivial_wacc_igual_ke():
+    fundamentos = dict(_FUNDAMENTOS_RADL3, divida_bruta=0.0)
+    premissas_dcf = _premissas_dcf_mock(wacc=0.1998, g_terminal=0.0690, acoes=1_748_536_297.0)
+    with patch.object(po.prices, "obter_historico_financeiro_anual", return_value=_HISTORICO_RADL3), \
+         patch.object(po.prices, "obter_fundamentos_avancados") as mock_avancados:
+        r = po.montar_premissas_dcf_operacional("RADL3", fundamentos, premissas_dcf)
+    mock_avancados.assert_not_called()  # divida_bruta <= 0 -> nem tenta buscar interest_expense
+    assert r["motivo_bloqueio"] is None
+    assert r["wacc"] == pytest.approx(0.1998)
+    assert r["metodo_wacc"] == "KE_SOBRE_FCFF_DIVIDA_REAL"
+    assert r["peso_divida_wacc"] == 0.0
+
+
+def test_wacc_completo_nao_afeta_guard_de_patrimonio_negativo_preexistente():
+    """O guard RAIL3 (#452, patrimônio negativo) continua funcionando -
+    aqui com divida_liquida sintética grande o bastante pra estourar o
+    valor da firma mesmo com o WACC completo (menor que Ke) calculado;
+    o teste só confirma que o bloqueio dispara olhando pro resultado
+    real do cálculo, não assume o número."""
+    fundamentos = dict(_FUNDAMENTOS_ALAVANCADA, divida_liquida=500_000_000_000.0)
+    premissas_dcf = _premissas_dcf_mock(wacc=0.1998, g_terminal=0.0690, acoes=1_748_536_297.0)
+    with patch.object(po.prices, "obter_historico_financeiro_anual", return_value=_HISTORICO_RADL3), \
+         patch.object(po.prices, "obter_fundamentos_avancados",
+                      return_value={"interest_expense": -950_000_000.0}):
+        premissas_op = po.montar_premissas_dcf_operacional("RAIL3", fundamentos, premissas_dcf)
+    assert premissas_op["motivo_bloqueio"] is None  # premissas em si calculam normalmente
+    resultado = calcular_dcf_operacional(premissas_op, preco_atual=fundamentos["preco"])
+    assert resultado["disponivel"] is False
+    assert resultado["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+
+
+# ============================================================
 # Achado real: guarda de consistência EBITDA > receita (PETR4)
 # ============================================================
 

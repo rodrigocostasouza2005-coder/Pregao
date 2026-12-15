@@ -113,8 +113,9 @@ def calcular_dcf_operacional(premissas: dict | None, preco_atual=None) -> dict:
             f"limitada dos acionistas). Causa real: CAPEX histórico consistentemente elevado (mediana "
             f"{capex_mediana:.1%} da receita nos últimos {n_anos} exercícios) deixa a margem de fluxo de "
             f"caixa operacional muito fina mesmo nos próprios vetores calculados na mediana histórica (sem "
-            f"nenhuma premissa inventada); descontado ao Ke de {e['wacc']:.1%} (aproximação de WACC já "
-            f"documentada como limitação conhecida — não resolvida aqui), o valor presente dos fluxos não "
+            f"nenhuma premissa inventada); descontado à taxa de {e['wacc']:.1%} "
+            f"({p.get('metodo_wacc') or 'aproximação de WACC'} — ver docstring de "
+            f"data/coordenador_central/premissas_operacional.py pra limitação conhecida), o valor presente dos fluxos não "
             f"cobre a dívida líquida real da empresa. Preço-alvo não calculado em vez de apresentar um valor "
             f"estruturalmente negativo sem significado econômico."
         )

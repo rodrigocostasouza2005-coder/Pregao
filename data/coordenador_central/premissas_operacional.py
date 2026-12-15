@@ -103,7 +103,68 @@ Alíquota de impostos efetiva (`aliquota_impostos`, escalar - não é um
 dos 5 vetores, mas também histórico real): MEDIANA de (Tax Provision ÷
 Pretax Income) só nos anos com Pretax Income > 0 (alíquota efetiva
 sobre prejuízo não tem leitura real - mesmo princípio de obter_payout_
-calculado, que só aceita Net Income > 0)."""
+calculado, que só aceita Net Income > 0).
+
+WACC COMPLETO VIA KD IMPLÍCITO (2026-12-15, Fase 3, módulo M1)
+----------------------------------------------------------------
+A limitação herdada acima (Ke puro, sem Kd real, porque a conta CVM
+"3.06 - Resultado Financeiro" não está mapeada em data/earnings/
+cvm_dre.py) agora tem uma saída PARCIAL só pra este motor operacional:
+um Kd IMPLÍCITO, nunca um spread de crédito inventado -
+
+    Kd_implícito = despesa financeira (yfinance "Interest Expense"/
+    "Interest Expense Non Operating", 1 exercício anual, data/prices.py:
+    obter_fundamentos_avancados) ÷ dívida bruta (yfinance "totalDebt",
+    data/prices.py:obter_indicadores -> fundamentos['divida_bruta'])
+
+e depois compõe o WACC completo:
+
+    WACC = (E/(E+D)) × Ke + (D/(E+D)) × Kd_implícito × (1 − alíquota)
+
+com E = valor de mercado (`fundamentos['valor_mercado']`), D = dívida
+BRUTA (não a líquida - WACC pondera capital de terceiros levantado, não
+o caixa líquido da empresa) e alíquota = a MESMA alíquota efetiva real
+já derivada do histórico (`vetores['aliquota_impostos']`, ver função
+`_construir_vetores_operacionais` acima - zero número novo).
+
+POR QUE SÓ AQUI (motor operacional), NUNCA no motor agregado (dcf.py,
+via premissas_automaticas.montar_premissas_dcf): o motor agregado trata
+`fcf_base` como proxy de FCFE e por isso ZERA `divida_liquida` por
+desenho (ver item 5 da docstring de premissas_automaticas.py) - ponderar
+um WACC completo (que pressupõe uma estrutura de capital real, com
+dívida de verdade no denominador) sobre um fluxo que finge dívida zero
+seria inconsistente: o numerador (fluxo pós-dívida) e o denominador do
+desconto (estrutura de capital com dívida) contariam a dívida em
+sentidos opostos. O motor OPERACIONAL, ao contrário, já subtrai a
+dívida líquida real pra chegar no patrimônio (`dcf_operacional.py`,
+`patrimonio = valor_empresa - divida_liquida`) - ali, descontar o FCFF
+(fluxo PRÉ-financiamento) a um WACC completo (não só Ke) é o par
+metodologicamente coerente, e por isso é o único lugar onde o WACC
+completo é aplicado nesta missão. Decisão documentada, não esquecimento.
+
+QUANDO KD NÃO ESTÁ DISPONÍVEL/CONFIÁVEL (nunca bloqueia, nunca inventa):
+ausência de despesa financeira ou dívida bruta, dívida bruta ≈ 0 (ou
+negativa/None), despesa financeira implícita ≤ 0, Kd implícito maior ou
+igual ao Ke (guarda de plausibilidade, achado real com ABEV3 - ver
+`_compor_wacc`), ou valor de mercado ausente - em qualquer um desses
+casos `wacc = ke` (Ke puro, EXATAMENTE o comportamento desta missão
+antes de 2026-12-15) e `metodo_wacc` continua "KE_SOBRE_FCFF_DIVIDA_
+REAL". Dívida bruta ≈ 0 é o CASO TRIVIAL correto (WACC = Ke quando D ≈
+0 não é uma aproximação, é a própria fórmula do WACC com peso de dívida
+zero) - nunca tratado como motivo de bloqueio.
+
+LIMITAÇÃO DO KD IMPLÍCITO (documentada, nunca escondida, por isso o
+rótulo nunca é só "WACC" nu): "Interest Expense" do yfinance é de 1
+único exercício anual (sem suavização plurianual) e pode incluir juros
+de arrendamento mercantil (IFRS16) e/ou variação cambial sobre dívida
+em moeda estrangeira que o yfinance não segrega da despesa financeira
+"pura" - por isso o custo de dívida resultante é uma APROXIMAÇÃO, não
+o Kd contratual real de cada linha de dívida da empresa. `metodo_wacc`
+é rotulado "WACC_KD_IMPLICITO_YFINANCE" quando este caminho é usado -
+nunca "WACC" sozinho, pra nenhuma tela/export confundir com um WACC de
+mercado (ex.: consenso de research) ou com uma estrutura-alvo de
+capital negociada. Ver `_kd_implicito`/`_compor_wacc` abaixo pra
+implementação exata."""
 from __future__ import annotations
 
 from math import isfinite
@@ -133,6 +194,116 @@ def _mediana(valores: list) -> float | None:
     if n % 2 == 1:
         return vs[meio]
     return (vs[meio - 1] + vs[meio]) / 2
+
+
+def _kd_implicito(interest_expense, divida_bruta) -> dict:
+    """Kd implícito = despesa financeira (yfinance "Interest Expense"/
+    "Interest Expense Non Operating", 1 exercício anual - data/prices.py:
+    obter_fundamentos_avancados) ÷ dívida bruta (yfinance "totalDebt" -
+    data/prices.py:obter_indicadores) - ver docstring do módulo pro
+    racional/limitação completos. Nunca divide por zero, nunca inventa:
+    retorna {'kd': None, 'motivo': ...} (nunca 0.0) sempre que qualquer
+    insumo faltar, a dívida bruta não for positiva (caso trivial - sem
+    dívida real pra ratear custo nenhum) ou a despesa financeira
+    implícita sair ≤ 0 (sinal econômico sem leitura de custo de dívida -
+    ex.: receita financeira líquida positiva na linha, não uma despesa).
+
+    `interest_expense` é o valor CRU da fonte (pode vir negativo,
+    convenção comum de linha de despesa em income_stmt) - abs() aplicado
+    aqui, mesma convenção já usada por obter_fundamentos_avancados:
+    cobertura_juros."""
+    if interest_expense is None or divida_bruta is None:
+        return {
+            "kd": None,
+            "motivo": (
+                "despesa financeira (yfinance Interest Expense) ou dívida bruta (yfinance "
+                "totalDebt) indisponível para calcular o Kd implícito."
+            ),
+        }
+    if divida_bruta <= 0:
+        return {
+            "kd": None,
+            "motivo": (
+                "dívida bruta não positiva - caso trivial (sem dívida real), WACC = Ke sem viés, "
+                "não uma indisponibilidade de dado."
+            ),
+        }
+    kd = abs(interest_expense) / divida_bruta
+    if kd <= 0:
+        return {
+            "kd": None,
+            "motivo": "despesa financeira implícita não positiva - Kd implícito sem leitura econômica real.",
+        }
+    return {"kd": kd, "motivo": None}
+
+
+def _compor_wacc(ke, kd_info: dict, divida_bruta, valor_mercado, aliquota_impostos) -> dict:
+    """WACC = (E/(E+D)) × Ke + (D/(E+D)) × Kd_implícito × (1 − alíquota)
+    - ver docstring do módulo pro racional completo (por que só este
+    motor, nunca o agregado). Cai pro Ke puro - SEM VIÉS, nunca uma
+    aproximação pior - sempre que Kd implícito, dívida bruta (E/D > 0)
+    ou valor de mercado não estiverem disponíveis/confiáveis; dívida
+    bruta ≈ 0 é o CASO TRIVIAL correto (não um motivo de indisponibilidade
+    de dado - é a própria fórmula do WACC com peso de dívida zero).
+
+    GUARDA DE PLAUSIBILIDADE (achado real desta missão, 2026-12-15,
+    testando ABEV3 com rede real: divida_bruta pequena ~R$2,7bi fez
+    Kd_implícito sair 100,2% a.a. - claramente um artefato da base de
+    dívida pequena/despesa financeira não puramente de dívida
+    [hedge/derivativo, variação cambial], não um custo de dívida real).
+    Kd implícito ≥ Ke não tem leitura econômica plausível em NENHUMA
+    estrutura de capital real (dívida é sênior/colateralizada - custa
+    estruturalmente MENOS que capital próprio, nunca mais) - usado como
+    guarda matemática, não só teórica: sem ela, um Kd inflado por ruído
+    de 1 ano poderia empurrar o WACC ponderado ACIMA do Ke mesmo com
+    peso de dívida pequeno, o que seria um bug de sinal (WACC nunca pode
+    superar Ke - dívida é sempre a fonte de capital mais barata).
+    Kd ≥ Ke vira 'Kd indisponível' (cai pro Ke puro), nunca um WACC
+    inflado por um número que o próprio projeto já sabe ser implausível.
+
+    Retorna {'wacc', 'metodo_wacc', 'peso_divida', 'peso_patrimonio',
+    'kd_usado', 'motivo_kd_indisponivel'} - 'metodo_wacc' nomeia
+    explicitamente qual dos dois caminhos foi usado (nunca rotula Ke
+    puro como se fosse "WACC_KD_IMPLICITO...")."""
+    kd = kd_info.get("kd")
+    e = valor_mercado
+    d = divida_bruta
+    tem_estrutura_capital = e is not None and e > 0 and d is not None and d > 0
+    motivo_kd_implausivel = None
+    if kd is not None and ke is not None and kd >= ke:
+        motivo_kd_implausivel = (
+            f"Kd implícito ({kd:.2%} a.a.) maior ou igual ao Ke ({ke:.2%} a.a.) não é economicamente "
+            "plausível (dívida é estruturalmente menos arriscada que capital próprio, nunca mais cara "
+            "em estrutura de capital real) - indica despesa financeira/dívida bruta distorcida (base de "
+            "dívida pequena, hedge/derivativo ou variação cambial não segregados pelo yfinance em 1 "
+            "exercício anual). WACC completo não aplicado com este Kd - cai pro Ke puro."
+        )
+        kd = None
+    if kd is None or aliquota_impostos is None or not tem_estrutura_capital:
+        motivo = motivo_kd_implausivel or kd_info.get("motivo")
+        if motivo is None and (e is None or e <= 0):
+            motivo = "valor de mercado (E) indisponível ou não positivo para ponderar a estrutura de capital."
+        if motivo is None and aliquota_impostos is None:
+            motivo = "alíquota efetiva de impostos indisponível para aplicar o benefício fiscal da dívida."
+        return {
+            "wacc": ke,
+            "metodo_wacc": "KE_SOBRE_FCFF_DIVIDA_REAL",
+            "peso_divida": 0.0 if (d is None or d <= 0) else None,
+            "peso_patrimonio": 1.0 if (d is None or d <= 0) else None,
+            "kd_usado": kd,
+            "motivo_kd_indisponivel": motivo,
+        }
+    peso_e = e / (e + d)
+    peso_d = d / (e + d)
+    wacc = peso_e * ke + peso_d * kd * (1 - aliquota_impostos)
+    return {
+        "wacc": wacc,
+        "metodo_wacc": "WACC_KD_IMPLICITO_YFINANCE",
+        "peso_divida": peso_d,
+        "peso_patrimonio": peso_e,
+        "kd_usado": kd,
+        "motivo_kd_indisponivel": None,
+    }
 
 
 def _construir_vetores_operacionais(historico: dict, g_terminal: float) -> dict:
@@ -362,6 +533,26 @@ def montar_premissas_dcf_operacional(ticker: str, fundamentos: dict | None, prem
             moeda, consultado_em, classificacao_g=premissas_dcf.get("classificacao_g"),
         )
 
+    # WACC completo via Kd implícito (2026-12-15, Fase 3/M1) - ver
+    # docstring do módulo pro racional completo. divida_bruta (não a
+    # líquida - WACC pondera capital de terceiros levantado) e
+    # valor_mercado já vêm de fundamentos (mesmo dict de sempre, zero
+    # requisição nova pra eles); interest_expense exige UMA chamada
+    # nova (cacheada, mesma TTL de obter_indicadores) a
+    # obter_fundamentos_avancados - falha/exceção nunca bloqueia o
+    # cálculo, só deixa Kd indisponível e cai pro Ke puro de sempre.
+    divida_bruta = _num(fundamentos.get("divida_bruta"))
+    valor_mercado = _num(fundamentos.get("valor_mercado"))
+    interest_expense = None
+    if divida_bruta is not None and divida_bruta > 0:
+        try:
+            avancados = prices.obter_fundamentos_avancados(ticker)
+        except Exception:
+            avancados = {}
+        interest_expense = _num((avancados or {}).get("interest_expense"))
+    kd_info = _kd_implicito(interest_expense, divida_bruta)
+    wacc_info = _compor_wacc(ke, kd_info, divida_bruta, valor_mercado, vetores["aliquota_impostos"])
+
     fonte_premissas = (
         "Automático — Ke/g_terminal reaproveitados do motor agregado (" + str(premissas_dcf.get("fonte_premissas") or "") + "); "
         f"receita/EBIT/D&A/CAPEX/capital de giro: histórico real de {len(historico['anos'])} exercícios "
@@ -373,13 +564,24 @@ def montar_premissas_dcf_operacional(ticker: str, fundamentos: dict | None, prem
         "pela regra completa de cada vetor); alíquota de impostos efetiva: mediana real (Tax Provision "
         "÷ Pretax Income, só anos com lucro antes de impostos positivo). Dívida líquida: REAL "
         "(yfinance, dívida total − caixa) — diferente do motor agregado, que zera a dívida por tratar "
-        "o fluxo como proxy de FCFE; aqui o fluxo é FCFF genuíno (NOPAT-based)."
+        "o fluxo como proxy de FCFE; aqui o fluxo é FCFF genuíno (NOPAT-based). Taxa de desconto: "
+        + (
+            f"WACC completo (Kd implícito = despesa financeira yfinance ÷ dívida bruta yfinance = "
+            f"{wacc_info['kd_usado']:.2%} a.a.; peso dívida/patrimônio = "
+            f"{wacc_info['peso_divida']:.1%}/{wacc_info['peso_patrimonio']:.1%}; benefício fiscal pela "
+            f"mesma alíquota efetiva do histórico real) — APROXIMAÇÃO (Kd de 1 exercício anual, pode "
+            "incluir IFRS16/variação cambial não segregados pelo yfinance; ver metodo_wacc/docstring "
+            "deste módulo)."
+            if wacc_info["metodo_wacc"] == "WACC_KD_IMPLICITO_YFINANCE"
+            else f"Ke puro (Kd implícito indisponível: {wacc_info['motivo_kd_indisponivel']})."
+        )
     )
 
     return {
         "receita_base": receita_base,
         "aliquota_impostos": vetores["aliquota_impostos"],
-        "wacc": ke,
+        "wacc": wacc_info["wacc"],
+        "ke_puro": ke,
         "g_terminal": g_terminal,
         "divida_liquida": divida_liquida,
         "acoes": acoes,
@@ -393,9 +595,16 @@ def montar_premissas_dcf_operacional(ticker: str, fundamentos: dict | None, prem
         "data_base": premissas_dcf.get("data_base") or str(consultado_em or ""),
         "motivo_bloqueio": None,
         "tipo_bloqueio": None,
-        "metodo_wacc": "KE_SOBRE_FCFF_DIVIDA_REAL",
+        "metodo_wacc": wacc_info["metodo_wacc"],
         "classificacao_g": premissas_dcf.get("classificacao_g"),
         "historico_anos_usados": historico["anos"],
+        # Diagnóstico do Kd/WACC (Fase 3/M1, 2026-12-15) - aditivo, nunca
+        # substitui nada de _diagnostico já existente (vetores operacionais).
+        "kd_implicito": wacc_info["kd_usado"],
+        "divida_bruta_usada_wacc": divida_bruta,
+        "peso_divida_wacc": wacc_info["peso_divida"],
+        "peso_patrimonio_wacc": wacc_info["peso_patrimonio"],
+        "motivo_kd_indisponivel": wacc_info["motivo_kd_indisponivel"],
         "_diagnostico": vetores["_diagnostico"],
     }
 
