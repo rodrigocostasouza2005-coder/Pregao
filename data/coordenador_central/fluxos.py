@@ -20,6 +20,7 @@ import time
 import config
 from data import market_researcher
 from data.coordenador_central import consolidacao, executor, persistencia, premissas_automaticas
+from data.coordenador_central import indicadores_setoriais
 from data.coordenador_central import premissas_operacional as premissas_operacional_automatico
 from data.coordenador_central import sintese_ia as sintese_ia_comite
 from data.coordenador_central.dcf_operacional import calcular_dcf_operacional
@@ -376,6 +377,43 @@ def _anexar_comparacao_research_dcf(consolidado: dict, premissas_op: dict, ticke
         consolidado["research_vs_dcf_operacional"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
 
 
+def _anexar_contexto_setorial(consolidado: dict, resultados: dict, ticker: str) -> None:
+    """Camada ADITIVA (Fase 3, M6 - "aprofundar setores PARCIAIS:
+    Commodities, Varejo, Tecnologia", 2026-12-15): acrescenta
+    `consolidado['contexto_setorial']` com indicadores relevantes pra
+    esses 3 setores (ver data/coordenador_central/indicadores_
+    setoriais.py pro racional completo e as lacunas documentadas) -
+    NUNCA altera método de valuation, premissa ou preço-alvo já
+    calculado; `aplica=False` pra qualquer outro setor (inclusive
+    Utilities/Imobiliário/Seguradoras, fora de escopo desta missão).
+
+    ZERO chamada de rede nova: `fundamentos_historicos` já foi calculado
+    por market_researcher.analise_ticker dentro do MESMO `resultados`
+    (analise_ticker, especialista que já rodou antes desta função);
+    `obter_historico_financeiro_anual`/`obter_fundamentos_avancados`
+    (chamados dentro de indicadores_setoriais.py) reaproveitam o MESMO
+    cache por symbol que `_anexar_dcf_operacional` já acionou acima pra
+    qualquer ticker não-financeiro, na mesma análise.
+
+    Protegida por try/except - mesmo padrão de robustez de
+    _anexar_dcf_operacional/_anexar_comparacao_research_dcf acima: uma
+    falha aqui nunca derruba o resto do consolidado."""
+    try:
+        dados_analise = (resultados.get("analise_ticker") or {}).get("dados") or {}
+        fundamentos = dados_analise.get("fundamentos") or {}
+        fundamentos_historicos = dados_analise.get("fundamentos_historicos")
+        consolidado["contexto_setorial"] = indicadores_setoriais.montar_contexto_setorial(
+            ticker, fundamentos.get("setor"), config.IBOVESPA_SETORES.get((ticker or "").upper()),
+            fundamentos_historicos=fundamentos_historicos,
+        )
+    except Exception as exc:
+        print(f"[fluxos] _anexar_contexto_setorial: falha inesperada: {exc!r}")
+        consolidado["contexto_setorial"] = {
+            "aplica": False, "setor_contexto": None, "indicadores": {},
+            "lacunas_documentadas": [], "motivo": f"falha inesperada: {exc!r}",
+        }
+
+
 def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: bool = False) -> dict:
     """Fluxo A: fundamentos/catalisadores/cobertura (analise_ticker) +
     comparação entre casas (comparador) + publicações originais
@@ -393,7 +431,13 @@ def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: 
     operacional): sempre roda (não é opt-in) depois do consolidado
     pronto, só adiciona consolidado['dcf_operacional'] - model_builder/
     valuation_reviewer continuam sendo o motor agregado oficial (dcf.py),
-    nunca substituídos."""
+    nunca substituídos.
+
+    Contexto setorial (Fase 3, M6, 2026-12-15, ver _anexar_contexto_
+    setorial): também sempre roda, só adiciona consolidado
+    ['contexto_setorial'] - indicadores adicionais pra Commodities/
+    Varejo/Tecnologia, zero chamada de rede nova, nunca altera preço-
+    alvo/premissa já calculados."""
     ticker = (ticker or "").strip().upper()
     analise_id = persistencia.iniciar_analise(f"Analisar {ticker}", "analise_ticker", ticker)
     inicio = time.monotonic()
@@ -453,6 +497,7 @@ def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: 
         telemetria_ok = _registrar_execucoes(analise_id, resultados)
         consolidado = consolidacao.consolidar(resultados, ticker=ticker)
         _anexar_dcf_operacional(consolidado, resultados, ticker)
+        _anexar_contexto_setorial(consolidado, resultados, ticker)
         if sintese_ia:
             _anexar_sintese_ia(consolidado, ticker)
         duracao_ms = int((time.monotonic() - inicio) * 1000)
