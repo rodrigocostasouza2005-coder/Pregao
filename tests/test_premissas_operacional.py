@@ -387,11 +387,26 @@ def test_consulta_research_falha_nunca_propaga_excecao():
 
 
 def test_research_com_publicacao_monta_comparacao_lado_a_lado_sem_alterar_modelo():
+    """Desde a Fase 3/M3 (2026-12-14), cada campo só entra na comparação
+    automática se o gate de verificação (ver data/research/resumir.py:
+    verificar_e_filtrar_premissas) tiver classificado aquele item como
+    VERIFICADA - a publicação mock abaixo carrega esse metadado dentro de
+    projecoes['_gate'] (coluna jsonb existente, sem schema novo)."""
     premissas_op = _premissas_op_ok()
     crescimento_antes = list(premissas_op["crescimento_receita"])
     publicacoes = [{
         "casa": "Genial Analisa", "data_publicacao": "2026-12-01",
-        "projecoes": {"receita": "crescimento de 12% a.a.", "ebitda_margem": "margem de 22%", "lucro": None},
+        "projecoes": {
+            "receita": "crescimento de 12% a.a.", "ebitda_margem": "margem de 22%", "lucro": None,
+            "_gate": {
+                "projecoes": {
+                    "receita": {"status": "VERIFICADA", "citacao": "crescimento de 12% a.a."},
+                    "ebitda_margem": {"status": "VERIFICADA", "citacao": "margem de 22%"},
+                },
+                "premissas": [{"texto": "ganho de market share em farma", "status": "VERIFICADA", "citacao": "..."}],
+                "riscos": [],
+            },
+        },
         "premissas": ["ganho de market share em farma"], "recomendacao": "COMPRA", "link": "https://x/1",
     }]
     with patch.object(po, "listar_premissas", return_value=publicacoes):
@@ -402,8 +417,45 @@ def test_research_com_publicacao_monta_comparacao_lado_a_lado_sem_alterar_modelo
     assert estimativa["casa"] == "Genial Analisa"
     assert estimativa["crescimento_ou_receita_mencionado"] == "crescimento de 12% a.a."
     assert estimativa["margem_ebitda_mencionada"] == "margem de 22%"
+    assert estimativa["premissas_texto"] == ["ganho de market share em farma"]
     # nunca altera o dict já calculado pelo modelo
     assert premissas_op["crescimento_receita"] == crescimento_antes
+
+
+def test_research_premissa_parcialmente_sustentada_nunca_entra_automatico():
+    """Regra do Rodrigo (Fase 3/M3): PARCIALMENTE_SUSTENTADA é persistida
+    (fica em research_premissas pra revisão humana), mas NUNCA tratada
+    como confirmada por este consumidor automático - só VERIFICADA
+    aparece em estimativa_externa_identificada."""
+    premissas_op = _premissas_op_ok()
+    publicacoes = [{
+        "casa": "Genial Analisa", "data_publicacao": "2026-12-01",
+        "projecoes": {
+            "receita": "crescimento de 12% a.a.",
+            "_gate": {"projecoes": {"receita": {"status": "PARCIALMENTE_SUSTENTADA"}}, "premissas": [], "riscos": []},
+        },
+        "premissas": [], "recomendacao": None, "link": "https://x/3",
+    }]
+    with patch.object(po, "listar_premissas", return_value=publicacoes):
+        resultado = po.comparar_premissas_research_vs_modelo("RADL3", premissas_op)
+    assert resultado["estimativa_externa_identificada"][0]["crescimento_ou_receita_mencionado"] is None
+
+
+def test_research_linha_sem_metadado_de_gate_nunca_vira_verificada_por_omissao():
+    """Linha gravada sem NENHUM metadado de gate (ex: caminho antigo, ou
+    qualquer gap futuro) é tratada como status DESCONHECIDO - conservador
+    de propósito, nunca assume VERIFICADA só por ausência de informação."""
+    premissas_op = _premissas_op_ok()
+    publicacoes = [{
+        "casa": "Genial Analisa", "data_publicacao": "2026-12-01",
+        "projecoes": {"receita": "crescimento de 12% a.a."},
+        "premissas": ["premissa sem gate"], "recomendacao": None, "link": "https://x/4",
+    }]
+    with patch.object(po, "listar_premissas", return_value=publicacoes):
+        resultado = po.comparar_premissas_research_vs_modelo("RADL3", premissas_op)
+    estimativa = resultado["estimativa_externa_identificada"][0]
+    assert estimativa["crescimento_ou_receita_mencionado"] is None
+    assert estimativa["premissas_texto"] == []
 
 
 def test_dcf_bloqueado_ainda_assim_tenta_mostrar_research_se_houver():
@@ -414,7 +466,10 @@ def test_dcf_bloqueado_ainda_assim_tenta_mostrar_research_se_houver():
     bloqueado = po._bloqueado("EBIT histórico indisponível (mock).", "BRL", "2026-12-14")
     publicacoes = [{
         "casa": "XP Investimentos", "data_publicacao": "2026-11-20",
-        "projecoes": {"receita": None, "ebitda_margem": None, "lucro": "crescimento de lucro de 8%"},
+        "projecoes": {
+            "receita": None, "ebitda_margem": None, "lucro": "crescimento de lucro de 8%",
+            "_gate": {"projecoes": {"lucro": {"status": "VERIFICADA", "citacao": "..."}}, "premissas": [], "riscos": []},
+        },
         "premissas": [], "recomendacao": "MANTER", "link": "https://x/2",
     }]
     with patch.object(po, "listar_premissas", return_value=publicacoes):

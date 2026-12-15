@@ -313,6 +313,21 @@ def test_listar_premissas_casa_none_nao_filtra_nenhum_campo():
 #    nunca derruba o resumo narrativo se a persistencia falhar
 # ============================================================
 
+def _gate_passa_tudo(texto, titulo, link, premissas, projecoes, riscos, *args, **kwargs):
+    """Fake de verificar_e_filtrar_premissas que aprova tudo sem chamar
+    Groq (status VERIFICADA pra cada item) - usado nos testes desta
+    secao que NAO sao sobre o gate em si (ver tests/test_research_
+    qualidade_premissas.py pros testes dedicados do gate), so' sobre a
+    logica de persistencia/roteamento ao redor dele. Sem isso, _gerar_
+    resumo chamaria config.obter_credenciais_groq()+Groq de verdade."""
+    gate_detalhe = {
+        "premissas": [{"texto": p, "status": "VERIFICADA", "motivo": None, "citacao": p} for p in (premissas or [])],
+        "projecoes": {k: {"status": "VERIFICADA", "motivo": None, "citacao": v} for k, v in (projecoes or {}).items()},
+        "riscos": [{"texto": r, "status": "VERIFICADA", "motivo": None, "citacao": r} for r in (riscos or [])],
+    }
+    return list(premissas or []), dict(projecoes or {}), list(riscos or []), gate_detalhe
+
+
 def test_gerar_resumo_persiste_premissas_quando_tipo_acoes_tem_sinal():
     with patch.object(resumir_mod, "obter_texto_relatorio", return_value=("texto do relatorio", None)), \
          patch.object(resumir_mod, "resumir_com_groq", return_value=(
@@ -322,6 +337,7 @@ def test_gerar_resumo_persiste_premissas_quando_tipo_acoes_tem_sinal():
               "projecoes": {"receita": "12% a.a."}, "riscos": ["alta de insumos"]},
          )), \
          patch.object(resumir_mod.qualidade, "validar_fidelidade", return_value=None), \
+         patch.object(resumir_mod, "verificar_e_filtrar_premissas", side_effect=_gate_passa_tudo), \
          patch.object(resumir_mod.store, "salvar_resumo", return_value=True), \
          patch.object(resumir_mod.store, "salvar_premissas", return_value=True) as mock_premissas:
         resultado = resumir_mod._gerar_resumo(
@@ -335,6 +351,11 @@ def test_gerar_resumo_persiste_premissas_quando_tipo_acoes_tem_sinal():
     assert kwargs["premissas"] == ["ganho de market share"]
     assert kwargs["data_publicacao"] == "2026-10-30"
     assert kwargs["riscos"] == ["alta de insumos"]
+    # a coluna jsonb 'projecoes' carrega o detalhe do gate (ver
+    # resumir.py:_gerar_resumo) sob a chave reservada '_gate' - sem exigir
+    # coluna/tabela nova no banco.
+    assert kwargs["projecoes"]["receita"] == "12% a.a."
+    assert kwargs["projecoes"]["_gate"]["premissas"][0]["status"] == "VERIFICADA"
 
 
 def test_gerar_resumo_persiste_quando_so_riscos_foi_identificado():
@@ -348,6 +369,7 @@ def test_gerar_resumo_persiste_quando_so_riscos_foi_identificado():
               "riscos": ["dependencia de licenca regulatoria pendente"]},
          )), \
          patch.object(resumir_mod.qualidade, "validar_fidelidade", return_value=None), \
+         patch.object(resumir_mod, "verificar_e_filtrar_premissas", side_effect=_gate_passa_tudo), \
          patch.object(resumir_mod.store, "salvar_resumo", return_value=True), \
          patch.object(resumir_mod.store, "salvar_premissas", return_value=True) as mock_premissas:
         resumir_mod._gerar_resumo(
@@ -355,6 +377,34 @@ def test_gerar_resumo_persiste_quando_so_riscos_foi_identificado():
         )
     mock_premissas.assert_called_once()
     assert mock_premissas.call_args.kwargs["riscos"] == ["dependencia de licenca regulatoria pendente"]
+
+
+def test_gerar_resumo_nao_persiste_premissa_rejeitada_pelo_gate():
+    """Achado desta missao (Fase 3/M3): diferente dos testes acima (gate
+    aprova tudo), aqui o gate REJEITA a unica premissa extraida (ex: sem
+    citacao real no texto-fonte) - precisa degradar pra 'sem estrutura
+    real' e NAO persistir uma linha so' com a premissa fantasma."""
+    with patch.object(resumir_mod, "obter_texto_relatorio", return_value=("texto do relatorio", None)), \
+         patch.object(resumir_mod, "resumir_com_groq", return_value=(
+             "resumo narrativo qualquer", None,
+             {"modelo": "m", "preco_alvo": None, "recomendacao": None,
+              "tipo_documento": None, "premissas": ["premissa fabricada sem base"],
+              "projecoes": {}, "riscos": []},
+         )), \
+         patch.object(resumir_mod.qualidade, "validar_fidelidade", return_value=None), \
+         patch.object(resumir_mod, "verificar_e_filtrar_premissas", return_value=(
+             [], {}, [], {
+                 "premissas": [{"texto": "premissa fabricada sem base", "status": "NAO_SUSTENTADA",
+                                "motivo": "nenhuma citação encontrada", "citacao": None}],
+                 "projecoes": {}, "riscos": [],
+             },
+         )), \
+         patch.object(resumir_mod.store, "salvar_resumo", return_value=True), \
+         patch.object(resumir_mod.store, "salvar_premissas", return_value=True) as mock_premissas:
+        resumir_mod._gerar_resumo(
+            "https://casa.com/5", "titulo", None, "Genial Analisa", "ACOES",
+        )
+    mock_premissas.assert_not_called()
 
 
 def test_gerar_resumo_nao_persiste_quando_nenhum_campo_foi_identificado():

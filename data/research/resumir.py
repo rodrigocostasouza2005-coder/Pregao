@@ -18,7 +18,7 @@ from curl_cffi import requests as cffi_requests
 
 import config
 from data import ia_cache
-from . import classificacao, qualidade, store
+from . import classificacao, qualidade, qualidade_premissas, store
 from .base import HEADERS, TIMEOUT, permitido
 
 _PROMPT_SISTEMA = (
@@ -231,6 +231,198 @@ _PROMPT_PREMISSAS_PROJECOES = (
     "- na duvida entre identificar algo ou nao, SEMPRE prefira "
     "NAO_IDENTIFICADO a arriscar um valor inventado ou generico."
 )
+
+# Gate de fidelidade de PREMISSAS/PROJECOES/RISCOS (Fase 3, modulo M3,
+# 2026-12-14) - fecha o gap confirmado nesta missao: _extrair_premissas_
+# projecoes (abaixo) grava direto em research_premissas (store.
+# salvar_premissas) sem NENHUMA checagem propria contra o texto-fonte,
+# diferente do resumo narrativo (ja protegido por qualidade.
+# validar_fidelidade, ver _gerar_resumo). Esta chamada pede uma CITACAO
+# verbatim do texto pra cada afirmacao extraida - o veredito de verdade
+# (a citacao existe? bate em significado?) e' sempre deterministico, ver
+# data/research/qualidade_premissas.py:classificar_afirmacao - esta
+# chamada so' PROPOE a citacao, nunca e' confiada cegamente.
+_PROMPT_VERIFICACAO_CITACOES = (
+    "Voce vai conferir, uma por uma, afirmacoes que foram extraidas de um "
+    "relatorio de research (premissas da tese, projecoes de receita/EBITDA/"
+    "lucro, riscos). Para CADA afirmacao numerada abaixo, responda numa "
+    "linha no formato EXATO '<ID>: <resposta>', na mesma ordem, sem pular "
+    "nenhuma, sem comentario antes ou depois:\n"
+    "- Se o texto do relatorio (fornecido a seguir) tiver um trecho que "
+    "SUSTENTA aquela afirmacao especifica (mesmo indicador, mesmo periodo, "
+    "mesmo valor - nao so' um numero parecido em outro contexto), responda "
+    "'CITACAO: <trecho copiado EXATAMENTE do texto, no maximo 200 "
+    "caracteres, sem parafrasear, sem resumir, sem corrigir nada>'.\n"
+    "- Se o texto do relatorio disser O OPOSTO da afirmacao, responda "
+    "'CONTRADIZ: <trecho copiado EXATAMENTE do texto que contradiz>'.\n"
+    "- Se nao houver NENHUM trecho relacionado no texto, responda "
+    "exatamente 'SEM_CITACAO' (sem mais nada na linha).\n\n"
+    "Regra mais importante: a citacao PRECISA ser uma copia literal "
+    "(palavra por palavra, sem mudar nenhuma letra) de um trecho que "
+    "REALMENTE existe no texto fornecido - nunca invente, resuma ou "
+    "aproxime um trecho que nao esta' ali; responder SEM_CITACAO e' "
+    "sempre melhor que fabricar uma citacao que pareça plausivel."
+)
+
+
+def _montar_itens_verificacao(premissas: list, projecoes: dict, riscos: list) -> list:
+    """Lista de itens individuais (1 por premissa/projecao/risco) pra
+    verificar - cada um vira 1 linha pedida na chamada de citacao (ver
+    _chamar_verificacao_citacoes). 'chave' identifica onde reescrever o
+    resultado depois (indice na lista, ou a chave do dict de projecoes)."""
+    itens = []
+    for i, p in enumerate(premissas or []):
+        itens.append({"id": f"PREMISSA_{i + 1}", "campo": "premissas", "chave": i, "texto": p})
+    for chave_projecao in ("receita", "ebitda_margem", "lucro"):
+        valor = (projecoes or {}).get(chave_projecao)
+        if valor:
+            itens.append({"id": f"PROJECAO_{chave_projecao.upper()}", "campo": "projecoes", "chave": chave_projecao, "texto": valor})
+    for i, r in enumerate(riscos or []):
+        itens.append({"id": f"RISCO_{i + 1}", "campo": "riscos", "chave": i, "texto": r})
+    return itens
+
+
+def _parse_resposta_verificacao(conteudo: str, itens: list) -> dict:
+    """Extrai, por ID de item, a resposta da chamada de citacao - nunca
+    lanca excecao por formato inesperado (vira 'sem citacao', mesmo
+    principio dos outros parsers deste arquivo: um item que o modelo nao
+    respondeu direito no formato NUNCA e' tratado como verificado, so'
+    como sem evidencia - o gate (qualidade_premissas) so' confirma de
+    verdade com uma citacao presente e real)."""
+    respostas = {}
+    for i, item in enumerate(itens):
+        padrao_proximo = re.escape(itens[i + 1]["id"]) + ":" if i + 1 < len(itens) else r"\Z"
+        m = re.search(
+            rf"{re.escape(item['id'])}:\s*(.+?)(?=\n?{padrao_proximo}|\Z)",
+            conteudo, re.IGNORECASE | re.DOTALL,
+        )
+        if not m:
+            respostas[item["id"]] = {"citacao": None, "contradiz": False, "trecho_contradicao": None}
+            continue
+        valor = m.group(1).strip()
+        valor_upper = valor.upper()
+        if valor_upper.startswith("SEM_CITACAO") or not valor:
+            respostas[item["id"]] = {"citacao": None, "contradiz": False, "trecho_contradicao": None}
+        elif valor_upper.startswith("CONTRADIZ"):
+            trecho = valor.split(":", 1)[1].strip() if ":" in valor else ""
+            respostas[item["id"]] = {"citacao": None, "contradiz": True, "trecho_contradicao": trecho or None}
+        elif valor_upper.startswith("CITACAO"):
+            trecho = valor.split(":", 1)[1].strip() if ":" in valor else ""
+            respostas[item["id"]] = {"citacao": trecho or None, "contradiz": False, "trecho_contradicao": None}
+        else:
+            # formato fora do esperado (modelo nao obedeceu o rotulo) -
+            # nunca assume que e' uma citacao valida so' por estar numa
+            # linha com o ID certo.
+            respostas[item["id"]] = {"citacao": None, "contradiz": False, "trecho_contradicao": None}
+    return respostas
+
+
+def _chamar_verificacao_citacoes(
+    itens: list, texto: str, chave: str, modelo: str, modelo_fallback: str, pular_principal: bool,
+) -> tuple:
+    """Chamada adicional (4a desta geracao quando tipo==ACOES - resumo
+    narrativo, dados estruturados, premissas/projecoes, agora isto) pra
+    pedir uma citacao verbatim pra CADA item de uma vez so' (nunca 1
+    chamada por item - cota da Groq e' compartilhada com outros jobs, ver
+    jobs/research_premissas_lote.py). max_tokens escala com a quantidade
+    de itens (cada citacao pode ter ate' ~200 chars) mas tem teto de 1200
+    pra nunca estourar sem necessidade.
+
+    Retorna (respostas: dict[id->...] | None, motivo_falha). None so'
+    quando os 2 modelos (principal+fallback) falharem - quem chama nunca
+    persiste premissas/projecoes/riscos sem conseguir verificar (ver
+    resumir.py:verificar_e_filtrar_premissas)."""
+    corpo = "\n".join(f"{item['id']}: {item['texto']}" for item in itens)
+    conteudo, motivo, _ = _chamar_groq_com_fallback(
+        chave, modelo, modelo_fallback,
+        [
+            {"role": "system", "content": _PROMPT_VERIFICACAO_CITACOES},
+            {"role": "user", "content": f"Afirmacoes a conferir:\n{corpo}\n\nTexto do relatorio:\n{texto[:_LIMITE_TEXTO_DIRETO]}"},
+        ],
+        max_tokens=min(200 * len(itens) + 150, 1200),
+        pular_principal=pular_principal,
+    )
+    if conteudo is None:
+        return None, motivo
+    return _parse_resposta_verificacao(conteudo, itens), None
+
+
+def verificar_e_filtrar_premissas(
+    texto: str, titulo: str, link: str, premissas: list, projecoes: dict, riscos: list,
+    chave: str, modelo: str, modelo_fallback: str, pular_principal: bool = False,
+) -> tuple:
+    """Roda o gate de citacao + verificacao deterministica (ver
+    data/research/qualidade_premissas.py:classificar_afirmacao) em CADA
+    premissa/projecao/risco extraido por _extrair_premissas_projecoes,
+    ANTES de store.salvar_premissas gravar - fecha o gap confirmado nesta
+    missao (Fase 3/M3): diferente do resumo narrativo (ja protegido por
+    qualidade.validar_fidelidade), estes 3 campos eram gravados sem
+    NENHUMA checagem propria contra `texto` (o mesmo texto ja' carregado
+    em memoria por _gerar_resumo - nunca busca um texto novo).
+
+    So' chama a Groq se houver PELO MENOS 1 item pra verificar (premissas/
+    projecoes/riscos todos vazios -> retorna direto, zero chamada a toa).
+
+    Retorna (premissas_filtradas, projecoes_filtradas, riscos_filtrados,
+    gate_detalhe). gate_detalhe tem o status/motivo/citacao de TODO item
+    (inclusive os rejeitados, so' pra auditoria/log) nesta forma:
+    {"premissas": [{"texto","status","motivo","citacao"}, ...],
+     "projecoes": {"receita": {...}, "ebitda_margem": {...}, "lucro": {...}},
+     "riscos": [{"texto","status","motivo","citacao"}, ...]}.
+    As listas/dict *_filtrados contem SO' os itens com status VERIFICADA
+    ou PARCIALMENTE_SUSTENTADA (ver qualidade_premissas.STATUS_
+    PERSISTIVEIS) - NAO_SUSTENTADA/CONTRADITORIA nunca chegam a
+    store.salvar_premissas; o motivo da rejeicao fica rastreavel no log
+    tecnico (_log_gate_premissas) e tambem dentro de gate_detalhe (quem
+    chama decide se quer persistir esse detalhe - ver _gerar_resumo, que
+    embute gate_detalhe dentro da propria coluna jsonb 'projecoes' sob a
+    chave '_gate', sem exigir nenhuma coluna/tabela nova no banco)."""
+    itens = _montar_itens_verificacao(premissas, projecoes, riscos)
+    gate_detalhe = {"premissas": [], "projecoes": {}, "riscos": []}
+    if not itens:
+        return list(premissas or []), dict(projecoes or {}), list(riscos or []), gate_detalhe
+
+    respostas, motivo_falha = _chamar_verificacao_citacoes(
+        itens, texto, chave, modelo, modelo_fallback, pular_principal,
+    )
+
+    for item in itens:
+        if respostas is None:
+            # Verificacao por IA indisponivel nos 2 modelos (cota/erro
+            # tecnico) - mais seguro NUNCA persistir sem conseguir
+            # verificar do que gravar premissas/projecoes/riscos sem
+            # gate nenhum (o job em lote tenta de novo no dia seguinte,
+            # ver jobs/research_premissas_lote.py - este link continua
+            # sem linha em research_premissas ate' la', nunca e' perdido
+            # de forma permanente). Classificado explicitamente (nao
+            # omitido) pra o motivo ficar rastreavel igual aos outros
+            # casos de rejeicao.
+            classificado = {
+                "status": qualidade_premissas.NAO_SUSTENTADA,
+                "motivo": f"verificacao por IA indisponivel nesta geracao ({motivo_falha}) - nunca persiste sem gate",
+                "citacao": None,
+            }
+        else:
+            resposta = respostas.get(item["id"], {"citacao": None, "contradiz": False, "trecho_contradicao": None})
+            classificado = qualidade_premissas.classificar_afirmacao(
+                item["texto"], texto, resposta["citacao"], resposta["contradiz"], resposta["trecho_contradicao"],
+            )
+        if classificado["status"] not in qualidade_premissas.STATUS_PERSISTIVEIS:
+            _log_gate_premissas(link, titulo, item["id"], classificado["status"], classificado["motivo"])
+        entrada = {"texto": item["texto"], **classificado}
+        if item["campo"] == "projecoes":
+            gate_detalhe["projecoes"][item["chave"]] = entrada
+        else:
+            gate_detalhe[item["campo"]].append(entrada)
+
+    premissas_filtradas = [e["texto"] for e in gate_detalhe["premissas"] if e["status"] in qualidade_premissas.STATUS_PERSISTIVEIS]
+    riscos_filtrados = [e["texto"] for e in gate_detalhe["riscos"] if e["status"] in qualidade_premissas.STATUS_PERSISTIVEIS]
+    projecoes_filtradas = {
+        chave_projecao: (projecoes or {}).get(chave_projecao)
+        for chave_projecao, entrada in gate_detalhe["projecoes"].items()
+        if entrada["status"] in qualidade_premissas.STATUS_PERSISTIVEIS
+    }
+    return premissas_filtradas, projecoes_filtradas, riscos_filtrados, gate_detalhe
 
 
 def _extrair_dados_estruturados(
@@ -686,6 +878,24 @@ def _log_erro_ia(modelo: str, tipo_erro: str, detalhe: str):
     print(f"[research-ia] {agora} provedor=Groq modelo={modelo} tipo_erro={tipo_erro} detalhe={detalhe}")
 
 
+def _log_gate_premissas(link: str, titulo: str, item_id: str, status: str, motivo: str):
+    """Log estruturado (mesmo padrao/motivo de _log_erro_ia: print() de
+    proposito, Streamlit Cloud captura stdout no painel de Logs) de UMA
+    premissa/projecao/risco REJEITADA (NAO_SUSTENTADA/CONTRADITORIA) pelo
+    gate de verificar_e_filtrar_premissas - mecanismo de rastreabilidade
+    escolhido de proposito pra NAO exigir coluna/tabela nova no banco
+    (research_premissas nao ganha nenhuma migracao so' pra guardar o
+    motivo de rejeicao de um item que, por definicao, nunca chega a ser
+    persistido). Preserva link/titulo (referencia a fonte) em toda
+    decisao, mesmo a que descarta - auditoria futura consegue achar QUAL
+    publicacao gerou aquele item rejeitado."""
+    agora = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(
+        f"[research-ia-gate-premissas] {agora} status={status} item={item_id} "
+        f"link={link!r} titulo={titulo!r} motivo={motivo!r}"
+    )
+
+
 def _chamar_groq_com_fallback(
     chave: str, modelo_principal: str, modelo_fallback: str, mensagens: list, max_tokens: int,
     pular_principal: bool = False,
@@ -925,6 +1135,46 @@ def _gerar_resumo(
     projecoes = dados_estruturados.get("projecoes") or {}
     riscos = dados_estruturados.get("riscos") or []
     tem_estrutura_acoes = bool(tipo_documento or premissas or projecoes or riscos or preco_alvo or recomendacao)
+
+    # Gate de fidelidade de PREMISSAS/PROJECOES/RISCOS (Fase 3, modulo M3,
+    # 2026-12-14) - mesmo racional do gate do resumo narrativo acima
+    # (`texto` original so' existe em memoria NESTA janela, store.py nunca
+    # persiste o texto completo): confirma CADA premissa/projecao/risco
+    # contra o texto-fonte ANTES de store.salvar_premissas gravar (ver
+    # verificar_e_filtrar_premissas/data/research/qualidade_premissas.py).
+    # Achado real desta missao, confirmado por leitura de codigo: antes
+    # desta correcao, estes 3 campos eram gravados direto, sem NENHUMA
+    # checagem propria - diferente do resumo (ja protegido ha' muito
+    # tempo por qualidade.validar_fidelidade acima). NAO_SUSTENTADA/
+    # CONTRADITORIA nunca chegam a ser persistidas (motivo rastreavel via
+    # _log_gate_premissas); PARCIALMENTE_SUSTENTADA e' persistida mas
+    # marcada (gate_detalhe) como pendente de revisao humana - nenhum
+    # consumidor automatico (ver data/coordenador_central/
+    # premissas_operacional.py) trata isso como premissa confirmada.
+    # tipo_documento/preco_alvo/recomendacao NAO passam por este gate -
+    # fora do escopo desta missao (preco_alvo/recomendacao ja tem seu
+    # proprio prompt restrito a "so conta se EXPLICITO no texto", ver
+    # _PROMPT_DADOS_ESTRUTURADOS, extraido por uma chamada separada).
+    gate_detalhe = {"premissas": [], "projecoes": {}, "riscos": []}
+    gate_executou = bool(premissas or projecoes or riscos)
+    if gate_executou:
+        chave_groq, modelo_principal_cfg = config.obter_credenciais_groq()
+        modelo_fallback_cfg = config.obter_modelo_groq_fallback()
+        premissas, projecoes, riscos, gate_detalhe = verificar_e_filtrar_premissas(
+            texto, titulo, link, premissas, projecoes, riscos,
+            chave_groq, modelo_principal_cfg, modelo_fallback_cfg,
+            # mesmo racional de pular_principal em _extrair_dados_estruturados/
+            # _extrair_premissas_projecoes acima: se o modelo que de fato
+            # gerou o resumo/extracoes anteriores NESTA MESMA geracao ja'
+            # foi o fallback, o principal ja' confirmou falha - nao vale
+            # retentar ele de novo so' pra esta 4a chamada.
+            pular_principal=(modelo_usado == modelo_fallback_cfg),
+        )
+        # Recalcula apos o gate: premissas/projecoes/riscos podem ter
+        # zerado (tudo rejeitado) - tipo_documento/preco_alvo/recomendacao
+        # (fora do gate) ainda podem sustentar a persistencia da linha.
+        tem_estrutura_acoes = bool(tipo_documento or premissas or projecoes or riscos or preco_alvo or recomendacao)
+
     if tem_estrutura_acoes or tipo == "LIVE":
         # Mencoes cruzadas (Agente C, 2026-11-12, item 2 do pedido de
         # processamento): `tickers` aqui e' SO' o metadado da fonte (o que
@@ -940,10 +1190,36 @@ def _gerar_resumo(
             # LIVE sem NENHUM ticker identificado (nem no metadado nem no
             # corpo) nunca grava uma linha vazia - mesmo principio "nunca
             # grava so' pra marcar 'foi analisado'" do caso ACOES acima.
+            #
+            # gate_detalhe embutido dentro da propria coluna jsonb
+            # 'projecoes' (sob a chave reservada '_gate') de proposito -
+            # decisao desta missao (ver pedido do Rodrigo: "se precisar de
+            # coluna nova... PARE e me diga antes"): nenhuma coluna/tabela
+            # nova e' necessaria porque 'projecoes' ja' e' jsonb (schema-
+            # flexivel) - consumidores existentes que leem projecoes.get(
+            # "receita"/"ebitda_margem"/"lucro") continuam funcionando
+            # exatamente igual (essas chaves so' aparecem quando o gate
+            # confirmou VERIFICADA/PARCIALMENTE_SUSTENTADA); '_gate' e' so'
+            # mais uma chave, ignorada por quem nao sabe dela. Mesmo
+            # principio pra 'premissas'/'riscos' (text[]): continuam listas
+            # simples de string, so' que agora filtradas pelo gate - o
+            # detalhe por item (status/motivo/citacao) de QUALQUER campo
+            # (inclusive premissas/riscos) fica dentro de
+            # projecoes['_gate'] (nunca precisou dos 2 campos virarem
+            # jsonb tambem).
+            projecoes_para_salvar = dict(projecoes)
+            if gate_executou:
+                # So' embute '_gate' quando o gate de fato rodou (havia
+                # pelo menos 1 premissa/projecao/risco pra verificar) -
+                # uma LIVE sem nenhum sinal estrutural (so' tickers
+                # mencionados no corpo) continua gravando 'projecoes' == {}
+                # exatamente como antes desta missao, nunca ganha uma
+                # chave '_gate' trivialmente vazia so' por existir.
+                projecoes_para_salvar["_gate"] = gate_detalhe
             store.salvar_premissas(
                 link, casa=casa, titulo=titulo, tickers=tickers_todos,
                 data_publicacao=data_publicacao, tipo_documento=tipo_documento,
-                premissas=premissas, projecoes=projecoes, riscos=riscos,
+                premissas=premissas, projecoes=projecoes_para_salvar, riscos=riscos,
                 recomendacao=recomendacao, preco_alvo=preco_alvo, modelo=modelo_usado,
             )
 

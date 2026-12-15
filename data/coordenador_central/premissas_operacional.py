@@ -455,22 +455,69 @@ def _dado_historico_observado(premissas_dcf_operacional: dict | None) -> dict:
     }
 
 
+# Gate de fidelidade de premissas/projeções (Fase 3, módulo M3,
+# 2026-12-14, ver data/research/resumir.py:verificar_e_filtrar_premissas
+# e data/research/qualidade_premissas.py) - cada publicação gravada em
+# research_premissas DEPOIS desta missão carrega, dentro da própria
+# coluna jsonb `projecoes` (sob a chave reservada "_gate" - nenhuma
+# coluna/tabela nova foi criada), o veredito por item (VERIFICADA/
+# PARCIALMENTE_SUSTENTADA/NAO_SUSTENTADA/CONTRADITORIA) que o gate deu
+# pra cada premissa/projeção/risco extraído. Regra do Rodrigo: só
+# VERIFICADA entra automaticamente nesta comparação - PARCIALMENTE_
+# SUSTENTADA fica pendente de revisão humana (nunca tratada como
+# confirmada por este consumidor automático); linha SEM metadado de gate
+# (gravada antes desta migração de comportamento existir, ou por algum
+# caminho que não passou pelo gate) é tratada como status DESCONHECIDO -
+# conservador de propósito, nunca assume VERIFICADA por omissão.
+_STATUS_AUTOMATICO = "VERIFICADA"
+
+
+def _valor_verificado(valor_bruto, gate_entrada) -> object | None:
+    """Repassa `valor_bruto` pra exibição automática SÓ quando o gate
+    classificou aquele campo específico como VERIFICADA - None (omitido,
+    nunca um valor não confirmado) em qualquer outro caso (PARCIALMENTE_
+    SUSTENTADA, rejeitado, ou sem metadado de gate nenhum)."""
+    if not isinstance(gate_entrada, dict):
+        return None
+    if gate_entrada.get("status") != _STATUS_AUTOMATICO:
+        return None
+    return valor_bruto
+
+
 def _estimativas_externas_identificadas(linhas_research: list) -> list:
     """Uma entrada por publicação já estruturada em research_premissas
     pro ticker (texto livre extraído por IA de cada relatório, ver
     data/research/resumir.py) - só REORGANIZA o que já está salvo, zero
     cálculo/inferência nova. Cada campo aqui é o que a CASA mencionou no
-    relatório dela, nunca um número do modelo."""
+    relatório dela, nunca um número do modelo.
+
+    Desde a Fase 3/M3 (2026-12-14), cada campo (projeções e premissas) só
+    aparece aqui se o gate de verificação (ver comentário de
+    _STATUS_AUTOMATICO acima) classificou aquele item ESPECÍFICO como
+    VERIFICADA - um item PARCIALMENTE_SUSTENTADO continua salvo em
+    research_premissas (pra revisão humana futura, ver gate_detalhe), mas
+    nunca aparece nesta lista automática."""
     estimativas = []
     for linha in linhas_research or []:
         projecoes = linha.get("projecoes") or {}
+        gate = projecoes.get("_gate") or {}
+        gate_projecoes = gate.get("projecoes") or {}
+        # premissas (text[]) não carregam o gate inline (são só string) -
+        # o detalhe por item fica em gate["premissas"], casado pelo TEXTO
+        # (mesma string que está na lista 'premissas' da linha - único elo
+        # disponível sem precisar de uma coluna nova/estruturada).
+        gate_premissas_por_texto = {e.get("texto"): e for e in (gate.get("premissas") or [])}
+        premissas_verificadas = [
+            p for p in (linha.get("premissas") or [])
+            if gate_premissas_por_texto.get(p, {}).get("status") == _STATUS_AUTOMATICO
+        ]
         estimativas.append({
             "casa": linha.get("casa"),
             "data_publicacao": linha.get("data_publicacao"),
-            "crescimento_ou_receita_mencionado": projecoes.get("receita"),
-            "margem_ebitda_mencionada": projecoes.get("ebitda_margem"),
-            "lucro_mencionado": projecoes.get("lucro"),
-            "premissas_texto": linha.get("premissas") or [],
+            "crescimento_ou_receita_mencionado": _valor_verificado(projecoes.get("receita"), gate_projecoes.get("receita")),
+            "margem_ebitda_mencionada": _valor_verificado(projecoes.get("ebitda_margem"), gate_projecoes.get("ebitda_margem")),
+            "lucro_mencionado": _valor_verificado(projecoes.get("lucro"), gate_projecoes.get("lucro")),
+            "premissas_texto": premissas_verificadas,
             "recomendacao": linha.get("recomendacao"),
             "link": linha.get("link"),
         })
