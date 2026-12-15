@@ -1295,6 +1295,18 @@ def obter_fundamentos_avancados(ticker: str) -> dict:
         "fco": fco,
         "cagr_receita_3a_pct": cagr_receita_3a_pct,
         "anos_disponiveis_receita": anos_disponiveis,
+        # interest_expense (2026-12-15, Fase 3/M1 - WACC completo via Kd
+        # implícito, ver data/coordenador_central/premissas_operacional.py:
+        # _kd_implicito): despesa financeira BRUTA (valor cru da linha
+        # 'Interest Expense'/'Interest Expense Non Operating', já lida
+        # acima só pra calcular cobertura_juros) - exposta aqui como
+        # campo próprio pela primeira vez (antes só alimentava a razão
+        # EBIT/despesa; nenhum consumidor existente é afetado, campo
+        # aditivo). Sinal cru da fonte (pode vir negativo) - quem usa
+        # pra Kd aplica abs(), mesma convenção já usada por
+        # cobertura_juros 2 linhas acima. None quando a linha não existe
+        # pra este ticker ou o setor é financeiro (mesmo guard).
+        "interest_expense": interest_expense,
         "_coletado_em": datetime.now(timezone.utc).isoformat(),
         # Rastreabilidade (achado 3/item 13 da auditoria de 2026-12-11):
         # qual nome de linha de _NOMES_ALTERNATIVOS foi de fato usado
