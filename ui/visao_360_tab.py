@@ -107,7 +107,7 @@ from streamlit.errors import (
 )
 
 import config
-from data.coordenador_central import premissas_automaticas, valuation_setorial
+from data.coordenador_central import indicadores_setoriais, premissas_automaticas, valuation_setorial
 from data.coordenador_central.persistencia import listar_analises_por_ticker, obter_analise
 from data.market_makers import contexto_ticker
 from data.prices import obter_cotacao, obter_fundamentos_avancados, obter_indicadores
@@ -1460,6 +1460,78 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
            "interpretação típica do indicador é diferente pra uma instituição financeira (ativos muito "
            "maiores que a receita operacional), mas o número não é bloqueado."),
     ]
+
+    # Contexto setorial (Fase 3, M6, 2026-12-15) - categoria extra, só
+    # quando o Comitê já classificou este ticker como Commodities ou
+    # Varejo (ver data/coordenador_central/indicadores_setoriais.py).
+    # Tecnologia é DELIBERADAMENTE deixada de fora daqui: o CAGR de
+    # receita já aparece acima, na categoria "Crescimento", com o
+    # intervalo real de anos no rótulo - uma 2a tile idêntica só
+    # duplicaria o mesmo número sem adicionar leitura nova (decisão
+    # documentada na missão, ver PR). Nenhum cálculo novo acontece
+    # aqui - só formata o que `contexto_setorial` já trouxe pronto.
+    contexto_setorial = (consolidado or {}).get("contexto_setorial") or {}
+    setor_contexto = contexto_setorial.get("setor_contexto")
+    if setor_contexto in ("COMMODITY", "VAREJO"):
+        indicadores_setor = contexto_setorial.get("indicadores") or {}
+        itens_setor = []
+        notas_extra = []
+
+        if setor_contexto == "COMMODITY":
+            margem_info = indicadores_setor.get("margem_ebitda_historica") or {}
+            if margem_info.get("disponivel"):
+                anos_margem = margem_info.get("anos") or []
+                itens_setor.append((
+                    "MARGEM EBITDA (ÚLTIMO EXERCÍCIO)", num(margem_info.get("atual_pct"), sufixo="%"),
+                    f"yfinance · anual · {anos_margem[0]}" if anos_margem else "yfinance · anual",
+                ))
+                itens_setor.append((
+                    "MÉDIA HISTÓRICA MARGEM EBITDA", num(margem_info.get("media_historica_pct"), sufixo="%"),
+                    f"{max(len(anos_margem) - 1, 0)} exercício(s) anterior(es)" if len(anos_margem) > 1 else None,
+                ))
+                situacao_rotulo = {
+                    "ACIMA_DA_MEDIA_HISTORICA": "acima da média histórica",
+                    "ABAIXO_DA_MEDIA_HISTORICA": "abaixo da média histórica",
+                    "PROXIMA_DA_MEDIA_HISTORICA": "próxima da média histórica",
+                }.get(margem_info.get("situacao_vs_media_historica"))
+                if situacao_rotulo:
+                    notas_extra.append(
+                        f"Margem EBITDA do último exercício está {situacao_rotulo} "
+                        f"(diferença de pelo menos {indicadores_setoriais.LIMIAR_MARGEM_VS_MEDIA_PP:.0f} p.p. "
+                        "pra sair de \"próxima\" — referência de contexto, não um sinal de ciclo de "
+                        "matéria-prima de verdade)."
+                    )
+            else:
+                itens_setor.append(("MARGEM EBITDA (ÚLTIMO EXERCÍCIO)", None, margem_info.get("motivo")))
+                itens_setor.append(("MÉDIA HISTÓRICA MARGEM EBITDA", None, margem_info.get("motivo")))
+        else:  # VAREJO
+            itens_setor.append((
+                "GIRO DE ATIVOS (CONTEXTO SETORIAL)", num(indicadores_setor.get("giro_ativos"), casas=2, sufixo="x"),
+                "yfinance · anual · varejo é intensivo em giro, não em margem",
+            ))
+
+        roic_info = indicadores_setor.get("roic_historico") or {}
+        serie_roic = roic_info.get("serie_pct") or []
+        if roic_info.get("disponivel") and serie_roic:
+            tendencia_rotulo = {
+                "RECUPERACAO": "em recuperação (subindo)",
+                "DETERIORACAO": "em deterioração (caindo)",
+                "ESTABILIDADE": "estável",
+            }.get(roic_info.get("tendencia")) or "sem tendência suficiente nesta janela"
+            itens_setor.append((
+                "ROIC TRIMESTRAL (ÚLTIMO PERÍODO)", num(serie_roic[-1], sufixo="%"),
+                f"CVM · não anualizado · tendência: {tendencia_rotulo}",
+            ))
+        else:
+            itens_setor.append(("ROIC TRIMESTRAL (ÚLTIMO PERÍODO)", None, roic_info.get("motivo")))
+
+        lacunas_setor = " ".join(contexto_setorial.get("lacunas_documentadas") or [])
+        nota_setor = " ".join(notas_extra + ([lacunas_setor] if lacunas_setor else []))
+        categorias.append((
+            f"Contexto setorial · {'Commodities' if setor_contexto == 'COMMODITY' else 'Varejo'}",
+            itens_setor, nota_setor or "Indicadores adicionais pra qualificar a confiança do resultado "
+                                        "neste setor - nunca um ajuste do preço-alvo em si.",
+        ))
 
     for titulo, itens, nota_fonte in categorias:
         n_disponiveis = sum(1 for _, valor, _ in itens if valor)
