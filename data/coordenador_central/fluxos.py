@@ -21,6 +21,7 @@ import config
 from data import market_researcher
 from data.coordenador_central import consolidacao, executor, persistencia, premissas_automaticas
 from data.coordenador_central import premissas_operacional as premissas_operacional_automatico
+from data.coordenador_central import qualidade_contabil
 from data.coordenador_central import sintese_ia as sintese_ia_comite
 from data.coordenador_central.dcf_operacional import calcular_dcf_operacional
 
@@ -347,11 +348,37 @@ def _anexar_dcf_operacional(consolidado: dict, resultados: dict, ticker: str) ->
             divergencia_pct = (resultado["preco_alvo"] / preco_alvo_agregado - 1) * 100
         resultado["preco_alvo_motor_agregado"] = preco_alvo_agregado
         resultado["divergencia_vs_motor_agregado_pct"] = divergencia_pct
+        resultado["alertas_qualidade"] = _alertas_qualidade_contabil(ticker)
         consolidado["dcf_operacional"] = resultado
         _anexar_comparacao_research_dcf(consolidado, premissas_op, ticker)
     except Exception as exc:
         print(f"[fluxos] _anexar_dcf_operacional: falha inesperada: {exc!r}")
         consolidado["dcf_operacional"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
+
+
+def _alertas_qualidade_contabil(ticker: str) -> list:
+    """Camada ADITIVA (Fase 3, módulo M2, 2026-12-15 - framework de red
+    flags de qualidade contábil, ver data/coordenador_central/
+    qualidade_contabil.py): roda os 3 red flags reais (divergência
+    lucro×caixa, cobertura de juros deteriorando, CAPEX estrutural alto)
+    e devolve só a LISTA de alertas (nunca o dict inteiro de
+    diagnóstico) - pensado pra ser anexado direto a
+    `resultado['alertas_qualidade']`, sempre uma lista (vazia quando
+    nenhum padrão disparou ou quando o histórico necessário não está
+    disponível). `calcular_alertas_qualidade` já busca `obter_
+    historico_financeiro_anual` por conta própria (cacheada por
+    data/prices.py, mesmo TTL de _TTL_INDICADORES) - zero chamada de
+    rede garantidamente nova além da que `_anexar_dcf_operacional` já
+    fez acima pra montar `premissas_op` (mesmo ticker, mesmo cache).
+    Nunca lança exceção nem propaga pra `_anexar_dcf_operacional` - os
+    red flags são informativos, uma falha aqui nunca deve derrubar o
+    resultado do DCF em si."""
+    try:
+        resultado = qualidade_contabil.calcular_alertas_qualidade(ticker)
+        return resultado.get("alertas") or []
+    except Exception as exc:
+        print(f"[fluxos] _alertas_qualidade_contabil: falha inesperada: {exc!r}")
+        return []
 
 
 def _anexar_comparacao_research_dcf(consolidado: dict, premissas_op: dict, ticker: str) -> None:
