@@ -6,6 +6,7 @@ from data.coordenador_central.dcf_operacional import (
     calcular_dcf_operacional,
     calcular_sensibilidade_capex_crescimento_dcf_operacional,
     calcular_sensibilidade_dcf_operacional,
+    resolver_margem_ebit_implicita,
 )
 
 
@@ -313,3 +314,78 @@ def test_sensibilidade_capex_crescimento_rail3_real_confirma_capex_deprime_preco
     precos_ordenados = [precos_por_delta_capex[d] for d in deltas_ordenados]
     # CAPEX crescente (linhas em ordem) -> preço-alvo estritamente decrescente.
     assert all(precos_ordenados[i] > precos_ordenados[i + 1] for i in range(len(precos_ordenados) - 1))
+
+
+# ============================================================================
+# resolver_margem_ebit_implicita (Fase 3, módulo M4 - reverse DCF sobre o
+# motor operacional) - testes puros, zero rede.
+# ============================================================================
+
+def test_reverse_dcf_operacional_acha_delta_margem_que_reproduz_preco_sintetico():
+    premissas = _premissas()
+    margem_mais_5pp = [x + 0.05 for x in premissas["margem_ebit"]]
+    preco_sintetico = calcular_dcf_operacional({**premissas, "margem_ebit": margem_mais_5pp})["preco_alvo"]
+
+    resultado = resolver_margem_ebit_implicita(premissas, preco_sintetico)
+
+    assert resultado["disponivel"] is True
+    assert resultado["delta_margem_ebit_implicito_pp"] == pytest.approx(5.0, abs=1e-2)
+    # Round-trip: recalcular com o delta encontrado tem que bater com o
+    # preço de mercado usado como alvo (prova de convergência da bisseção).
+    assert resultado["preco_alvo_round_trip"] == pytest.approx(preco_sintetico, rel=1e-4)
+    assert abs(resultado["diferenca_round_trip_pct"]) < 0.01
+    assert resultado["margem_ebit_implicita_vetor"] == pytest.approx(margem_mais_5pp, abs=1e-3)
+
+
+def test_reverse_dcf_operacional_sem_solucao_quando_guard_bloqueia_toda_a_faixa():
+    # Mesmos vetores sintéticos da investigação real RAIL3 (ver teste de
+    # sensibilidade CAPEX x crescimento acima), com dívida líquida real
+    # (alta) - o guard de patrimônio negativo bloqueia o cálculo em TODO o
+    # intervalo plausível de margem testado (nem +50pp de margem EBIT
+    # sustenta o patrimônio positivo contra essa dívida) - resultado
+    # VÁLIDO (achado real sobre a estrutura de capital), não um erro.
+    base = _premissas(
+        margem_ebit=[0.3135] * 5,
+        capex_sobre_receita=[0.3657] * 5,
+        da_sobre_receita=[0.1821] * 5,
+        capital_giro_sobre_receita_incremental=[0.3870] * 5,
+        aliquota_impostos=0.2731,
+        wacc=0.19,
+        g_terminal=0.069,
+        divida_liquida=40_000_000_000.0,
+        receita_base=9_000_000_000.0,
+        acoes=1_460_000_000.0,
+    )
+    resultado = resolver_margem_ebit_implicita(base, preco_mercado=20.0)
+
+    assert resultado["disponivel"] is False
+    assert resultado["tipo_resultado"] == "SEM_SOLUCAO_GUARD_PATRIMONIO_NEGATIVO"
+    assert resultado["delta_margem_ebit_implicito_pp"] is None
+
+
+def test_reverse_dcf_operacional_sem_solucao_quando_preco_acima_do_teto_plausivel():
+    premissas = _premissas()
+    preco_no_teto = calcular_dcf_operacional(
+        {**premissas, "margem_ebit": [x + 0.50 for x in premissas["margem_ebit"]]}
+    )["preco_alvo"]
+    resultado = resolver_margem_ebit_implicita(premissas, preco_no_teto * 10, delta_max_pp=50.0)
+
+    assert resultado["disponivel"] is False
+    assert resultado["tipo_resultado"] == "SEM_SOLUCAO_ACIMA_DO_TETO_PLAUSIVEL"
+
+
+def test_reverse_dcf_operacional_recusa_quando_motor_ja_bloqueado():
+    resultado = resolver_margem_ebit_implicita({"motivo_bloqueio": "instituição financeira"}, 20.0)
+    assert resultado["disponivel"] is False
+    assert "bloqueado" in resultado["motivo"]
+
+
+def test_reverse_dcf_operacional_recusa_premissas_sem_margem_ebit():
+    resultado = resolver_margem_ebit_implicita({"wacc": 0.12}, 20.0)
+    assert resultado["disponivel"] is False
+    assert resultado["delta_margem_ebit_implicito_pp"] is None
+
+
+def test_reverse_dcf_operacional_recusa_preco_mercado_invalido():
+    assert resolver_margem_ebit_implicita(_premissas(), 0.0)["disponivel"] is False
+    assert resolver_margem_ebit_implicita(_premissas(), None)["disponivel"] is False
