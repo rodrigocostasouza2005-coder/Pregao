@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from data.coordenador_central import premissas_automaticas as pa
 from data.coordenador_central import premissas_operacional as po
-from data.coordenador_central.dcf_operacional import calcular_dcf_operacional
+from data.coordenador_central.dcf_operacional import calcular_dcf_operacional, resolver_margem_ebit_implicita
 
 _CURVA_PRE_FAKE = pd.DataFrame({
     "dias_uteis": [21, 252, 1260, 2520],
@@ -400,6 +400,58 @@ def test_wacc_completo_nao_afeta_guard_de_patrimonio_negativo_preexistente():
     resultado = calcular_dcf_operacional(premissas_op, preco_atual=fundamentos["preco"])
     assert resultado["disponivel"] is False
     assert resultado["tipo_bloqueio"] == pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+
+
+# ============================================================
+# Gap de teste achado na auditoria independente da PR #457 (2026-12-15):
+# nenhum teste existente exercitava resolver_margem_ebit_implicita (M4)
+# em cima de um premissas_op com WACC COMPLETO via Kd implícito (M1) -
+# cada peça era testada isoladamente (M1: wacc completo < ke_puro; M4:
+# reverse lê p['wacc']), mas nunca a composição ponta a ponta pra uma
+# empresa alavancada real. resolver_margem_ebit_implicita nunca lê
+# 'ke_puro' (só 'wacc', repassado por dict(p) em _preco_em_delta_margem)
+# - mas sem este teste, um refactor futuro que renomeasse/trocasse a
+# chave usada por montar_premissas_dcf_operacional não seria pego por
+# nenhum teste de regressão deste módulo.
+# ============================================================
+
+def test_reverse_operacional_usa_wacc_completo_do_m1_nao_ke_puro():
+    """Empresa alavancada (fixture _FUNDAMENTOS_ALAVANCADA, mesmo padrão
+    RAIL3-like dos testes de WACC completo acima): monta premissas_op
+    reais (WACC completo < Ke puro, confirmado por
+    test_wacc_completo_fica_abaixo_do_ke_puro_para_empresa_alavancada).
+    Gera um preço de mercado sintético com o motor operacional
+    descontado ao WACC completo (premissas_op tal como está) e confirma
+    que resolver_margem_ebit_implicita reproduz delta≈0 - ou seja, usa de
+    fato a MESMA taxa de desconto (completa) que gerou o preço, não uma
+    Ke puro desatualizada. Prova por contraste: resolver com uma cópia
+    das premissas em que 'wacc' foi trocado pelo Ke puro (mesmo dict,
+    só essa chave diferente) sobre o MESMO preço-alvo exige um delta de
+    margem POSITIVO e claramente diferente de zero (desconto maior =>
+    preço-alvo menor no mesmo delta => precisa de mais margem pra
+    alcançar o mesmo preço) - confirma que as duas taxas levam a
+    respostas diferentes, logo o resultado com premissas_op reais não é
+    uma coincidência numérica."""
+    ke = 0.1998
+    premissas_dcf = _premissas_dcf_mock(wacc=ke, g_terminal=0.0690, acoes=1_748_536_297.0)
+    with patch.object(po.prices, "obter_historico_financeiro_anual", return_value=_HISTORICO_RADL3), \
+         patch.object(po.prices, "obter_fundamentos_avancados",
+                      return_value={"interest_expense": -950_000_000.0}):
+        premissas_op = po.montar_premissas_dcf_operacional("RAIL3", _FUNDAMENTOS_ALAVANCADA, premissas_dcf)
+    assert premissas_op["motivo_bloqueio"] is None
+    assert premissas_op["metodo_wacc"] == "WACC_KD_IMPLICITO_YFINANCE"
+    assert premissas_op["wacc"] < premissas_op["ke_puro"]
+
+    preco_sintetico = calcular_dcf_operacional(premissas_op)["preco_alvo"]
+
+    resultado_wacc_completo = resolver_margem_ebit_implicita(premissas_op, preco_sintetico)
+    assert resultado_wacc_completo["disponivel"] is True
+    assert resultado_wacc_completo["delta_margem_ebit_implicito_pp"] == pytest.approx(0.0, abs=1e-2)
+
+    premissas_op_com_ke_puro = dict(premissas_op, wacc=premissas_op["ke_puro"])
+    resultado_ke_puro = resolver_margem_ebit_implicita(premissas_op_com_ke_puro, preco_sintetico)
+    assert resultado_ke_puro["disponivel"] is True
+    assert resultado_ke_puro["delta_margem_ebit_implicito_pp"] > 1.0  # claramente != 0, prova do contraste
 
 
 # ============================================================
