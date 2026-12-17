@@ -547,3 +547,42 @@ def salvar_registro_imagem(chave_img: str, link_principal: str, registro: dict) 
     except Exception as e:
         print(f"[ia_cache] salvar_registro_imagem({chave_img[:12]}...) falhou: {type(e).__name__}")
         return False
+
+
+# --- Estagio POS-NARRATIVO do resumo de RESEARCH (2026-12-17) --------------
+# Causa raiz confirmada (investigacao desta missao, continuacao de
+# docs/auditoria-fase3-integrada-m3-research-premissas-vazio-20261216.md):
+# data/research/resumir.py:obter_resumo cacheava as 4 chamadas Groq de UMA
+# geracao (resumo narrativo, dados estruturados preco-alvo/recomendacao,
+# extracao de premissas/projecoes/riscos, gate de verificacao de citacoes)
+# como uma SO' unidade, so' nesta chave_research. obter_resumo_com_cache
+# (acima) so' olha o campo de topo 'resumo' pra decidir se persiste como
+# 'concluido' - se o resumo narrativo tinha sucesso mas QUALQUER chamada
+# POSTERIOR batia em cota, a linha inteira virava 'concluido' aqui, e
+# _gerar_resumo (o UNICO lugar que de fato re-tenta) nunca era re-invocado
+# pra esse link: as etapas posteriores ficavam vazias PRA SEMPRE, mesmo
+# com research_premissas (ver data/research/store.py:_linha_vazia_por_cota,
+# PR #459) ja' marcando o link como pendente de nova tentativa - aquela
+# correcao nunca tinha chance de rodar, porque nada re-chamava
+# _gerar_resumo.
+#
+# Mesmo padrao ja' usado acima pra chave_imagem_news/ORIGEM_IMAGEM_NEWS: um
+# SEGUNDO registro, na MESMA tabela, pra um estagio INDEPENDENTE do mesmo
+# documento - chave derivada da chave do resumo (mesma identidade de
+# documento), status proprio. Nunca toca na linha da etapa 1 (resumo
+# narrativo, que continua seguindo exatamente as regras de sempre via
+# obter_resumo_com_cache) - uma falha de cota nas etapas posteriores nunca
+# mais bloqueia nem derruba o resumo narrativo ja' bem sucedido, e uma
+# proxima tentativa reprocessa SO' as etapas posteriores (nunca re-chama a
+# IA pro resumo narrativo, ja' cacheado) - ver
+# data/research/resumir.py:obter_resumo/_gerar_pos_narrativa.
+ORIGEM_RESEARCH_POS_NARRATIVA = "research_pos_narrativa"
+
+
+def chave_research_pos_narrativa(link: str) -> str:
+    """Chave do registro do estagio POS-NARRATIVO (dados estruturados
+    preco-alvo/recomendacao + extracao de premissas/projecoes/riscos +
+    gate de verificacao de citacoes) de UM relatorio/live de Research -
+    derivada de chave_research(link) (mesma identidade de documento),
+    mesmo padrao de chave_imagem_news (derivada da chave do resumo)."""
+    return hashlib.sha256(f"research_pos_narrativa:{chave_research(link)}".encode("utf-8")).hexdigest()
