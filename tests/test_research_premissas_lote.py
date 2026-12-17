@@ -92,6 +92,43 @@ def test_selecionar_pendentes_exclui_links_ja_com_premissas():
     assert stats["pendentes_total"] == 1
 
 
+# ------------------------------------------------------------
+# Regressao 2026-12-17 (auditoria m3-research-premissas-vazio secao 3):
+# _selecionar_pendentes so' CONSOME o conjunto devolvido por
+# store.listar_links_premissas_existentes - a distincao "linha rica" vs
+# "linha esvaziada por cota" vive em store.py (ver
+# tests/test_research_store_premissas_lote.py pro detalhe da logica).
+# Os testes abaixo confirmam que o JOB reage corretamente aos 2 formatos
+# desse conjunto (com e sem o link esvaziado por cota incluso), sem
+# reimplementar nem contornar a distincao.
+# ------------------------------------------------------------
+
+def test_selecionar_pendentes_trata_link_com_linha_rica_como_feito():
+    # (a) link com linha rica/verificada: store ja' devolve esse link
+    # DENTRO do conjunto "existentes" (porque _linha_vazia_por_cota ->
+    # False pra conteudo real) - o job precisa continuar excluindo,
+    # nunca reprocessar um link ja' verificado de verdade.
+    itens = [_item("https://x/rica"), _item("https://x/pendente")]
+    with patch.object(job.store, "listar_itens_por_tipo", return_value=itens), \
+         patch.object(job.store, "listar_links_premissas_existentes", return_value={"https://x/rica"}):
+        selecionados, stats = job._selecionar_pendentes(10)
+    assert [it["link"] for it in selecionados] == ["https://x/pendente"]
+    assert stats["com_premissas_ja"] == 1
+
+
+def test_selecionar_pendentes_volta_a_selecionar_link_esvaziado_por_cota():
+    # (b) link com linha esvaziada por cota: store (apos a correcao) NAO
+    # inclui mais esse link no conjunto "existentes" - o job precisa
+    # voltar a selecionar esse link pra reprocessamento, como se
+    # nenhuma linha existisse ainda pra ele.
+    itens = [_item("https://x/vazia-por-cota"), _item("https://x/ja-rica")]
+    with patch.object(job.store, "listar_itens_por_tipo", return_value=itens), \
+         patch.object(job.store, "listar_links_premissas_existentes", return_value={"https://x/ja-rica"}):
+        selecionados, stats = job._selecionar_pendentes(10)
+    assert [it["link"] for it in selecionados] == ["https://x/vazia-por-cota"]
+    assert stats["pendentes_total"] == 1
+
+
 def test_selecionar_pendentes_prioriza_universo_coberto_depois_mais_recente():
     itens = [
         _item("https://x/fora-novo", tickers=["XPTO3"], data="2026-12-10"),

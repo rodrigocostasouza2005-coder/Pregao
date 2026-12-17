@@ -98,3 +98,113 @@ def test_listar_links_premissas_existentes_excecao_devolve_none():
     consulta.execute.side_effect = Exception("falha de rede")
     with patch.object(store_mod, "obter_cliente", return_value=cliente):
         assert store_mod.listar_links_premissas_existentes() is None
+
+
+def test_listar_links_premissas_existentes_consulta_colunas_de_conteudo():
+    """Correcao 2026-12-17 (auditoria m3-research-premissas-vazio): a
+    consulta agora precisa trazer premissas/projecoes/riscos (nao so'
+    'link') pra poder distinguir linha rica de linha esvaziada por
+    cota - ver _linha_vazia_por_cota."""
+    cliente = MagicMock()
+    consulta = cliente.table.return_value.select.return_value.range.return_value
+    consulta.execute.return_value = _Resposta([])
+    with patch.object(store_mod, "obter_cliente", return_value=cliente):
+        store_mod.listar_links_premissas_existentes()
+    cliente.table.return_value.select.assert_called_with("link,premissas,projecoes,riscos")
+
+
+# ============================================================
+# _linha_vazia_por_cota / listar_links_premissas_existentes -
+# distincao rica vs esvaziada por cota (auditoria 2026-12-16, correcao
+# 2026-12-17: ver docs/auditoria-fase3-integrada-m3-research-premissas-
+# vazio-20261216.md secao 3 - uma linha esvaziada pelo gate de
+# verificacao batendo em cota nunca pode ficar marcada como "concluida"
+# pra sempre).
+# ============================================================
+
+_MOTIVO_COTA = "verificacao por IA indisponivel nesta geracao (cota) - nunca persiste sem gate"
+
+
+def _linha(link, premissas=None, projecoes=None, riscos=None):
+    return {"link": link, "premissas": premissas or [], "projecoes": projecoes or {}, "riscos": riscos or []}
+
+
+def test_linha_vazia_por_cota_false_quando_ha_conteudo_real_em_premissas():
+    # (a) link com linha RICA (pelo menos 1 premissa verificada de
+    # verdade) - nunca tratado como vazio, mesmo que o '_gate' exista e
+    # tenha outras entradas rejeitadas por cota ao lado da verificada.
+    linha = _linha(
+        "https://x/rica", premissas=["expansao de capacidade conclui em 2027"],
+        projecoes={"_gate": {
+            "premissas": [{"texto": "expansao de capacidade conclui em 2027", "status": "VERIFICADA", "motivo": None, "citacao": "..."}],
+            "projecoes": {}, "riscos": [],
+        }},
+    )
+    assert store_mod._linha_vazia_por_cota(linha) is False
+
+
+def test_linha_vazia_por_cota_false_quando_ha_conteudo_real_em_projecoes_ou_riscos():
+    assert store_mod._linha_vazia_por_cota(_linha("https://x/p", projecoes={"receita": "cresce 10% em 2026"})) is False
+    assert store_mod._linha_vazia_por_cota(_linha("https://x/r", riscos=["alta de insumos pode comprimir margem"])) is False
+
+
+def test_linha_vazia_por_cota_true_quando_gate_rejeitou_tudo_por_cota():
+    # (b) link com linha esvaziada por cota - TODAS as afirmacoes
+    # submetidas ao gate foram rejeitadas pelo motivo exato de falha
+    # temporaria de verificacao (nao por conteudo real) - deve voltar a
+    # ser tratado como pendente.
+    linha = _linha(
+        "https://x/vazia-cota",
+        projecoes={"_gate": {
+            "premissas": [{"texto": "p1", "status": "NAO_SUSTENTADA", "motivo": _MOTIVO_COTA, "citacao": None}],
+            "projecoes": {"receita": {"texto": "proj1", "status": "NAO_SUSTENTADA", "motivo": _MOTIVO_COTA, "citacao": None}},
+            "riscos": [{"texto": "r1", "status": "NAO_SUSTENTADA", "motivo": _MOTIVO_COTA, "citacao": None}],
+        }},
+    )
+    assert store_mod._linha_vazia_por_cota(linha) is True
+
+
+def test_linha_vazia_por_cota_false_quando_gate_nunca_rodou():
+    # (c) comportamento existente preservado: linha sem nenhuma
+    # premissa/projecao/risco extraido (ex: ACOES so' com preco_alvo/
+    # recomendacao, ou LIVE sem estrutura) nunca teve '_gate' - sem
+    # sinal confiavel de cota, continua tratada como concluida, igual a
+    # antes desta correcao.
+    assert store_mod._linha_vazia_por_cota(_linha("https://x/sem-gate")) is False
+
+
+def test_linha_vazia_por_cota_false_quando_pelo_menos_uma_rejeicao_e_de_conteudo_real():
+    # rejeicao REAL (citacao fabricada) ao lado de uma rejeicao por cota -
+    # nunca reabre so' porque PARTE do motivo foi cota; uma rejeicao de
+    # conteudo genuina já encontrada não pode virar reprocessamento
+    # infinito.
+    linha = _linha(
+        "https://x/mista",
+        projecoes={"_gate": {
+            "premissas": [
+                {"texto": "p1", "status": "NAO_SUSTENTADA", "motivo": _MOTIVO_COTA, "citacao": None},
+                {
+                    "texto": "p2", "status": "NAO_SUSTENTADA", "citacao": None,
+                    "motivo": 'a citação apontada pela verificação por IA não existe literalmente no texto-fonte (citação fabricada)',
+                },
+            ],
+            "projecoes": {}, "riscos": [],
+        }},
+    )
+    assert store_mod._linha_vazia_por_cota(linha) is False
+
+
+def test_listar_links_premissas_existentes_exclui_link_esvaziado_por_cota():
+    linhas = [
+        _linha("https://x/rica", premissas=["p real"]),
+        _linha("https://x/vazia-cota", projecoes={"_gate": {
+            "premissas": [{"texto": "p1", "status": "NAO_SUSTENTADA", "motivo": _MOTIVO_COTA, "citacao": None}],
+            "projecoes": {}, "riscos": [],
+        }}),
+    ]
+    cliente = MagicMock()
+    consulta = cliente.table.return_value.select.return_value.range.return_value
+    consulta.execute.return_value = _Resposta(linhas)
+    with patch.object(store_mod, "obter_cliente", return_value=cliente):
+        resultado = store_mod.listar_links_premissas_existentes()
+    assert resultado == {"https://x/rica"}
