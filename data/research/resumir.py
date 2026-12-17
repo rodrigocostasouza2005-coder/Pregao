@@ -452,6 +452,33 @@ def _extrair_dados_estruturados(
     Retorna (preco_alvo: float|None, recomendacao: str|None) - None pros
     dois se as duas chamadas falharem ou nada for identificado (nunca
     inventa)."""
+    preco_alvo, recomendacao, _motivo_falha = _extrair_dados_estruturados_raw(
+        texto, titulo, chave, modelo, modelo_fallback, pular_principal=pular_principal,
+    )
+    return preco_alvo, recomendacao
+
+
+def _extrair_dados_estruturados_raw(
+    texto: str, titulo: str, chave: str, modelo: str, modelo_fallback: str,
+    pular_principal: bool = False,
+) -> tuple:
+    """Implementacao real de _extrair_dados_estruturados (ver docstring
+    la' pro resto do contrato) - expoe TAMBEM `motivo_falha` (None/'cota'/
+    'indisponivel'), que o wrapper publico descarta de proposito (os 2
+    chamadores de sempre - resumir_com_groq - nunca precisaram dessa
+    distincao: uma geracao de 1 passada so' persistia o que desse, sem
+    retentativa).
+
+    Correcao de cache 2026-12-17 (ver data/ia_cache.py:
+    chave_research_pos_narrativa): uma retentativa ISOLADA do estagio
+    pos-narrativo (data/research/resumir.py:_gerar_pos_narrativa) precisa
+    saber se preco_alvo/recomendacao None significam 'tentou e nao achou
+    nada no documento' (resultado LEGITIMO, nunca mais reprocessado) ou
+    'falha TECNICA' (cota/indisponibilidade - precisa ficar pendente pra
+    tentar de novo). `conteudo is None` SO' acontece no 2o caso - se o
+    modelo respondeu "NAO_IDENTIFICADO" o conteudo nunca e' None (so' o
+    campo parseado fica None), entao esse sinal e' deterministico e nunca
+    inventado."""
     conteudo, motivo, _ = _chamar_groq_com_fallback(
         chave, modelo, modelo_fallback,
         [
@@ -462,7 +489,7 @@ def _extrair_dados_estruturados(
         pular_principal=pular_principal,
     )
     if conteudo is None:
-        return None, None
+        return None, None, motivo
 
     preco_alvo = None
     m_preco = re.search(r"PRECO_ALVO:\s*([^\n]+)", conteudo, re.IGNORECASE)
@@ -482,7 +509,7 @@ def _extrair_dados_estruturados(
         if valor and "NAO_IDENTIFICADO" not in valor.upper() and "NÃO_IDENTIFICADO" not in valor.upper():
             recomendacao = valor.upper()
 
-    return preco_alvo, recomendacao
+    return preco_alvo, recomendacao, None
 
 
 def _extrair_premissas_projecoes(
@@ -507,6 +534,25 @@ def _extrair_premissas_projecoes(
     Retorna (tipo_documento: str|None, premissas: list[str], projecoes:
     dict, riscos: list[str]) - tudo vazio/None se as duas chamadas
     falharem ou nada for identificado (nunca inventa)."""
+    tipo_documento, premissas, projecoes, riscos, _motivo_falha = _extrair_premissas_projecoes_raw(
+        texto, titulo, chave, modelo, modelo_fallback, pular_principal=pular_principal,
+    )
+    return tipo_documento, premissas, projecoes, riscos
+
+
+def _extrair_premissas_projecoes_raw(
+    texto: str, titulo: str, chave: str, modelo: str, modelo_fallback: str,
+    pular_principal: bool = False,
+) -> tuple:
+    """Implementacao real de _extrair_premissas_projecoes (ver docstring
+    la' pro resto do contrato) - expoe TAMBEM `motivo_falha` (None/'cota'/
+    'indisponivel'), mesmo racional de _extrair_dados_estruturados_raw
+    (ver docstring la'): distingue 'nao achou nada no documento'
+    (resultado legitimo) de 'falha TECNICA' (precisa retentativa) - usado
+    so' por data/research/resumir.py:_gerar_pos_narrativa (correcao de
+    cache 2026-12-17, ver data/ia_cache.py:chave_research_pos_narrativa).
+    `conteudo is None` SO' acontece no 2o caso, mesmo sinal deterministico
+    explicado la'."""
     conteudo, motivo, _ = _chamar_groq_com_fallback(
         chave, modelo, modelo_fallback,
         [
@@ -517,7 +563,7 @@ def _extrair_premissas_projecoes(
         pular_principal=pular_principal,
     )
     if conteudo is None:
-        return None, [], {}, []
+        return None, [], {}, [], motivo
 
     def _campo(nome: str) -> str | None:
         m = re.search(rf"{nome}:\s*([^\n]+)", conteudo, re.IGNORECASE)
@@ -552,7 +598,7 @@ def _extrair_premissas_projecoes(
         if valor:
             projecoes[chave_projecao] = valor
 
-    return tipo_documento, premissas, projecoes, riscos
+    return tipo_documento, premissas, projecoes, riscos, None
 
 
 _PROMPT_EXTRACAO_CHUNK = (
@@ -1057,22 +1103,71 @@ def resumir_com_groq(texto: str, titulo: str, casa: str = "", tipo: str = "") ->
         # _extrair_dados_estruturados/_extrair_premissas_projecoes): o
         # TPM (limite por minuto) e' por MODELO, a 2a/3a chamada da mesma
         # geracao pode esgotar o principal mesmo quando a 1a nao esgotou.
-        preco_alvo, recomendacao = _extrair_dados_estruturados(
+        preco_alvo, recomendacao, motivo_dados = _extrair_dados_estruturados_raw(
             texto, titulo, chave, modelo, modelo_fallback, pular_principal=usou_fallback,
         )
         dados_estruturados["preco_alvo"] = preco_alvo
         dados_estruturados["recomendacao"] = recomendacao
         # biblioteca permanente (ver _gerar_resumo/store.salvar_premissas) -
         # mesmo texto/escopo da chamada acima, so' mais uma chamada leve.
-        tipo_documento, premissas, projecoes, riscos = _extrair_premissas_projecoes(
+        tipo_documento, premissas, projecoes, riscos, motivo_premissas = _extrair_premissas_projecoes_raw(
             texto, titulo, chave, modelo, modelo_fallback, pular_principal=usou_fallback,
         )
         dados_estruturados["tipo_documento"] = tipo_documento
         dados_estruturados["premissas"] = premissas
         dados_estruturados["projecoes"] = projecoes
         dados_estruturados["riscos"] = riscos
+        # Estagio POS-NARRATIVO (correcao de cache 2026-12-17, ver
+        # data/ia_cache.py:chave_research_pos_narrativa e
+        # _gerar_resumo/_gerar_pos_narrativa abaixo): sinaliza se ALGUMA
+        # destas 2 chamadas falhou por motivo TECNICO (cota/
+        # indisponibilidade) - nunca por "nada identificado no
+        # documento", que e' um resultado LEGITIMO e nunca deve forcar
+        # retentativa. So' usado por _gerar_resumo pra decidir se o
+        # estagio pos-narrativo desta geracao pode ser cacheado como
+        # definitivo ou precisa ficar pendente pra uma retentativa futura.
+        dados_estruturados["pos_narrativa_falhou_tecnicamente"] = bool(motivo_dados or motivo_premissas)
 
     return _normalizar_formatacao(conteudo), None, dados_estruturados
+
+
+# Texto literal duplicado de proposito (mesmo padrao ja' usado neste
+# repositorio pra sinais de erro, ver data/research/store.py:
+# _SINAIS_TABELA_AUSENTE pro racional de duplicar em vez de importar entre
+# modulos) - e' o MESMO texto gravado em verificar_e_filtrar_premissas
+# abaixo (motivo de rejeicao quando o gate M3 bate em cota nos 2 modelos)
+# e ja' usado por store.py:_MARCADOR_GATE_INDISPONIVEL_POR_COTA pra
+# reconhecer essa mesma condicao do lado da leitura.
+_MARCADOR_GATE_INDISPONIVEL_POR_COTA = "verificacao por ia indisponivel"
+
+
+def _gate_falhou_por_cota(gate_detalhe: dict) -> bool:
+    """True SO' se o gate de verificar_e_filtrar_premissas rodou (havia
+    pelo menos 1 item pra verificar) e TODOS os itens foram rejeitados
+    pelo motivo exato de falha TECNICA (cota/indisponibilidade dos 2
+    modelos), nunca por rejeicao de conteudo real (citacao fabricada,
+    numero/indicador errado) - mesma logica de
+    store.py:_linha_vazia_por_cota, duplicada de proposito aqui (nao
+    importada - resumir.py nao depende de store.py pra decisao de
+    controle, so' pra persistencia).
+
+    Usado so' por _gerar_resumo/_gerar_pos_narrativa (correcao de cache
+    2026-12-17, ver data/ia_cache.py:chave_research_pos_narrativa) pra
+    decidir se o ESTAGIO POS-NARRATIVO desta geracao pode ser cacheado
+    como definitivo (gate rejeitou de verdade, ou nem rodou) ou precisa
+    ficar pendente pra uma retentativa futura reprocessar so' o gate.
+    False (nunca bloqueia retentativa por engano) em qualquer ambiguidade:
+    gate nao rodou (sem itens), ou PELO MENOS UM item foi classificado por
+    um motivo que nao e' cota."""
+    entradas = list(gate_detalhe.get("premissas") or [])
+    entradas.extend((gate_detalhe.get("projecoes") or {}).values())
+    entradas.extend(gate_detalhe.get("riscos") or [])
+    if not entradas:
+        return False
+    return all(
+        isinstance(e, dict) and _MARCADOR_GATE_INDISPONIVEL_POR_COTA in (e.get("motivo") or "").lower()
+        for e in entradas
+    )
 
 
 def _gerar_resumo(
@@ -1157,6 +1252,14 @@ def _gerar_resumo(
     # _PROMPT_DADOS_ESTRUTURADOS, extraido por uma chamada separada).
     gate_detalhe = {"premissas": [], "projecoes": {}, "riscos": []}
     gate_executou = bool(premissas or projecoes or riscos)
+    # Estagio POS-NARRATIVO (correcao de cache 2026-12-17, ver
+    # data/ia_cache.py:chave_research_pos_narrativa/obter_resumo abaixo) -
+    # acumula se ALGUMA chamada do estagio pos-narrativo (dados
+    # estruturados, extracao de premissas, gate de verificacao) bateu em
+    # falha TECNICA nesta geracao; comeca com o sinal ja' vindo de
+    # resumir_com_groq (dados estruturados/premissas) e, se o gate rodar,
+    # soma o sinal dele tambem.
+    pos_narrativa_falhou = bool(dados_estruturados.get("pos_narrativa_falhou_tecnicamente"))
     if gate_executou:
         chave_groq, modelo_principal_cfg = config.obter_credenciais_groq()
         modelo_fallback_cfg = config.obter_modelo_groq_fallback()
@@ -1174,6 +1277,7 @@ def _gerar_resumo(
         # zerado (tudo rejeitado) - tipo_documento/preco_alvo/recomendacao
         # (fora do gate) ainda podem sustentar a persistencia da linha.
         tem_estrutura_acoes = bool(tipo_documento or premissas or projecoes or riscos or preco_alvo or recomendacao)
+        pos_narrativa_falhou = pos_narrativa_falhou or _gate_falhou_por_cota(gate_detalhe)
 
     if tem_estrutura_acoes or tipo == "LIVE":
         # Mencoes cruzadas (Agente C, 2026-11-12, item 2 do pedido de
@@ -1226,7 +1330,137 @@ def _gerar_resumo(
     return {
         "resumo": resumo, "motivo_indisponivel": None, "preco_alvo": preco_alvo,
         "recomendacao": recomendacao, "modelo": modelo_usado,
+        # Estagio POS-NARRATIVO (correcao de cache 2026-12-17, ver
+        # data/ia_cache.py:chave_research_pos_narrativa/obter_resumo) -
+        # True quando NENHUMA chamada do estagio pos-narrativo (dados
+        # estruturados, extracao de premissas, gate de verificacao) bateu
+        # em falha TECNICA nesta geracao - inclusive quando tipo nao e'
+        # ACOES (nada a falhar). False so' quando alguma delas falhou por
+        # cota/indisponibilidade - usado por obter_resumo pra decidir se
+        # o 2o cache (estagio pos-narrativo) pode reaproveitar direto
+        # este resultado ou precisa reprocessar numa proxima chamada.
+        "pos_narrativa_ok": not pos_narrativa_falhou,
     }
+
+
+def _gerar_pos_narrativa(
+    link: str, titulo: str, extrator_texto, casa: str, tipo: str,
+    tickers: list, data_publicacao: str, resumo_cacheado: str, modelo_cacheado: str,
+) -> dict:
+    """Reexecuta SO' o estagio POS-NARRATIVO (dados estruturados preco-alvo/
+    recomendacao + extracao de premissas/projecoes/riscos + gate de
+    verificacao de citacoes) de um link cujo RESUMO NARRATIVO ja' esta'
+    cacheado com sucesso (ver obter_resumo/data/ia_cache.py:
+    chave_research_pos_narrativa) - NUNCA re-chama a IA pro resumo em si:
+    `resumo_cacheado`/`modelo_cacheado` vem do cache da etapa 1 (ou de uma
+    geracao fresca na MESMA chamada a obter_resumo), nunca recalculados
+    aqui.
+
+    Existe pra fechar o gap confirmado na investigacao de 2026-12-16/17:
+    antes desta correcao, as 4 chamadas Groq de UMA geracao (resumo
+    narrativo, dados estruturados, premissas, gate) eram cacheadas como
+    uma SO' unidade (data/ia_cache.py:obter_resumo_com_cache, que so'
+    olha o campo de topo 'resumo') - se o resumo narrativo tinha sucesso
+    mas QUALQUER chamada POSTERIOR batia em cota, a linha inteira virava
+    'concluido' e _gerar_resumo nunca era chamado de novo: preco-alvo/
+    recomendacao e premissas/projecoes/riscos ficavam vazios PRA SEMPRE,
+    mesmo que research_premissas (ver store.py:_linha_vazia_por_cota, PR
+    #459) ja' marcasse o link como pendente - aquela correcao nunca tinha
+    chance de rodar porque nada re-invocava _gerar_resumo.
+
+    Precisa extrair (e, se o documento for longo, condensar) o texto do
+    relatorio DE NOVO - nunca persistido em lugar nenhum (nem
+    research_itens nem o cache global, ver store.py) - mas esse custo so'
+    e' pago no caminho de RETENTATIVA: na 1a geracao de um link (cache da
+    etapa 1 em MISS), _gerar_resumo ja' executa as 4 chamadas de ponta a
+    ponta no MESMO fluxo de sempre e obter_resumo reaproveita esse
+    resultado direto (ver _gerar_narrativa/_gerar_pos_fn la'), sem chamar
+    esta funcao de verdade - ZERO chamada Groq extra no caminho feliz.
+
+    `pular_principal` (decide se tenta o modelo PRINCIPAL antes do
+    fallback) e' estimado por 2 sinais, mesmo racional ja' usado pro gate
+    dentro de _gerar_resumo: (1) a propria condensacao desta retentativa
+    ja' confirmando falha do principal, OU (2) o modelo que gerou o
+    resumo cacheado ja' ser o fallback (sinal indireto de que o principal
+    ja' tinha falhado na geracao original) - nunca inventa um mecanismo
+    novo.
+
+    Retorna {"resumo": bool|None, "preco_alvo", "recomendacao"} -
+    'resumo' aqui e' so' um SENTINELA de sucesso pra
+    data/ia_cache.py:obter_resumo_com_cache (que so' olha esse campo de
+    topo pra decidir se persiste como 'concluido' ou libera a reserva
+    pra uma proxima tentativa) - NUNCA o texto do resumo em si (ja'
+    cacheado na entrada da etapa 1, nao precisa duplicar). None/falso
+    quando a extracao de texto falhar, a credencial estiver ausente, OU
+    qualquer chamada Groq falhar tecnicamente (cota/indisponibilidade) -
+    nunca cacheado como concluido, uma proxima chamada tenta de novo.
+    True mesmo quando nada foi identificado de verdade no documento
+    (NAO_IDENTIFICADO em tudo e' um resultado LEGITIMO, nunca mais
+    reprocessado a toa)."""
+    extrator = extrator_texto or obter_texto_relatorio
+    texto, motivo = extrator(link)
+    if texto is None:
+        return {"resumo": None, "motivo_indisponivel": motivo, "preco_alvo": None, "recomendacao": None}
+
+    chave, modelo = config.obter_credenciais_groq()
+    if not chave:
+        return {"resumo": None, "motivo_indisponivel": "sem_credencial", "preco_alvo": None, "recomendacao": None}
+    modelo_fallback = config.obter_modelo_groq_fallback()
+
+    pular_principal = False
+    if len(texto) > _LIMITE_TEXTO_DIRETO:
+        texto, motivo, pular_principal = _condensar_texto_longo(texto, chave, modelo, modelo_fallback)
+        if texto is None:
+            return {"resumo": None, "motivo_indisponivel": motivo, "preco_alvo": None, "recomendacao": None}
+    pular_principal = pular_principal or (modelo_cacheado == modelo_fallback)
+
+    preco_alvo, recomendacao, motivo_dados = _extrair_dados_estruturados_raw(
+        texto, titulo, chave, modelo, modelo_fallback, pular_principal=pular_principal,
+    )
+    tipo_documento, premissas, projecoes, riscos, motivo_premissas = _extrair_premissas_projecoes_raw(
+        texto, titulo, chave, modelo, modelo_fallback, pular_principal=pular_principal,
+    )
+    pos_narrativa_falhou = bool(motivo_dados or motivo_premissas)
+
+    tem_estrutura_acoes = bool(tipo_documento or premissas or projecoes or riscos or preco_alvo or recomendacao)
+    gate_detalhe = {"premissas": [], "projecoes": {}, "riscos": []}
+    gate_executou = bool(premissas or projecoes or riscos)
+    if gate_executou:
+        premissas, projecoes, riscos, gate_detalhe = verificar_e_filtrar_premissas(
+            texto, titulo, link, premissas, projecoes, riscos,
+            chave, modelo, modelo_fallback, pular_principal=pular_principal,
+        )
+        tem_estrutura_acoes = bool(tipo_documento or premissas or projecoes or riscos or preco_alvo or recomendacao)
+        pos_narrativa_falhou = pos_narrativa_falhou or _gate_falhou_por_cota(gate_detalhe)
+
+    if pos_narrativa_falhou:
+        # falha TECNICA (cota/indisponibilidade) em alguma das chamadas -
+        # nunca cacheia como concluido (ver data/ia_cache.py:
+        # obter_resumo_com_cache, que so' olha o campo 'resumo' de topo) e
+        # nunca grava nada parcial - uma proxima chamada reprocessa esta
+        # mesma etapa (dados estruturados + premissas + gate) inteira de
+        # novo, nunca so' um pedaco (mesmo bundle de sempre).
+        return {"resumo": None, "motivo_indisponivel": "cota", "preco_alvo": None, "recomendacao": None}
+
+    # So' atualiza preco_alvo/recomendacao agora (o resumo em si ja' foi
+    # salvo na geracao original da etapa 1, com preco_alvo/recomendacao
+    # None na epoca - esta chamada e' exatamente a que acerta esses 2
+    # campos, sem nunca re-escrever o texto do resumo).
+    store.salvar_resumo(link, resumo_cacheado, modelo_cacheado, preco_alvo=preco_alvo, recomendacao=recomendacao)
+
+    if tem_estrutura_acoes:
+        tickers_todos = classificacao.classificar_documento(tickers, texto)["tickers_todos"]
+        projecoes_para_salvar = dict(projecoes)
+        if gate_executou:
+            projecoes_para_salvar["_gate"] = gate_detalhe
+        store.salvar_premissas(
+            link, casa=casa, titulo=titulo, tickers=tickers_todos,
+            data_publicacao=data_publicacao, tipo_documento=tipo_documento,
+            premissas=premissas, projecoes=projecoes_para_salvar, riscos=riscos,
+            recomendacao=recomendacao, preco_alvo=preco_alvo, modelo=modelo_cacheado,
+        )
+
+    return {"resumo": True, "motivo_indisponivel": None, "preco_alvo": preco_alvo, "recomendacao": recomendacao}
 
 
 def obter_resumo(
@@ -1264,8 +1498,80 @@ def obter_resumo(
     resumo=None se qualquer etapa falhar (nao grava nada nesse caso).
     preco_alvo/recomendacao vem de _extrair_dados_estruturados (so' pra
     tipo ACOES) - None quando nao se aplica ou nao foi identificado no
-    texto, nunca um valor inventado."""
-    return ia_cache.obter_resumo_com_cache(
-        ia_cache.chave_research(link), link, "research",
-        lambda: _gerar_resumo(link, titulo, extrator_texto, casa, tipo, tickers, data_publicacao),
+    texto, nunca um valor inventado.
+
+    Correcao de cache 2026-12-17 (ver data/ia_cache.py:
+    chave_research_pos_narrativa/_gerar_pos_narrativa acima): o RESUMO
+    NARRATIVO (etapa 1) e o ESTAGIO POS-NARRATIVO (dados estruturados +
+    premissas/projecoes/riscos + gate de verificacao, etapas 2-4, so'
+    existem pra tipo ACOES) agora sao cacheados em 2 entradas
+    INDEPENDENTES - uma falha de cota nas etapas posteriores nunca mais
+    bloqueia nem forca reprocessar um resumo narrativo ja' bem sucedido,
+    e uma proxima chamada reprocessa SO' as etapas posteriores (nunca
+    re-chama a IA pro resumo narrativo, que fica cacheado pra sempre
+    assim que tiver sucesso 1a vez - mesmo contrato de antes). No caminho
+    feliz (as 4 chamadas funcionam de primeira), o custo em chamadas Groq
+    continua EXATAMENTE o mesmo de antes: `pos_ja_processada` reaproveita
+    o resultado que _gerar_resumo JA' calculou nesta mesma chamada, sem
+    nunca chamar a IA de novo so' pra preencher o 2o cache."""
+    pos_ja_processada: dict = {}
+
+    def _gerar_narrativa():
+        resultado_bruto = _gerar_resumo(link, titulo, extrator_texto, casa, tipo, tickers, data_publicacao)
+        if resultado_bruto.get("resumo"):
+            # _gerar_resumo (quando roda de verdade - cache da etapa 1 em
+            # MISS) ja' executa as 4 chamadas Groq de ponta a ponta nesta
+            # MESMA passada - guarda o resultado do estagio pos-narrativo
+            # pra _gerar_pos_fn abaixo reaproveitar, sem chamar a IA de
+            # novo so' pra persistir no 2o cache.
+            pos_ja_processada["ok"] = bool(resultado_bruto.get("pos_narrativa_ok", True))
+            pos_ja_processada["preco_alvo"] = resultado_bruto.get("preco_alvo")
+            pos_ja_processada["recomendacao"] = resultado_bruto.get("recomendacao")
+        return resultado_bruto
+
+    resultado = ia_cache.obter_resumo_com_cache(
+        ia_cache.chave_research(link), link, "research", _gerar_narrativa,
     )
+
+    if not resultado.get("resumo") or tipo not in _TIPOS_COM_DADOS_ESTRUTURADOS:
+        # sem resumo narrativo (etapa 1 falhou) nao ha' nada posterior pra
+        # tentar; tipos fora de _TIPOS_COM_DADOS_ESTRUTURADOS (MACRO,
+        # NEWSLETTER, LIVE etc) nunca tiveram etapa posterior nenhuma -
+        # mesmo comportamento de sempre, sem round-trip extra no cache.
+        return resultado
+
+    def _gerar_pos_fn():
+        if "ok" in pos_ja_processada:
+            if pos_ja_processada["ok"]:
+                return {
+                    "resumo": True, "motivo_indisponivel": None,
+                    "preco_alvo": pos_ja_processada.get("preco_alvo"),
+                    "recomendacao": pos_ja_processada.get("recomendacao"),
+                }
+            # a etapa 1 RODOU DE VERDADE nesta mesma chamada e o estagio
+            # pos-narrativo ja' falhou tecnicamente dentro dela - nao
+            # tenta de novo na mesma respiracao (evitaria gastar o DOBRO
+            # de tentativas de cota numa unica chamada de obter_resumo);
+            # fica sem cache (nunca 'concluido') pra uma PROXIMA chamada
+            # (narrativa ja' cacheada por entao) reprocessar so' esta
+            # parte.
+            return {"resumo": None, "motivo_indisponivel": "cota", "preco_alvo": None, "recomendacao": None}
+        # cache da etapa 1 era HIT (resumo narrativo ja' existia de uma
+        # geracao anterior) - dados estruturados/premissas podem estar
+        # pendentes (nunca rodaram, ou rodaram e bateram em cota numa
+        # geracao anterior, ver docstring de _gerar_pos_narrativa) -
+        # reprocessa SO' esta parte, sem tocar no resumo narrativo.
+        return _gerar_pos_narrativa(
+            link, titulo, extrator_texto, casa, tipo, tickers, data_publicacao,
+            resultado["resumo"], resultado.get("modelo"),
+        )
+
+    resultado_pos = ia_cache.obter_resumo_com_cache(
+        ia_cache.chave_research_pos_narrativa(link), link, ia_cache.ORIGEM_RESEARCH_POS_NARRATIVA,
+        _gerar_pos_fn,
+    )
+    return {
+        **resultado,
+        "preco_alvo": resultado_pos.get("preco_alvo"),
+        "recomendacao": resultado_pos.get("recomendacao"),
+    }
