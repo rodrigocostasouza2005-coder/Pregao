@@ -153,9 +153,16 @@ def _ticker_no_universo_coberto(tickers: list | None) -> bool:
 
 
 def _selecionar_pendentes(teto: int) -> tuple[list | None, dict]:
-    """Candidatos tipo=ACOES sem research_premissas ainda, ordenados
-    (cobertos pelo universo primeiro, mais recente primeiro dentro de
-    cada grupo) e cortados no `teto`. Retorna (selecionados, stats);
+    """Candidatos tipo=ACOES sem research_premissas ainda (ou cuja linha
+    existente foi esvaziada por falha TEMPORARIA de cota no gate de
+    verificacao - ver store.listar_links_premissas_existentes/
+    store._linha_vazia_por_cota, correcao de 2026-12-17 pro gap medido em
+    docs/auditoria-fase3-integrada-m3-research-premissas-vazio-
+    20261216.md secao 3), ordenados (cobertos pelo universo primeiro,
+    mais recente primeiro dentro de cada grupo) e cortados no `teto`.
+    `links_com_premissas` abaixo ja' vem filtrado por store (nunca inclui
+    link esvaziado por cota) - esta funcao so' consome o conjunto, nao
+    reimplementa a distincao rica/vazia. Retorna (selecionados, stats);
     selecionados=None se o Supabase estiver fora do ar em qualquer uma
     das 2 consultas (quem chama cancela a execucao nesse caso, nunca
     processa um subconjunto parcial sem saber o universo real)."""

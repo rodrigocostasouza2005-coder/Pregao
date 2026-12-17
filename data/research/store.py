@@ -525,39 +525,119 @@ def listar_itens_por_tipo(tipo: str) -> list | None:
     return itens
 
 
+# Texto literal (duplicado de proposito - mesmo padrao ja' usado neste
+# arquivo pra _SINAIS_TABELA_AUSENTE, ver comentario la' em cima pro
+# racional de duplicar em vez de importar) gravado em
+# projecoes['_gate'][item]['motivo'] por data/research/resumir.py:
+# verificar_e_filtrar_premissas quando a 4a chamada Groq da geracao (gate
+# de citacao/verificacao, Fase 3/M3) falha nos 2 modelos (cota ou erro
+# tecnico) - NUNCA quando uma afirmacao foi rejeitada por conteudo real
+# (citacao fabricada, numero/periodo/indicador errado). resumir.py grava
+# esse texto SEM acentos (confirmado lendo o f-string: "verificacao",
+# "indisponivel", "geracao") - comparacao abaixo tambem sem acentos, de
+# proposito, nunca abre mao de bater exatamente o texto real gravado.
+_MARCADOR_GATE_INDISPONIVEL_POR_COTA = "verificacao por ia indisponivel"
+
+
+def _linha_vazia_por_cota(linha: dict) -> bool:
+    """True SO' se uma linha de research_premissas (1) nao tem NENHUM
+    conteudo util (premissas/projecoes/riscos todos vazios, ignorando a
+    chave reservada 'projecoes._gate' - ver resumir.py:_gerar_resumo) E
+    (2) o gate de verificacao (projecoes['_gate']) de fato rodou E (3)
+    TODA afirmacao submetida ao gate foi rejeitada pelo motivo exato de
+    falha TEMPORARIA de verificacao por IA (cota/indisponibilidade),
+    nunca por uma rejeicao de conteudo real.
+
+    Achado real da auditoria de 2026-12-16 (ver docs/auditoria-fase3-
+    integrada-m3-research-premissas-vazio-20261216.md secao 3): quando a
+    4a chamada Groq (gate M3) bate em cota, a linha ainda e' persistida
+    (tipo_documento/casa/titulo/etc nao dependem do gate) mas com
+    premissas=[]/projecoes={}/riscos=[] - e como
+    listar_links_premissas_existentes (abaixo) so' olhava "link existe
+    ou nao", essa linha ficava marcada como concluida PRA SEMPRE, mesmo
+    a cota se renovando no dia seguinte.
+
+    Retorna False (nunca reabre) em qualquer ambiguidade: linha com
+    conteudo real (mesmo parcial); linha vazia mas sem nenhum '_gate'
+    (gate nunca rodou - ex: ACOES so' com preco_alvo/recomendacao, ou
+    LIVE sem premissas/projecoes/riscos pra verificar; nao ha' sinal
+    confiavel aqui pra saber se foi cota ou 'documento nao tinha nada
+    pra extrair', e inventar esse criterio sem base no codigo real nao
+    e' o pedido); ou linha vazia com '_gate' onde PELO MENOS UMA
+    afirmacao foi rejeitada por motivo que NAO e' cota (citacao
+    fabricada, numero/indicador/periodo errado) - essa rejeicao e' real
+    e nunca deve ser reprocessada indefinidamente so' na esperanca de um
+    resultado diferente pro MESMO texto-fonte."""
+    projecoes = linha.get("projecoes") or {}
+    projecoes_sem_gate = {k: v for k, v in projecoes.items() if k != "_gate"}
+    tem_conteudo = bool(linha.get("premissas")) or bool(projecoes_sem_gate) or bool(linha.get("riscos"))
+    if tem_conteudo:
+        return False
+    gate = projecoes.get("_gate")
+    if not isinstance(gate, dict):
+        return False
+    entradas = list(gate.get("premissas") or [])
+    entradas.extend((gate.get("projecoes") or {}).values())
+    entradas.extend(gate.get("riscos") or [])
+    if not entradas:
+        return False
+    return all(
+        isinstance(e, dict) and _MARCADOR_GATE_INDISPONIVEL_POR_COTA in (e.get("motivo") or "").lower()
+        for e in entradas
+    )
+
+
 def listar_links_premissas_existentes() -> set | None:
     """Conjunto de todo `link` ja' presente em research_premissas
-    (biblioteca PERMANENTE, nunca apagada - ver salvar_premissas) - usado
-    por jobs/research_premissas_lote.py pra descobrir, por diferenca em
+    (biblioteca PERMANENTE, nunca apagada - ver salvar_premissas) COM
+    conteudo que deve ser tratado como CONCLUIDO - usado por
+    jobs/research_premissas_lote.py pra descobrir, por diferenca em
     memoria (PostgREST/Supabase nao expoe join arbitrario entre tabelas
-    sem view/RPC dedicada), quais itens de research_itens AINDA nao tem
-    premissa extraida. Paginado pelo mesmo motivo de listar_itens_por_tipo -
-    tabela pequena hoje (0 linhas em producao, confirmado 2026-12-11), mas
-    cresce ~10-15 linhas/dia pra sempre (nunca e' limpa) e nao deve exigir
+    sem view/RPC dedicada), quais itens de research_itens AINDA precisam
+    de extracao de premissas (ou precisam de uma NOVA tentativa - ver
+    _linha_vazia_por_cota acima).
+
+    Correcao de 2026-12-17 (ver docs/auditoria-fase3-integrada-m3-
+    research-premissas-vazio-20261216.md secao 3): uma linha esvaziada
+    pela 4a chamada Groq (gate de verificacao) batendo em cota NUNCA
+    entra neste conjunto - fica de fora de proposito, pra
+    _selecionar_pendentes (jobs/research_premissas_lote.py) tratar o
+    link como AINDA pendente e tentar de novo na proxima execucao, em
+    vez de ficar marcado como concluido pra sempre com conteudo vazio.
+    Qualquer outra linha (conteudo real, ou vazia sem '_gate', ou vazia
+    com rejeicao real de conteudo) continua neste conjunto exatamente
+    como antes desta correcao.
+
+    Paginado pelo mesmo motivo de listar_itens_por_tipo - tabela pequena
+    hoje (2 linhas em producao, confirmado 2026-12-16), mas cresce
+    ~10-15 linhas/dia pra sempre (nunca e' limpa) e nao deve exigir
     reescrita quando passar de alguns milhares. None se o banco estiver
     fora do ar."""
     cliente = obter_cliente()
     if cliente is None:
         return None
-    links = set()
+    todas_as_linhas = []
     inicio = 0
     try:
         while True:
             resp = (
                 cliente.table("research_premissas")
-                .select("link")
+                .select("link,premissas,projecoes,riscos")
                 .range(inicio, inicio + _TAMANHO_PAGINA_LOTE - 1)
                 .execute()
             )
-            linhas = resp.data or []
-            links.update(l["link"] for l in linhas if l.get("link"))
-            if len(linhas) < _TAMANHO_PAGINA_LOTE:
+            pagina = resp.data or []
+            todas_as_linhas.extend(pagina)
+            if len(pagina) < _TAMANHO_PAGINA_LOTE:
                 break
             inicio += _TAMANHO_PAGINA_LOTE
     except Exception as exc:
         print(f"[research.store] listar_links_premissas_existentes() falhou: {exc!r}")
         return None
-    return links
+    return {
+        linha["link"] for linha in todas_as_linhas
+        if linha.get("link") and not _linha_vazia_por_cota(linha)
+    }
 
 
 def salvar_premissas(
