@@ -744,3 +744,236 @@ def consolidar(resultados: dict, ticker: str = None) -> dict:
         "pareceres_analistas": pareceres,
         "sinal_comite": sinal_comite,
     }
+
+
+# ============================================================
+# Resumo executivo DETALHADO (missão "Visão 360 - expor dados ocultos",
+# 2026-12-18, item 5 do pedido do Rodrigo). `_resumo_executivo` acima
+# continua EXATAMENTE como estava (contrato e testes já fixados,
+# consumida por ui/visao_360_tab.py e jobs/export_excel.py) - só conta
+# "N de M especialista(s) acionado(s) responderam com dado disponível",
+# nunca uma síntese de tese/riscos/qualidade/avaliação.
+#
+# POR QUE É UMA FUNÇÃO SEPARADA, CHAMADA DE FORA DE `consolidar()`
+# -------------------------------------------------------------------
+# `consolidar()` roda ANTES de `data/coordenador_central/fluxos.py:
+# _anexar_dcf_operacional`/`_anexar_contexto_setorial` (que só existem
+# depois que `consolidar()` já devolveu `consolidado`) - então
+# `_resumo_executivo` (chamada DENTRO de `consolidar()`) nunca teve
+# acesso ao DCF operacional, aos red flags de qualidade contábil nem ao
+# reverse DCF. Em vez de reestruturar a ordem de `fluxos.analisar_ticker`
+# (fora de escopo desta missão - "não faça refatoração arquitetural
+# ampla"), esta função recebe o `consolidado` JÁ COMPLETO (depois de
+# todas as camadas aditivas) e só LÊ o que já está nele - mesmo padrão
+# aditivo de `_anexar_dcf_operacional`/`_anexar_contexto_setorial`, só
+# que do lado de consolidacao.py: quem chama (fluxos.py) grava o
+# resultado em `consolidado['resumo_executivo_detalhado']`.
+#
+# 100% DETERMINÍSTICO - ZERO CHAMADA DE IA NOVA (decisão explícita do
+# pedido, "não precisa e idealmente não deve"): todo campo abaixo é
+# leitura/formatação de números e textos que outros módulos já
+# calcularam (sinal_comite, confianca, pareceres_analistas, dcf_
+# operacional, alertas_qualidade, reverse_dcf) - nenhuma frase nova é
+# "gerada", só montada a partir de template + dado real. Quando dois
+# motores de preço-alvo divergem de verdade (caso real documentado:
+# RADL3, R$1,61 no motor operacional vs R$8,17 no agregado - ver
+# docs/fase2-confiabilidade-valuation-relatorio-final-20261214.md),
+# `divergencias_entre_modelos` relata os DOIS números lado a lado,
+# nunca escolhe um nem calcula uma média - ver `_divergencia_modelos`.
+# ============================================================
+
+# Divergência percentual acima da qual os dois motores de preço-alvo
+# (agregado × operacional) deixam de ser "leituras próximas o bastante
+# pra não precisar de destaque" e passam a ser citadas explicitamente no
+# resumo. 30% é a ordem de grandeza do caso real documentado (RADL3:
+# R$1,61 vs R$8,17 = -80%) - longe de qualquer ruído de arredondamento
+# entre dois modelos com premissas genuinamente diferentes (Ke puro
+# sobre FCFE líquido de dívida zerada x WACC completo sobre FCFF com
+# dívida real, ver docstring de data/coordenador_central/
+# premissas_operacional.py). Abaixo deste limiar os dois números ainda
+# aparecem no resumo (nunca escondidos), só sem o rótulo de alerta.
+_LIMIAR_DIVERGENCIA_MODELOS_PCT = 30.0
+
+
+def _divergencia_modelos(sinal_comite: dict, dcf_operacional: dict) -> dict:
+    """Compara, lado a lado, o preço-alvo do motor AGREGADO (só quando
+    `origem_preco_alvo_modelo == ORIGEM_ALVO_DCF` - nunca o fallback
+    mecânico de P/L setorial, que não é um 2º modelo de valor) com o do
+    motor OPERACIONAL (`dcf_operacional['preco_alvo']`, quando
+    disponível). NUNCA escolhe um dos dois nem calcula uma média -
+    `disponivel=False` cobre tanto "só um motor calculou" quanto "nenhum
+    calculou", sempre com o motivo real de cada lado preservado."""
+    alvo_agregado = sinal_comite.get("preco_alvo_modelo")
+    tem_dcf_agregado = (
+        sinal_comite.get("origem_preco_alvo_modelo") == ORIGEM_ALVO_DCF
+        and isinstance(alvo_agregado, (int, float)) and not isinstance(alvo_agregado, bool)
+    )
+    alvo_operacional = dcf_operacional.get("preco_alvo") if dcf_operacional.get("disponivel") else None
+    tem_operacional = isinstance(alvo_operacional, (int, float)) and not isinstance(alvo_operacional, bool)
+
+    if not (tem_dcf_agregado and tem_operacional):
+        motivo = (
+            "comparação exige os DOIS motores calculados nesta análise - "
+            + ("motor agregado (DCF) " + ("disponível" if tem_dcf_agregado else "indisponível nesta análise") + "; ")
+            + ("motor operacional " + ("disponível" if tem_operacional else
+               (dcf_operacional.get("motivo") or "indisponível nesta análise")))
+        )
+        return {
+            "disponivel": False, "motivo": motivo,
+            "preco_alvo_motor_agregado": alvo_agregado if tem_dcf_agregado else None,
+            "preco_alvo_motor_operacional": alvo_operacional,
+        }
+
+    divergencia_pct = (alvo_operacional / alvo_agregado - 1) * 100 if alvo_agregado else None
+    relevante = divergencia_pct is not None and abs(divergencia_pct) >= _LIMIAR_DIVERGENCIA_MODELOS_PCT
+    if relevante:
+        texto = (
+            f"Os dois motores de preço-alvo DIVERGEM significativamente para este ticker: "
+            f"motor agregado (DCF, FCFE líquido de dívida) = {alvo_agregado:,.2f}; motor operacional "
+            f"(DCF bottom-up, FCFF com dívida real) = {alvo_operacional:,.2f} "
+            f"({divergencia_pct:+.1f}% um em relação ao outro). Este módulo NÃO escolhe qual está certo - "
+            "ver a seção de valuation/DCF operacional para as premissas de cada motor."
+        )
+    else:
+        texto = (
+            f"Os dois motores de preço-alvo (agregado = {alvo_agregado:,.2f}; operacional = "
+            f"{alvo_operacional:,.2f}) convergem dentro de uma faixa que este módulo não trata como "
+            f"divergência relevante ({divergencia_pct:+.1f}%, abaixo do limiar de "
+            f"{_LIMIAR_DIVERGENCIA_MODELOS_PCT:.0f}%)."
+        )
+    return {
+        "disponivel": True, "divergente": relevante, "texto": texto,
+        "preco_alvo_motor_agregado": alvo_agregado, "preco_alvo_motor_operacional": alvo_operacional,
+        "divergencia_pct": divergencia_pct, "limiar_divergencia_relevante_pct": _LIMIAR_DIVERGENCIA_MODELOS_PCT,
+    }
+
+
+def _tese_central(sinal_comite: dict, confianca: dict) -> str:
+    recomendacao = str(sinal_comite.get("sinal") or "INSUFICIENTE")
+    categoria_confianca = str(confianca.get("categoria") or "INSUFICIENTE")
+    alvo = sinal_comite.get("preco_alvo_modelo")
+    moeda = sinal_comite.get("moeda_preco_alvo_modelo") or "R$"
+    upside = sinal_comite.get("upside_modelo_pct")
+    partes = [f"Recomendação do Comitê: {recomendacao} (confiança {categoria_confianca})."]
+    if isinstance(alvo, (int, float)) and not isinstance(alvo, bool):
+        partes.append(f"Preço justo de referência: {moeda} {alvo:,.2f}.")
+        if isinstance(upside, (int, float)) and not isinstance(upside, bool):
+            partes.append(f"Potencial sobre a cotação atual: {upside:+.1f}%.")
+    else:
+        partes.append("Nenhum preço justo de modelo próprio foi calculado nesta análise.")
+    return " ".join(partes)
+
+
+def _fatores_positivos_e_riscos(sinal_comite: dict, pontos_atencao: list, alertas_qualidade: list) -> tuple:
+    """Fatores a favor/contra, SÓ leitura do que `sinal_comite['criterios']`
+    (pontuação ±1 por dimensão, já calculada por data/research/sinal.py)
+    e `pontos_atencao`/`alertas_qualidade` (já calculados) trazem - nenhum
+    critério de qualidade novo é inventado aqui."""
+    criterios = [c for c in (sinal_comite.get("criterios") or []) if isinstance(c, dict)]
+    positivos = [
+        f"{c.get('grupo') or '—'}: {c.get('justificativa') or ''}".strip(": ")
+        for c in criterios if isinstance(c.get("pontos"), int) and c["pontos"] > 0
+    ]
+    riscos = [
+        f"{c.get('grupo') or '—'}: {c.get('justificativa') or ''}".strip(": ")
+        for c in criterios if isinstance(c.get("pontos"), int) and c["pontos"] < 0
+    ]
+    riscos += [str(p) for p in (pontos_atencao or [])]
+    riscos += [str(a.get("mensagem")) for a in (alertas_qualidade or []) if isinstance(a, dict) and a.get("mensagem")]
+    return positivos, riscos
+
+
+def _qualidade_financeira_operacional(alertas_qualidade: list) -> dict:
+    """Síntese dos red flags de qualidade contábil JÁ calculados (data/
+    coordenador_central/qualidade_contabil.py) - NUNCA uma recomendação
+    de compra/venda (exigência explícita do Rodrigo, reafirmada aqui
+    porque este resumo é o texto mais visível da Visão 360)."""
+    alertas = [a for a in (alertas_qualidade or []) if isinstance(a, dict)]
+    if not alertas:
+        texto = "Nenhum red flag de qualidade contábil disparado nesta análise (ou histórico insuficiente para avaliar)."
+    else:
+        tipos = ", ".join(str(a.get("tipo")) for a in alertas)
+        texto = (
+            f"{len(alertas)} alerta(s) de qualidade de dado/contábil disparado(s) ({tipos}) - são sinais "
+            "informativos sobre a qualidade do lucro/caixa/investimento, NUNCA uma recomendação de compra "
+            "ou venda; ver a seção de qualidade contábil para a leitura completa de cada um."
+        )
+    return {"n_alertas": len(alertas), "alertas": alertas, "texto": texto}
+
+
+def _premissas_mais_influentes(pareceres: dict, dcf_operacional: dict) -> list:
+    """Lista as premissas que mais pesam no valuation, uma por motor -
+    SÓ reaproveita texto/campo já montado em outro lugar (`fonte_
+    premissas` do Model Builder e do motor operacional) - nenhuma
+    premissa nova é citada aqui."""
+    premissas_citadas = []
+    model_builder = next(
+        (a for a in (pareceres.get("analistas") or []) if a.get("id") == "model_builder"), {}
+    )
+    premissas_agregado = model_builder.get("premissas") or {}
+    if premissas_agregado.get("wacc") is not None or premissas_agregado.get("g_terminal") is not None:
+        premissas_citadas.append(
+            "Motor agregado (DCF): WACC/Ke = "
+            + (f"{premissas_agregado['wacc']:.2%}" if isinstance(premissas_agregado.get("wacc"), (int, float)) else "—")
+            + ", crescimento perpétuo (g) = "
+            + (f"{premissas_agregado['g_terminal']:.2%}" if isinstance(premissas_agregado.get("g_terminal"), (int, float)) else "—")
+            + ". Fonte: " + str((model_builder.get("fontes") or ["não informada"])[0])
+        )
+    premissas_op = dcf_operacional.get("premissas") or {}
+    if dcf_operacional.get("disponivel") and premissas_op:
+        premissas_citadas.append(
+            "Motor operacional (DCF bottom-up): " + str(dcf_operacional.get("fonte_premissas") or "fonte não informada")
+        )
+    return premissas_citadas
+
+
+def montar_resumo_executivo_detalhado(consolidado: dict) -> dict:
+    """Síntese real da análise (item 5 da missão "Visão 360 - expor
+    dados ocultos", 2026-12-18) - complementa (nunca substitui)
+    `consolidado['resumo_executivo']` (contagem de cobertura, ver acima).
+    Chamada de FORA desta função (`data/coordenador_central/fluxos.py:
+    analisar_ticker`, depois de todas as camadas aditivas já anexadas) -
+    ver o bloco de comentário logo acima pro racional completo de por
+    que não vive dentro de `consolidar()`.
+
+    100% determinístico: nenhuma chamada de IA nova, só leitura/
+    formatação de campos já calculados por outros módulos. Quando os
+    dois motores de preço-alvo divergem de verdade, os DOIS números
+    aparecem lado a lado (`divergencias_entre_modelos`) - nunca um
+    escolhido silenciosamente, nunca uma média fabricada."""
+    sinal = consolidado.get("sinal_comite") or {}
+    confianca = consolidado.get("confianca") or {}
+    pareceres = consolidado.get("pareceres_analistas") or {}
+    dcf_operacional = consolidado.get("dcf_operacional") or {}
+    alertas_qualidade = dcf_operacional.get("alertas_qualidade") or []
+    pontos_atencao = consolidado.get("pontos_atencao") or []
+
+    positivos, riscos = _fatores_positivos_e_riscos(sinal, pontos_atencao, alertas_qualidade)
+    margem_seguranca_operacional = dcf_operacional.get("margem_seguranca_pct") if dcf_operacional.get("disponivel") else None
+
+    return {
+        "ticker": consolidado.get("ticker"),
+        "tese_central": _tese_central(sinal, confianca),
+        "fatores_positivos": positivos,
+        "riscos": riscos,
+        "qualidade_financeira_operacional": _qualidade_financeira_operacional(alertas_qualidade),
+        "avaliacao_intrinseca": {
+            "preco_atual": sinal.get("preco_atual"),
+            "moeda": sinal.get("moeda_preco_alvo_modelo"),
+            "preco_alvo_modelo": sinal.get("preco_alvo_modelo"),
+            "origem_preco_alvo_modelo": sinal.get("origem_preco_alvo_modelo"),
+            "upside_modelo_pct": sinal.get("upside_modelo_pct"),
+            "preco_alvo_pl_setorial": sinal.get("preco_alvo_pl_setorial"),
+            "preco_alvo_consenso": sinal.get("preco_alvo_consenso"),
+            "preco_alvo_motor_operacional": dcf_operacional.get("preco_alvo") if dcf_operacional.get("disponivel") else None,
+            "margem_seguranca_motor_operacional_pct": margem_seguranca_operacional,
+        },
+        "divergencias_entre_modelos": _divergencia_modelos(sinal, dcf_operacional),
+        "premissas_mais_influentes": _premissas_mais_influentes(pareceres, dcf_operacional),
+        "nota_metodologica": (
+            "Síntese determinística, montada a partir dos dados já calculados nesta análise (pareceres, "
+            "score, DCFs, red flags) - nenhuma chamada de IA nova. Quando faltar dado ou houver "
+            "divergência real entre os motores de valuation, isso é dito explicitamente acima, nunca "
+            "escondido nem resolvido com uma média ou uma escolha silenciosa."
+        ),
+    }

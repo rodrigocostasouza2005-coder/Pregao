@@ -1344,6 +1344,178 @@ def test_parecer_market_expoe_indicadores_triviais_novos_na_tabela():
     assert not any("ROA" in p for p in parecer["pros"] + parecer["contras"])
 
 
+# ============================================================
+# Resumo executivo DETALHADO (missão "Visão 360 - expor dados ocultos",
+# 2026-12-18, item 5) - montar_resumo_executivo_detalhado(consolidado),
+# chamada de FORA de consolidar() (ver docstring da função pro racional
+# completo: precisa do consolidado JÁ COMPLETO, com dcf_operacional/
+# contexto_setorial já anexados por fluxos.py). 100% determinístico -
+# zero rede/IA, só leitura/formatação de campos já calculados.
+# ============================================================
+
+def _consolidado_fake(sinal_extra=None, dcf_operacional=None, confianca=None, pontos_atencao=None,
+                       pareceres_extra=None):
+    sinal = {
+        "sinal": "COMPRA", "preco_atual": 10.0, "moeda_preco_alvo_modelo": "R$",
+        "preco_alvo_modelo": 12.0, "origem_preco_alvo_modelo": consolidacao.ORIGEM_ALVO_DCF,
+        "upside_modelo_pct": 20.0, "preco_alvo_pl_setorial": 11.0, "preco_alvo_consenso": 13.0,
+        "criterios": [
+            {"grupo": "Rentabilidade", "pontos": 1, "justificativa": "ROE acima da mediana do setor."},
+            {"grupo": "Alavancagem", "pontos": -1, "justificativa": "dívida líquida/EBITDA elevada."},
+        ],
+    }
+    sinal.update(sinal_extra or {})
+    return {
+        "ticker": "PETR4",
+        "sinal_comite": sinal,
+        "confianca": confianca or {"categoria": "ALTA"},
+        "pareceres_analistas": {
+            "analistas": [{
+                "id": "model_builder",
+                "premissas": {"wacc": 0.12, "g_terminal": 0.03},
+                "fontes": ["CAPM automático (mock)"],
+            }],
+            **(pareceres_extra or {}),
+        },
+        "dcf_operacional": dcf_operacional if dcf_operacional is not None else {"disponivel": False, "motivo": "mock"},
+        "pontos_atencao": pontos_atencao or [],
+    }
+
+
+def test_resumo_detalhado_tese_central_cita_recomendacao_confianca_e_preco_alvo():
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake())
+    assert detalhado["ticker"] == "PETR4"
+    assert "COMPRA" in detalhado["tese_central"]
+    assert "ALTA" in detalhado["tese_central"]
+    assert "12" in detalhado["tese_central"]
+
+
+def test_resumo_detalhado_separa_fatores_positivos_de_riscos_pelos_criterios_do_score():
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake())
+    assert any("Rentabilidade" in p for p in detalhado["fatores_positivos"])
+    assert any("Alavancagem" in r for r in detalhado["riscos"])
+    # risco de score nunca aparece como fator positivo e vice-versa
+    assert not any("Alavancagem" in p for p in detalhado["fatores_positivos"])
+    assert not any("Rentabilidade" in r for r in detalhado["riscos"])
+
+
+def test_resumo_detalhado_pontos_de_atencao_e_alertas_qualidade_entram_nos_riscos():
+    dcf_op = {
+        "disponivel": True, "preco_alvo": 9.0, "margem_seguranca_pct": -11.1,
+        "alertas_qualidade": [{"tipo": "capex_estrutural_alto", "mensagem": "CAPEX/receita subindo (mock)."}],
+    }
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(
+        _consolidado_fake(dcf_operacional=dcf_op, pontos_atencao=["comitê: divergência interna (mock)."])
+    )
+    assert any("CAPEX/receita subindo" in r for r in detalhado["riscos"])
+    assert any("divergência interna" in r for r in detalhado["riscos"])
+
+
+def test_resumo_detalhado_qualidade_financeira_nunca_vira_recomendacao_de_compra_venda():
+    dcf_op = {
+        "disponivel": True, "preco_alvo": 9.0,
+        "alertas_qualidade": [{"tipo": "divergencia_lucro_caixa", "mensagem": "lucro > caixa (mock)."}],
+    }
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake(dcf_operacional=dcf_op))
+    qualidade = detalhado["qualidade_financeira_operacional"]
+    assert qualidade["n_alertas"] == 1
+    texto = qualidade["texto"].upper()
+    assert "NUNCA UMA RECOMENDAÇÃO DE COMPRA" in texto or "NUNCA UMA RECOMENDAÇÃO DE COMPRA OU VENDA" in texto
+    assert "COMPRA" not in texto.replace("NUNCA UMA RECOMENDAÇÃO DE COMPRA OU VENDA", "")
+
+
+def test_resumo_detalhado_qualidade_financeira_sem_alertas_e_explicita():
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake())
+    qualidade = detalhado["qualidade_financeira_operacional"]
+    assert qualidade["n_alertas"] == 0
+    assert "Nenhum red flag" in qualidade["texto"]
+
+
+def test_resumo_detalhado_avaliacao_intrinseca_traz_margem_de_seguranca_do_motor_operacional():
+    dcf_op = {"disponivel": True, "preco_alvo": 9.0, "margem_seguranca_pct": -11.1, "alertas_qualidade": []}
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake(dcf_operacional=dcf_op))
+    avaliacao = detalhado["avaliacao_intrinseca"]
+    assert avaliacao["preco_alvo_motor_operacional"] == 9.0
+    assert avaliacao["margem_seguranca_motor_operacional_pct"] == -11.1
+    assert avaliacao["preco_alvo_modelo"] == 12.0
+    assert avaliacao["preco_alvo_pl_setorial"] == 11.0
+    assert avaliacao["preco_alvo_consenso"] == 13.0
+
+
+def test_resumo_detalhado_margem_seguranca_ausente_quando_motor_operacional_indisponivel():
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake())
+    assert detalhado["avaliacao_intrinseca"]["preco_alvo_motor_operacional"] is None
+    assert detalhado["avaliacao_intrinseca"]["margem_seguranca_motor_operacional_pct"] is None
+
+
+def test_resumo_detalhado_divergencia_real_entre_motores_nunca_escolhe_nem_tira_media():
+    """Caso real documentado (RADL3): R$1,61 no motor operacional vs
+    R$8,17 no agregado. O resumo deve citar os DOIS números, marcar como
+    divergência relevante, e NUNCA produzir um 3º número (média)."""
+    sinal_extra = {"preco_alvo_modelo": 8.17, "origem_preco_alvo_modelo": consolidacao.ORIGEM_ALVO_DCF}
+    dcf_op = {"disponivel": True, "preco_alvo": 1.61, "alertas_qualidade": []}
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(
+        _consolidado_fake(sinal_extra=sinal_extra, dcf_operacional=dcf_op)
+    )
+    divergencia = detalhado["divergencias_entre_modelos"]
+    assert divergencia["disponivel"] is True
+    assert divergencia["divergente"] is True
+    assert divergencia["preco_alvo_motor_agregado"] == 8.17
+    assert divergencia["preco_alvo_motor_operacional"] == 1.61
+    assert "8.17" in divergencia["texto"] or "8,17" in divergencia["texto"]
+    assert "1.61" in divergencia["texto"] or "1,61" in divergencia["texto"]
+    # nunca inventa uma média como se fosse um 3º preço-alvo
+    media_fabricada = (8.17 + 1.61) / 2
+    assert "preco_alvo_medio" not in divergencia
+    assert not any(
+        isinstance(v, float) and v == pytest.approx(media_fabricada) for v in divergencia.values()
+    )
+
+
+def test_resumo_detalhado_convergencia_dentro_do_limiar_nao_marca_como_divergente():
+    sinal_extra = {"preco_alvo_modelo": 10.0, "origem_preco_alvo_modelo": consolidacao.ORIGEM_ALVO_DCF}
+    dcf_op = {"disponivel": True, "preco_alvo": 10.5, "alertas_qualidade": []}
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(
+        _consolidado_fake(sinal_extra=sinal_extra, dcf_operacional=dcf_op)
+    )
+    assert detalhado["divergencias_entre_modelos"]["divergente"] is False
+
+
+def test_resumo_detalhado_divergencia_indisponivel_quando_falta_um_dos_motores():
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake())  # dcf_operacional indisponível
+    divergencia = detalhado["divergencias_entre_modelos"]
+    assert divergencia["disponivel"] is False
+    assert divergencia["motivo"]
+
+
+def test_resumo_detalhado_divergencia_ignora_fallback_pl_setorial_como_se_fosse_dcf():
+    """origem_preco_alvo_modelo == PL_SETORIAL nunca é tratado como um 2º
+    modelo de valor DCF - comparação exige um DCF agregado real."""
+    sinal_extra = {"preco_alvo_modelo": 11.0, "origem_preco_alvo_modelo": "PL_SETORIAL"}
+    dcf_op = {"disponivel": True, "preco_alvo": 1.61, "alertas_qualidade": []}
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(
+        _consolidado_fake(sinal_extra=sinal_extra, dcf_operacional=dcf_op)
+    )
+    assert detalhado["divergencias_entre_modelos"]["disponivel"] is False
+
+
+def test_resumo_detalhado_premissas_mais_influentes_cita_os_dois_motores():
+    dcf_op = {
+        "disponivel": True, "preco_alvo": 9.0, "alertas_qualidade": [],
+        "premissas": {"wacc": 0.11}, "fonte_premissas": "histórico real (mock)",
+    }
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake(dcf_operacional=dcf_op))
+    premissas = " | ".join(detalhado["premissas_mais_influentes"])
+    assert "Motor agregado" in premissas
+    assert "Motor operacional" in premissas
+    assert "histórico real (mock)" in premissas
+
+
+def test_resumo_detalhado_nota_metodologica_sempre_presente():
+    detalhado = consolidacao.montar_resumo_executivo_detalhado(_consolidado_fake())
+    assert "determinístic" in detalhado["nota_metodologica"]
+
+
 def test_parecer_market_expoe_crescimento_ebitda_fcf_e_conversao_caixa():
     dados = {
         "fundamentos": {"preco": 20.0, "roe": 15.0},

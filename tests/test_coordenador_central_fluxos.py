@@ -762,3 +762,145 @@ def test_analisar_ticker_research_vs_dcf_falha_inesperada_nunca_derruba_o_fluxo(
     # a falha da comparação de research nunca derruba o que já foi anexado.
     assert consolidado["dcf_operacional"]["preco_alvo"] == 10.0
     assert consolidado["status_execucao"] in {"CONCLUIDA", "PARCIAL"}
+
+
+# ============================================================
+# Reverse DCF (missão "Visão 360 - expor dados ocultos", 2026-12-18,
+# item 1 do pedido) - camada ADITIVA: `dcf.resolver_crescimento_
+# implicito` e `dcf_operacional.resolver_margem_ebit_implicita` já
+# existiam prontas/testadas (Fase 3/M4), só nunca eram chamadas no
+# pipeline automático. `_reverse_dcf` reaproveita premissas_dcf/
+# premissas_op JÁ calculados nesta mesma análise - zero chamada de rede
+# nova, zero 2a consulta a research_premissas.
+# ============================================================
+
+def test_analisar_ticker_anexa_reverse_dcf_disponivel_nos_dois_motores(persistencia_mockada):
+    """Reverse real (sem mockar os resolvers): premissas completas e
+    coerentes nos dois motores devem convergir (preco_alvo_round_trip
+    bate com o preço de mercado usado)."""
+    premissas_op_fake = {
+        "motivo_bloqueio": None, "receita_base": 1000.0, "aliquota_impostos": 0.3,
+        "wacc": 0.12, "g_terminal": 0.03, "divida_liquida": 200.0, "acoes": 100.0,
+        "crescimento_receita": [0.05] * 5, "margem_ebit": [0.2] * 5,
+        "da_sobre_receita": [0.05] * 5, "capex_sobre_receita": [0.06] * 5,
+        "capital_giro_sobre_receita_incremental": [0.1] * 5,
+    }
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker", dados={"fundamentos": {"preco": 12.0}}),
+        "comparador": _resultado("comparador"), "memoria_research": _resultado("memoria_research"),
+        "noticias": _resultado("noticias"), "catalisadores": _resultado("catalisadores"),
+        "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       return_value=dict(premissas_op_fake)), \
+         patch.object(fluxos, "calcular_dcf_operacional", return_value={"disponivel": True, "preco_alvo": 10.0}):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    reverse = consolidado["reverse_dcf"]
+    assert reverse["preco_mercado_usado"] == 12.0
+    # motor agregado: premissas automáticas estão bloqueadas nesta sessão
+    # de teste (fixture autouse _premissas_automaticas_mockadas) - reverse
+    # correto é "indisponível", nunca um número inventado.
+    assert reverse["crescimento_terminal_implicito_motor_agregado"]["disponivel"] is False
+    # motor operacional: premissas completas e plausíveis (preço de
+    # mercado dentro do range ±20pp padrão) - reverse deve convergir.
+    operacional = reverse["margem_ebit_implicita_motor_operacional"]
+    assert operacional["disponivel"] is True
+    assert operacional["preco_alvo_round_trip"] == pytest.approx(12.0, rel=1e-4)
+
+
+def test_analisar_ticker_reverse_dcf_sem_premissas_fica_indisponivel_com_motivo(persistencia_mockada):
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       return_value={"motivo_bloqueio": "banco/seguradora (mock).", "tipo_bloqueio": "REJEICAO_MODELO"}), \
+         patch.object(fluxos, "calcular_dcf_operacional", return_value={"disponivel": False, "motivo": "bloqueado"}):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    reverse = consolidado["reverse_dcf"]
+    assert reverse["crescimento_terminal_implicito_motor_agregado"]["disponivel"] is False
+    assert reverse["margem_ebit_implicita_motor_operacional"]["disponivel"] is False
+    assert reverse["margem_ebit_implicita_motor_operacional"]["motivo"]
+
+
+def test_analisar_ticker_reverse_dcf_falha_inesperada_nunca_derruba_o_fluxo(persistencia_mockada):
+    """Se o motor operacional falha ANTES do reverse (exceção dentro de
+    _anexar_dcf_operacional), reverse_dcf ainda existe com o mesmo
+    formato (os dois motores), nunca uma chave ausente."""
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       side_effect=RuntimeError("boom")):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    reverse = consolidado["reverse_dcf"]
+    assert reverse["crescimento_terminal_implicito_motor_agregado"]["disponivel"] is False
+    assert reverse["margem_ebit_implicita_motor_operacional"]["disponivel"] is False
+    assert consolidado["status_execucao"] in {"CONCLUIDA", "PARCIAL"}  # nunca lançou
+
+
+def test_analisar_ticker_reverse_dcf_resolver_lancando_excecao_isola_cada_lado(persistencia_mockada):
+    """Um resolver falhando não impede o outro de responder - cada lado
+    é protegido por try/except independente."""
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       return_value={"motivo_bloqueio": None}), \
+         patch.object(fluxos, "calcular_dcf_operacional", return_value={"disponivel": True, "preco_alvo": 10.0}), \
+         patch.object(fluxos, "resolver_margem_ebit_implicita", side_effect=RuntimeError("boom margem")):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    reverse = consolidado["reverse_dcf"]
+    assert reverse["margem_ebit_implicita_motor_operacional"]["disponivel"] is False
+    assert "boom margem" in reverse["margem_ebit_implicita_motor_operacional"]["motivo"]
+    # o outro lado (motor agregado) segue seu próprio caminho normal,
+    # sem ser afetado pela exceção do lado operacional.
+    assert "disponivel" in reverse["crescimento_terminal_implicito_motor_agregado"]
+
+
+# ============================================================
+# Resumo executivo DETALHADO (missão "Visão 360 - expor dados ocultos",
+# 2026-12-18, item 5 do pedido) - consolidado['resumo_executivo_
+# detalhado'], montado DEPOIS de todas as camadas aditivas (dcf_
+# operacional, contexto_setorial) já terem sido anexadas.
+# ============================================================
+
+def test_analisar_ticker_anexa_resumo_executivo_detalhado(persistencia_mockada):
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.premissas_operacional_automatico, "montar_premissas_dcf_operacional",
+                       return_value={"motivo_bloqueio": None}), \
+         patch.object(fluxos, "calcular_dcf_operacional", return_value={"disponivel": True, "preco_alvo": 10.0}):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    detalhado = consolidado["resumo_executivo_detalhado"]
+    assert detalhado["ticker"] == "PETR4"
+    assert "tese_central" in detalhado
+    assert "divergencias_entre_modelos" in detalhado
+    assert "nota_metodologica" in detalhado
+
+
+def test_analisar_ticker_resumo_executivo_detalhado_falha_inesperada_nunca_derruba_o_fluxo(persistencia_mockada):
+    with patch.object(fluxos.executor, "executar_varios", return_value={
+        "analise_ticker": _resultado("analise_ticker"), "comparador": _resultado("comparador"),
+        "memoria_research": _resultado("memoria_research"), "noticias": _resultado("noticias"),
+        "catalisadores": _resultado("catalisadores"), "resultados_corporativos": _resultado("resultados_corporativos"),
+    }), \
+         patch.object(fluxos.consolidacao, "montar_resumo_executivo_detalhado", side_effect=RuntimeError("boom resumo")):
+        consolidado = fluxos.analisar_ticker("PETR4")
+
+    assert consolidado["resumo_executivo_detalhado"]["disponivel"] is False
+    assert "boom resumo" in consolidado["resumo_executivo_detalhado"]["motivo"]
+    assert consolidado["status_execucao"] in {"CONCLUIDA", "PARCIAL"}

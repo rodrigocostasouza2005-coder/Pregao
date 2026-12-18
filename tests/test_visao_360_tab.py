@@ -577,6 +577,199 @@ def test_valuation_mostra_resumo_e_cenarios_com_motivo_quando_nao_ha_dcf():
 
 
 # ============================================================
+# 1b. DCF operacional automático + reverse DCF + red flags + margem de
+#     segurança (missão "Visão 360 - expor dados ocultos", 2026-12-18) -
+#     tudo lido de consolidado['dcf_operacional']/['reverse_dcf'], nunca
+#     recalculado pela UI.
+# ============================================================
+
+_DCF_OPERACIONAL_OK = {
+    "disponivel": True, "metodo": "DCF operacional de 5 anos + Gordon Growth",
+    "moeda": "R$", "preco_alvo": 9.0, "upside_pct": -76.6, "margem_seguranca_pct": -327.8,
+    "preco_alvo_motor_agregado": 52.0, "divergencia_vs_motor_agregado_pct": -82.7,
+    "fonte_premissas": "Automático — histórico real (yfinance), mediana/fade (mock de teste).",
+    "premissas": {
+        "margem_ebit": [0.2] * 5,
+        "historico_anos_usados": [2025, 2024, 2023],
+        "receita_base": 1_000_000_000.0,
+        "_diagnostico": {
+            "taxa_inicial_crescimento": 0.0542, "crescimentos_yoy_historicos": [0.04, 0.06, 0.055],
+            "margem_ebit_mediana": 0.2, "margens_historicas": [0.19, 0.2, 0.21],
+            "da_sobre_receita_mediana": 0.05, "da_sobre_receita_historicas": [0.05, 0.05, 0.05],
+            "capex_sobre_receita_mediana": 0.06, "capex_sobre_receita_historicas": [0.05, 0.06, 0.07],
+            "aliquota_efetiva_mediana": 0.3, "aliquotas_historicas_anos_com_lucro": [0.3, 0.3],
+        },
+    },
+    "projecao": [
+        {"ano": 1, "receita": 1_054_200_000.0, "ebit": 210_840_000.0, "nopat": 147_588_000.0,
+         "depreciacao_amortizacao": 52_710_000.0, "capex": 63_252_000.0, "fcf": 120_000_000.0},
+    ],
+    "alertas_qualidade": [
+        {"tipo": "capex_estrutural_alto", "severidade": "alerta",
+         "mensagem": "CAPEX/receita subiu em todos os exercícios disponíveis (mock)."},
+    ],
+}
+
+_REVERSE_DCF_OK = {
+    "preco_mercado_usado": 38.5,
+    "crescimento_terminal_implicito_motor_agregado": {
+        "disponivel": True, "g_terminal_implicito": 0.045, "preco_alvo_round_trip": 38.5,
+    },
+    "margem_ebit_implicita_motor_operacional": {
+        "disponivel": True, "delta_margem_ebit_implicito_pp": 5.1,
+        "margem_ebit_implicita_vetor": [0.251] * 5, "preco_alvo_round_trip": 38.5,
+    },
+    "fonte": "Bisseção sobre os motores de DCF já existentes (mock de teste).",
+}
+
+
+def _consolidado_com_dcf_operacional(**kwargs) -> dict:
+    analistas = [{
+        "id": "model_builder", "nome": "Model Builder", "recomendacao": "MODELADO",
+        "premissas": {"wacc": 0.12, "g_terminal": 0.03}, "fontes": ["CAPM automático (mock)"],
+    }]
+    base = _consolidado(analistas=analistas)
+    base["dcf_operacional"] = kwargs.get("dcf_operacional", _DCF_OPERACIONAL_OK)
+    base["reverse_dcf"] = kwargs.get("reverse_dcf", _REVERSE_DCF_OK)
+    return base
+
+
+def test_dcf_operacional_disponivel_mostra_margem_seguranca_divergencia_e_red_flag():
+    at = _roda(_script(analise=_consolidado_com_dcf_operacional()))
+    textos = _textos(at)
+    assert "DCF operacional (bottom-up automático)" in textos
+    assert "MARGEM DE SEGURANÇA" in textos
+    # exigência explícita: margem de segurança != potencial/upside
+    assert "Margem de segurança ≠ potencial de valorização" in textos
+    assert "Divergência vs. motor agregado" in textos
+    assert "Alertas de qualidade contábil" in textos
+    assert "NUNCA uma recomendação de compra ou venda" in textos
+    assert "CAPEX/receita subiu em todos os exercícios" in textos
+
+
+def test_dcf_operacional_sem_alertas_mostra_mensagem_explicita_de_checagem_vazia():
+    dcf_sem_alertas = dict(_DCF_OPERACIONAL_OK)
+    dcf_sem_alertas["alertas_qualidade"] = []
+    at = _roda(_script(analise=_consolidado_com_dcf_operacional(dcf_operacional=dcf_sem_alertas)))
+    textos = _textos(at)
+    assert "Nenhum red flag de qualidade contábil disparado" in textos
+
+
+def test_dcf_operacional_indisponivel_mostra_motivo_real_sem_inventar_numero():
+    dcf_bloqueado = {
+        "disponivel": False, "motivo": "não se aplica a instituições financeiras/seguradoras (mock).",
+        "alertas_qualidade": [],
+    }
+    at = _roda(_script(analise=_consolidado_com_dcf_operacional(dcf_operacional=dcf_bloqueado)))
+    textos = _textos(at)
+    assert "DCF operacional indisponível" in textos
+    assert "não se aplica a instituições financeiras" in textos
+    assert "MARGEM DE SEGURANÇA" not in textos  # sem DCF disponível, não inventa margem
+
+
+def test_projecao_operacional_distingue_historico_real_de_projecao():
+    at = _roda(_script(secao=None, analise=_consolidado_com_dcf_operacional()))
+    # a tabela de projeção fica num expander fechado por padrão - abre
+    # via API de teste do AppTest em vez de clique real.
+    for exp in at.expander:
+        if "Projeção ano a ano" in (exp.label or ""):
+            exp.expanded = True
+    at.run()
+    textos = _textos(at)
+    assert "HISTÓRICO REAL" in textos
+    assert "PROJEÇÃO · FADE AUTOMÁTICO" in textos
+    assert "mediana de 3 crescimento(s) YoY histórico(s) real(is)" in textos or "mediana de 3" in textos
+
+
+def test_reverse_dcf_mostra_premissa_implicita_lado_a_lado_com_tradicional():
+    at = _roda(_script(analise=_consolidado_com_dcf_operacional()))
+    textos = _textos(at)
+    assert "Premissas implícitas de mercado (Reverse DCF)" in textos
+    assert "CRESCIMENTO IMPLÍCITO (MERCADO)" in textos
+    assert "PREMISSA EQUIVALENTE (DCF TRADICIONAL)" in textos
+    assert "MARGEM EBIT IMPLÍCITA (MERCADO)" in textos
+    assert "PREMISSA EQUIVALENTE (DCF OPERACIONAL)" in textos
+
+
+def test_reverse_dcf_sem_solucao_mostra_motivo_explicito_nunca_numero_inventado():
+    reverse_sem_solucao = {
+        "preco_mercado_usado": 38.5,
+        "crescimento_terminal_implicito_motor_agregado": {
+            "disponivel": False, "motivo": "preço de mercado exigiria g_terminal acima do WACC (mock).",
+        },
+        "margem_ebit_implicita_motor_operacional": {
+            "disponivel": False,
+            "motivo": "patrimônio projetado não fica positivo em NENHUM ponto do intervalo testado (mock).",
+        },
+        "fonte": "mock",
+    }
+    at = _roda(_script(analise=_consolidado_com_dcf_operacional(reverse_dcf=reverse_sem_solucao)))
+    textos = _textos(at)
+    assert "Crescimento implícito (motor agregado) indisponível" in textos
+    assert "g_terminal acima do WACC" in textos
+    assert "Margem EBIT implícita (motor operacional) indisponível" in textos
+    assert "patrimônio projetado não fica positivo" in textos
+    assert "CRESCIMENTO IMPLÍCITO (MERCADO)" not in textos
+
+
+# ============================================================
+# 1c. Resumo executivo DETALHADO (item 5) - expander no Veredito do
+#     Comitê, lido de consolidado['resumo_executivo_detalhado'].
+# ============================================================
+
+_RESUMO_DETALHADO_OK = {
+    "ticker": "PETR4",
+    "tese_central": "Recomendação do Comitê: COMPRA (confiança ALTA). Preço justo de referência: R$ 52,00.",
+    "fatores_positivos": ["Rentabilidade: ROE acima da mediana do setor (mock)."],
+    "riscos": ["Alavancagem: dívida líquida/EBITDA elevada (mock)."],
+    "qualidade_financeira_operacional": {
+        "n_alertas": 1, "alertas": [],
+        "texto": "1 alerta(s) de qualidade de dado/contábil disparado(s) - NUNCA uma recomendação de compra ou venda (mock).",
+    },
+    "avaliacao_intrinseca": {"preco_atual": 38.5, "preco_alvo_modelo": 52.0},
+    "divergencias_entre_modelos": {
+        "disponivel": True, "divergente": True,
+        "texto": "Os dois motores de preço-alvo DIVERGEM significativamente: agregado = 8.17; operacional = 1.61 (mock).",
+        "preco_alvo_motor_agregado": 8.17, "preco_alvo_motor_operacional": 1.61,
+    },
+    "premissas_mais_influentes": ["Motor agregado (DCF): WACC/Ke = 12.00% (mock)."],
+    "nota_metodologica": "Síntese determinística, montada a partir dos dados já calculados nesta análise (mock).",
+}
+
+
+def test_resumo_executivo_detalhado_aparece_no_veredito_com_divergencia_explicita():
+    """A LABEL do expander ("Síntese detalhada da análise") não entra em
+    `_textos()` (que só coleta markdown/caption - ver docstring da
+    função) - checa a presença do EXPANDER pelo rótulo via `at.expander`
+    e o CONTEÚDO (texto dentro dele) via `_textos()`, nunca o rótulo
+    dentro de `_textos()`."""
+    consolidado = _consolidado(analistas=[])
+    consolidado["resumo_executivo_detalhado"] = _RESUMO_DETALHADO_OK
+    at = _roda(_script(analise=consolidado))
+    rotulos_expander = [exp.label for exp in at.expander]
+    assert any("Síntese detalhada" in (r or "") for r in rotulos_expander)
+    for exp in at.expander:
+        if "Síntese detalhada" in (exp.label or ""):
+            exp.expanded = True
+    at.run()
+    textos = _textos(at)
+    assert "Fatores positivos" in textos
+    assert "Riscos e pontos de atenção" in textos
+    assert "Qualidade financeira/operacional" in textos
+    assert "Premissas que mais influenciam o valuation" in textos
+    # caso real documentado (RADL3): os dois números aparecem, nenhuma média
+    assert "8.17" in textos or "8,17" in textos
+    assert "1.61" in textos or "1,61" in textos
+
+
+def test_resumo_executivo_detalhado_ausente_nao_quebra_a_tela():
+    consolidado = _consolidado(analistas=[])
+    at = _roda(_script(analise=consolidado))  # sem 'resumo_executivo_detalhado' no dict
+    rotulos_expander = [exp.label for exp in at.expander]
+    assert not any("Síntese detalhada" in (r or "") for r in rotulos_expander)
+
+
+# ============================================================
 # 2. Sem análise do Comitê (lista vazia) - CTA de executar, nunca inventa
 #    recomendação.
 # ============================================================
