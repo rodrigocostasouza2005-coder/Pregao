@@ -816,6 +816,67 @@ def _render_score_detalhado(sinal: dict, confianca: dict):
         )
 
 
+def _render_resumo_executivo_detalhado(consolidado: dict):
+    """Item 5 do pedido ("Visão 360 - expor dados ocultos", 2026-12-18):
+    síntese real da análise - tese central, fatores positivos/riscos,
+    qualidade financeira/operacional, avaliação intrínseca e divergências
+    entre modelos. Tudo lido de `consolidado['resumo_executivo_
+    detalhado']`, já montado por data/coordenador_central/
+    consolidacao.py:montar_resumo_executivo_detalhado (determinístico,
+    zero IA nova) - nunca recalculado aqui.
+
+    Fica num expander: complementa (nunca substitui) a frase de
+    cobertura de `consolidado['resumo_executivo']` já exibida acima -
+    quem quer só o veredito rápido não precisa abrir isto."""
+    detalhado = consolidado.get("resumo_executivo_detalhado")
+    if not isinstance(detalhado, dict) or detalhado.get("disponivel") is False:
+        return
+    with st.expander("Síntese detalhada da análise"):
+        st.markdown(f"<div class='v360-texto'>{html.escape(str(detalhado.get('tese_central') or ''))}</div>",
+                    unsafe_allow_html=True)
+
+        divergencia = detalhado.get("divergencias_entre_modelos") or {}
+        if divergencia.get("disponivel") and divergencia.get("texto"):
+            nivel_cor = "var(--destaque)" if divergencia.get("divergente") else "var(--cinza)"
+            st.markdown(
+                f"<div class='v360-aviso-confianca' style='color:{nivel_cor}; border-left-color:{nivel_cor};'>"
+                f"{html.escape(str(divergencia['texto']))}</div>",
+                unsafe_allow_html=True,
+            )
+        elif divergencia.get("motivo"):
+            st.markdown(
+                f"<div class='v360-nota'>Divergência entre motores de preço-alvo não avaliada: "
+                f"{html.escape(str(divergencia['motivo']))}</div>",
+                unsafe_allow_html=True,
+            )
+
+        positivos = [str(p) for p in (detalhado.get("fatores_positivos") or [])]
+        riscos = [str(r) for r in (detalhado.get("riscos") or [])]
+        if positivos:
+            ds.subtitulo("Fatores positivos")
+            ds.lista_compacta(html.escape(p) for p in positivos)
+        if riscos:
+            ds.subtitulo("Riscos e pontos de atenção")
+            ds.lista_compacta(html.escape(r) for r in riscos)
+
+        qualidade = detalhado.get("qualidade_financeira_operacional") or {}
+        if qualidade.get("texto"):
+            ds.subtitulo("Qualidade financeira/operacional")
+            st.markdown(f"<div class='v360-nota'>{html.escape(str(qualidade['texto']))}</div>",
+                        unsafe_allow_html=True)
+
+        premissas = [str(p) for p in (detalhado.get("premissas_mais_influentes") or [])]
+        if premissas:
+            ds.subtitulo("Premissas que mais influenciam o valuation")
+            ds.lista_compacta(html.escape(p) for p in premissas)
+
+        if detalhado.get("nota_metodologica"):
+            st.markdown(
+                f"<div class='v360-nota'>{html.escape(str(detalhado['nota_metodologica']))}</div>",
+                unsafe_allow_html=True,
+            )
+
+
 def _render_veredito(ticker: str, comite: dict, prefs: dict):
     """Resumo executivo do Comitê no topo da tela: RECOMENDAÇÃO,
     CONFIANÇA, PREÇO-ALVO, POTENCIAL, SCORE e COBERTURA - organizados em
@@ -972,6 +1033,7 @@ def _render_veredito(ticker: str, comite: dict, prefs: dict):
             "</div>",
             unsafe_allow_html=True,
         )
+    _render_resumo_executivo_detalhado(consolidado)
     if sinal.get("justificativa"):
         st.markdown(f"<div class='v360-nota'>{html.escape(str(sinal['justificativa']))}</div>",
                     unsafe_allow_html=True)
@@ -1769,6 +1831,303 @@ def _render_sensibilidade_resumo(model_builder: dict, prefs: dict) -> bool:
     return True
 
 
+# ============================================================
+# DCF operacional automático + reverse DCF (missão "Visão 360 - expor
+# dados ocultos", 2026-12-18) - todo número abaixo já está calculado em
+# `consolidado['dcf_operacional']`/`consolidado['reverse_dcf']` (data/
+# coordenador_central/fluxos.py:_anexar_dcf_operacional/_reverse_dcf) e
+# em `consolidado['dcf_operacional']['alertas_qualidade']` (data/
+# coordenador_central/qualidade_contabil.py) - a auditoria que originou
+# esta missão encontrou que esses três recursos JÁ RODAVAM em produção,
+# testados, mas a UI nunca lia as chaves certas. Nada aqui recalcula
+# nada: é composição sobre o consolidado, mesmo princípio do resto deste
+# módulo (ver docstring do topo do arquivo)."""
+
+_ROTULO_NIVEL_ALERTA_QUALIDADE = {
+    "alerta": ds.NIVEL_ALERTA,
+}
+
+
+def _render_alertas_qualidade(dcf_operacional: dict):
+    """Item 2 do pedido: red flags de qualidade contábil (data/
+    coordenador_central/qualidade_contabil.py) - cada um já vem com tipo,
+    mensagem e evidência; `severidade` do módulo é sempre "alerta"
+    (nunca "bloqueio" - ver docstring daquele módulo), reaproveitada
+    aqui, nunca substituída por uma escala nova.
+
+    Exigência explícita do Rodrigo: deixar INEQUÍVOCO, visual e
+    textualmente, que isto é sinal de qualidade de DADO/CONTÁBIL - nunca
+    recomendação de compra/venda. O banner de aviso é renderizado mesmo
+    quando a lista está vazia (confirma que a checagem rodou e não achou
+    nada), e também quando `disponivel=False` (explica por que não deu
+    pra nem tentar) - nunca um silêncio ambíguo entre "sem red flag" e
+    "não checou"."""
+    alertas = dcf_operacional.get("alertas_qualidade")
+    if alertas is None:
+        return  # análise antiga/mock sem esta chave - nunca finge ter checado
+    ds.subtitulo("Alertas de qualidade contábil")
+    st.markdown(
+        "<div class='v360-aviso-confianca'>Isto é sinal de QUALIDADE DE DADO/CONTÁBIL (lucro vs. caixa, "
+        "cobertura de juros, CAPEX estrutural) — <b>NUNCA uma recomendação de compra ou venda</b>. "
+        "Avalie junto do resto da tese do Comitê, nunca como veredito isolado.</div>",
+        unsafe_allow_html=True,
+    )
+    if not alertas:
+        ds.vazio("Nenhum red flag de qualidade contábil disparado nesta análise (ou histórico anual "
+                 "insuficiente para avaliar os 3 padrões).")
+        return
+    linhas = []
+    for alerta in alertas:
+        if not isinstance(alerta, dict):
+            continue
+        nivel = _ROTULO_NIVEL_ALERTA_QUALIDADE.get(str(alerta.get("severidade") or "").lower(), ds.NIVEL_ALERTA)
+        linhas.append(
+            ds.badge_html(str(alerta.get("tipo") or "ALERTA").upper().replace("_", " "), nivel)
+            + " " + html.escape(str(alerta.get("mensagem") or ""))
+        )
+    ds.lista_compacta(linhas)
+
+
+def _render_margem_seguranca(dcf_operacional: dict, fmt: str):
+    """Item 4 do pedido: margem de segurança (dcf_operacional.py:
+    `margem_seguranca_pct`, já calculada - `(1 - preço/valor_intrínseco)
+    × 100`) - nunca confundida com "potencial"/upside, que já aparece em
+    outro lugar da tela (ver `_render_veredito`/`_ROTULO_PRECO_ALVO`):
+    margem de segurança é sobre QUANTO O PREÇO PODE CAIR e ainda estar
+    dentro da tese; potencial/upside é sobre quanto pode SUBIR até o
+    preço-alvo. Os dois partem do MESMO valor intrínseco, lidos de
+    ângulos opostos - nota explícita abaixo pra nunca ficar ambíguo."""
+    if not dcf_operacional.get("disponivel"):
+        return
+    margem = dcf_operacional.get("margem_seguranca_pct")
+    alvo = dcf_operacional.get("preco_alvo")
+    moeda = dcf_operacional.get("moeda") or "R$"
+    ds.subtitulo("Margem de segurança (motor operacional)")
+    if margem is None:
+        ds.vazio("Margem de segurança indisponível: falta a cotação atual pra comparar com o valor "
+                 "intrínseco do motor operacional (upside/margem de segurança exigem os dois).")
+        return
+    metricas = [
+        ("VALOR INTRÍNSECO", _reais(alvo, fmt, moeda=moeda), "DCF operacional bottom-up"),
+        ("MARGEM DE SEGURANÇA", ds.variacao_html(margem, fmt), "preço atual vs. valor intrínseco"),
+    ]
+    st.markdown(ds.faixa_metricas_html(metricas, minimo=170), unsafe_allow_html=True)
+    st.markdown(
+        "<div class='v360-nota'>Margem de segurança ≠ potencial de valorização (upside, exibido no "
+        "Veredito/Resumo acima): margem de segurança mede a folga entre o preço ATUAL e o valor "
+        "intrínseco (quanto o preço pode cair e ainda estar dentro da tese); potencial mede quanto o "
+        "preço pode SUBIR até o preço-alvo. Valor negativo de margem de segurança significa que o preço "
+        "atual já está ACIMA do valor intrínseco deste motor — não há folga de proteção.</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_projecao_operacional(dcf_operacional: dict, fmt: str):
+    """Item 3 do pedido: projeção ano a ano alimentada pelos vetores REAIS
+    já calculados automaticamente (data/coordenador_central/
+    premissas_operacional.py), reaproveitando o MESMO padrão visual do
+    simulador manual (ui/dcf_operacional.py) - mas aqui a origem de cada
+    premissa é exposta (`_diagnostico`, já calculado por premissas_
+    operacional.py) em vez de "100% premissa digitada".
+
+    Distinção visual pedida explicitamente: histórico real (ano-base,
+    rótulo "histórico real") vs. projeção automática (5 anos seguintes,
+    rótulo "projeção · fade automático") - nunca a mesma aparência pros
+    dois, que têm nível de certeza diferente. Não há premissa manual
+    neste caminho automático (diferente do simulador de ui/
+    dcf_operacional.py) - por isso só duas categorias aparecem aqui."""
+    if not dcf_operacional.get("disponivel"):
+        motivo = dcf_operacional.get("motivo") or "motivo não informado nesta análise."
+        ds.vazio(f"Projeção operacional indisponível: {motivo}")
+        return
+    premissas = dcf_operacional.get("premissas") or {}
+    diagnostico = premissas.get("_diagnostico") or {}
+    moeda = dcf_operacional.get("moeda") or "R$"
+    projecao = dcf_operacional.get("projecao") or []
+    anos_hist = premissas.get("historico_anos_usados") or []
+    receita_base = premissas.get("receita_base")
+
+    fonte = dcf_operacional.get("fonte_premissas")
+    if fonte:
+        st.markdown(
+            f"<div class='v360-nota'>Origem das premissas: {html.escape(str(fonte))}</div>",
+            unsafe_allow_html=True,
+        )
+
+    # Origem de CADA premissa (pedido explícito: "crescimento ano 1: X%,
+    # de onde: mediana histórica N anos") - só o que `_diagnostico` já
+    # trouxe calculado, nunca um texto novo inventado aqui.
+    origens = []
+    if diagnostico.get("taxa_inicial_crescimento") is not None:
+        n = len(diagnostico.get("crescimentos_yoy_historicos") or [])
+        origens.append(
+            f"Crescimento de receita (ano 1): {diagnostico['taxa_inicial_crescimento']:+.1%} — mediana "
+            f"de {n} crescimento(s) YoY histórico(s) real(is); converge linearmente até o crescimento "
+            f"perpétuo (g terminal) no ano 5."
+        )
+    if diagnostico.get("margem_ebit_mediana") is not None:
+        n = len(diagnostico.get("margens_historicas") or [])
+        origens.append(
+            f"Margem EBIT (constante, 5 anos): {diagnostico['margem_ebit_mediana']:.1%} — mediana de "
+            f"{n} exercício(s) real(is) (EBIT ÷ receita)."
+        )
+    if diagnostico.get("da_sobre_receita_mediana") is not None:
+        n = len(diagnostico.get("da_sobre_receita_historicas") or [])
+        origens.append(
+            f"D&A/receita (constante, 5 anos): {diagnostico['da_sobre_receita_mediana']:.1%} — mediana "
+            f"de {n} exercício(s) real(is)."
+        )
+    if diagnostico.get("capex_sobre_receita_mediana") is not None:
+        n = len(diagnostico.get("capex_sobre_receita_historicas") or [])
+        origens.append(
+            f"CAPEX/receita (constante, 5 anos): {diagnostico['capex_sobre_receita_mediana']:.1%} — "
+            f"mediana de {n} exercício(s) real(is)."
+        )
+    if diagnostico.get("aliquota_efetiva_mediana") is not None:
+        n = len(diagnostico.get("aliquotas_historicas_anos_com_lucro") or [])
+        origens.append(
+            f"Alíquota efetiva de impostos: {diagnostico['aliquota_efetiva_mediana']:.1%} — mediana de "
+            f"{n} exercício(s) real(is) com lucro antes de impostos positivo."
+        )
+    if origens:
+        with st.expander("De onde vem cada premissa desta projeção"):
+            ds.lista_compacta(html.escape(o) for o in origens)
+
+    cabecalhos = [("Ano", "e"), ("Origem", "e"), ("Receita", "d"), ("EBIT", "d"), ("NOPAT", "d"),
+                  ("D&A", "d"), ("CAPEX", "d"), ("FCF", "d")]
+    linhas_tabela = []
+    if isinstance(receita_base, (int, float)) and not isinstance(receita_base, bool):
+        ano_label = str(anos_hist[0]) if anos_hist else "ano-base"
+        linhas_tabela.append([
+            (html.escape(ano_label), "e"),
+            (ds.badge_html("HISTÓRICO REAL", ds.NIVEL_NEUTRO), "e"),
+            (_reais(receita_base, fmt, moeda=moeda), "d"),
+            ("—", "d"), ("—", "d"), ("—", "d"), ("—", "d"), ("—", "d"),
+        ])
+    for item in projecao:
+        linhas_tabela.append([
+            (f"Ano {item.get('ano')}", "e"),
+            (ds.badge_html("PROJEÇÃO · FADE AUTOMÁTICO", ds.NIVEL_ALERTA), "e"),
+            (_reais(item.get("receita"), fmt, moeda=moeda), "d"),
+            (_reais(item.get("ebit"), fmt, moeda=moeda), "d"),
+            (_reais(item.get("nopat"), fmt, moeda=moeda), "d"),
+            (_reais(item.get("depreciacao_amortizacao"), fmt, moeda=moeda), "d"),
+            (_reais(item.get("capex"), fmt, moeda=moeda), "d"),
+            (_reais(item.get("fcf"), fmt, moeda=moeda), "d"),
+        ])
+    if linhas_tabela:
+        st.markdown(ds.tabela_html(cabecalhos, linhas_tabela, min_largura=760), unsafe_allow_html=True)
+
+
+def _render_reverse_dcf(consolidado: dict, model_builder: dict, dcf_operacional: dict):
+    """Item 1 do pedido: reverse DCF - que crescimento perpétuo (motor
+    agregado) e que margem EBIT (motor operacional) o MERCADO já embute
+    no preço de hoje, lado a lado com a premissa EQUIVALENTE do DCF
+    tradicional (mesmo motor). `consolidado['reverse_dcf']` já vem
+    calculado por data/coordenador_central/fluxos.py:_reverse_dcf (zero
+    cálculo nesta função). 'Sem solução' dentro do intervalo plausível é
+    um resultado VÁLIDO do modelo (as funções de origem já documentam
+    isso) - nunca escondido nem tratado como erro aqui."""
+    reverse = consolidado.get("reverse_dcf")
+    if not isinstance(reverse, dict):
+        return
+    agregado = reverse.get("crescimento_terminal_implicito_motor_agregado") or {}
+    operacional = reverse.get("margem_ebit_implicita_motor_operacional") or {}
+    if not agregado and not operacional:
+        return
+
+    ds.subtitulo("Premissas implícitas de mercado (Reverse DCF)")
+    st.markdown(
+        "<div class='v360-nota'>Pergunta inversa do DCF: dado o preço de HOJE, que premissa o mercado já "
+        "embute? Comparação direta com a premissa equivalente usada no DCF tradicional do mesmo motor — "
+        "nenhum preço-alvo é recalculado aqui, e 'sem solução dentro do intervalo plausível' é um "
+        "resultado válido do modelo, não um erro.</div>",
+        unsafe_allow_html=True,
+    )
+
+    premissas_agregado = model_builder.get("premissas") or {}
+    g_premissa = premissas_agregado.get("g_terminal")
+    if agregado.get("disponivel"):
+        metricas = [("CRESCIMENTO IMPLÍCITO (MERCADO)", ds.pct_html(agregado.get("g_terminal_implicito")),
+                     "motor agregado · DCF")]
+        if isinstance(g_premissa, (int, float)) and not isinstance(g_premissa, bool):
+            metricas.append(("PREMISSA EQUIVALENTE (DCF TRADICIONAL)", ds.pct_html(g_premissa),
+                              "g terminal usado no DCF do Comitê"))
+        st.markdown(ds.faixa_metricas_html(metricas, minimo=190), unsafe_allow_html=True)
+    elif agregado.get("motivo"):
+        st.markdown(
+            f"<div class='v360-nota'>Crescimento implícito (motor agregado) indisponível: "
+            f"{html.escape(str(agregado['motivo']))}</div>",
+            unsafe_allow_html=True,
+        )
+
+    margem_vetor_op = (dcf_operacional.get("premissas") or {}).get("margem_ebit") or []
+    margem_premissa = margem_vetor_op[0] if margem_vetor_op else None
+    if operacional.get("disponivel"):
+        delta = operacional.get("delta_margem_ebit_implicito_pp")
+        margem_vetor_implicito = operacional.get("margem_ebit_implicita_vetor") or []
+        margem_implicita = margem_vetor_implicito[0] if margem_vetor_implicito else None
+        rotulo_delta = f"delta de {delta:+.1f} p.p. sobre a mediana histórica" if delta is not None else "motor operacional"
+        metricas = [("MARGEM EBIT IMPLÍCITA (MERCADO)", ds.pct_html(margem_implicita), rotulo_delta)]
+        if isinstance(margem_premissa, (int, float)) and not isinstance(margem_premissa, bool):
+            metricas.append(("PREMISSA EQUIVALENTE (DCF OPERACIONAL)", ds.pct_html(margem_premissa),
+                              "margem EBIT mediana histórica usada no DCF operacional"))
+        st.markdown(ds.faixa_metricas_html(metricas, minimo=190), unsafe_allow_html=True)
+    elif operacional.get("motivo"):
+        st.markdown(
+            f"<div class='v360-nota'>Margem EBIT implícita (motor operacional) indisponível: "
+            f"{html.escape(str(operacional['motivo']))}</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def _render_dcf_operacional(ticker: str, consolidado: dict, model_builder: dict, prefs: dict):
+    """Seção "DCF Operacional (bottom-up automático)" - reúne os itens
+    1-4 da missão "Visão 360 - expor dados ocultos" (2026-12-18): reverse
+    DCF, red flags de qualidade contábil, projeção ano a ano e margem de
+    segurança. Tudo lido de `consolidado['dcf_operacional']`/
+    `consolidado['reverse_dcf']`, já calculados por data/
+    coordenador_central/fluxos.py em TODO `analisar_ticker` - nunca
+    recalculado aqui."""
+    fmt = prefs["formato_numerico"]
+    dcf_operacional = consolidado.get("dcf_operacional")
+    if not isinstance(dcf_operacional, dict):
+        return
+    ds.secao("DCF operacional (bottom-up automático)",
+             "projeção receita → EBIT → NOPAT → FCF, histórico real + fade automático")
+    if not dcf_operacional.get("disponivel"):
+        ds.vazio(
+            f"DCF operacional indisponível para {html.escape(ticker)}: "
+            f"{html.escape(str(dcf_operacional.get('motivo') or 'motivo não informado nesta análise.'))}"
+        )
+        # Red flags/reverse DCF continuam úteis mesmo com o motor
+        # operacional bloqueado - alertas_qualidade usa só histórico
+        # anual (não depende do DCF ter calculado) e o reverse do motor
+        # AGREGADO pode continuar disponível mesmo com o operacional
+        # bloqueado.
+        _render_alertas_qualidade(dcf_operacional)
+        _render_reverse_dcf(consolidado, model_builder, dcf_operacional)
+        return
+
+    divergencia = dcf_operacional.get("divergencia_vs_motor_agregado_pct")
+    alvo_agregado = dcf_operacional.get("preco_alvo_motor_agregado")
+    if isinstance(divergencia, (int, float)) and not isinstance(divergencia, bool):
+        st.markdown(
+            "<div class='v360-nota'>Divergência vs. motor agregado (DCF do Comitê, "
+            + _reais(alvo_agregado, fmt, moeda=dcf_operacional.get("moeda") or "R$")
+            + f"): {ds.variacao_html(divergencia, fmt)}. Os dois motores respondem a mesma pergunta com "
+            "premissas estruturalmente diferentes (Ke puro sobre FCFE líquido de dívida x WACC sobre "
+            "FCFF com dívida real) - divergir não é erro, mas uma divergência grande merece checar as "
+            "premissas de cada um antes de usar qualquer um dos dois isoladamente.</div>",
+            unsafe_allow_html=True,
+        )
+    _render_margem_seguranca(dcf_operacional, fmt)
+    _render_alertas_qualidade(dcf_operacional)
+    with st.expander("Projeção ano a ano e origem das premissas"):
+        _render_projecao_operacional(dcf_operacional, fmt)
+    _render_reverse_dcf(consolidado, model_builder, dcf_operacional)
+
+
 def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict,
                       perfil: dict | None = None):
     """Seção central do terminal, em 3 partes claramente separadas:
@@ -1912,6 +2271,13 @@ def _render_valuation(ticker: str, linha: dict | None, comite: dict, prefs: dict
         _render_cenarios_dcf(model_builder, prefs)
         _render_sensibilidade_resumo(model_builder, prefs)
         _render_valor_esperado_resumo(model_builder, moeda, prefs)
+
+    # DCF operacional automático + reverse DCF + red flags de qualidade
+    # contábil + margem de segurança (missão "Visão 360 - expor dados
+    # ocultos", 2026-12-18) - só existe depois de uma análise do Comitê
+    # (mesma condição de `model_builder`/cenários acima).
+    if comite["estado"] == "ok":
+        _render_dcf_operacional(ticker, consolidado, model_builder, prefs)
 
     # Qual método se aplica a ESTA empresa vem ANTES de oferecer o DCF:
     # pra banco/seguradora o modelo setorial substitui o DCF genérico

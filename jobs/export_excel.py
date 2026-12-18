@@ -540,6 +540,105 @@ def _preencher_resumo_executivo(ws, ticker: str, consolidado: dict | None, agora
             celula.alignment = Alignment(wrap_text=True, vertical="top")
             linha += 1
 
+    linha += 1
+    linha = _preencher_qualidade_e_reverse_dcf(ws, consolidado, linha)
+
+
+# ============================================================
+# Qualidade contábil (red flags) + margem de segurança + reverse DCF -
+# missão "Visão 360 - expor dados ocultos" (2026-12-18). Os três já
+# vêm calculados em consolidado['dcf_operacional']/['reverse_dcf'] (data/
+# coordenador_central/fluxos.py) - esta função só EXIBE, mesma aba
+# (Resumo Executivo, pedido explícito: "confirme se cabe numa aba
+# existente... sem redesenhar a estrutura de abas"), nunca recalcula
+# nada nem cria aba nova.
+# ============================================================
+
+def _preencher_qualidade_e_reverse_dcf(ws, consolidado: dict | None, linha: int) -> int:
+    dcf_operacional = (consolidado or {}).get("dcf_operacional") or {}
+    reverse_dcf = (consolidado or {}).get("reverse_dcf") or {}
+
+    ws.cell(row=linha, column=1, value="Alertas de qualidade contábil").font = FONTE_TITULO_SECAO
+    linha += 1
+    aviso = ws.cell(
+        row=linha, column=2,
+        value="Sinal de qualidade de DADO/CONTÁBIL (lucro vs. caixa, cobertura de juros, CAPEX "
+              "estrutural) — NUNCA uma recomendação de compra ou venda.",
+    )
+    aviso.font = FONTE_ALERTA
+    aviso.alignment = Alignment(wrap_text=True, vertical="top")
+    linha += 1
+    alertas = dcf_operacional.get("alertas_qualidade")
+    if not alertas:
+        ws.cell(row=linha, column=2, value=NAO_DISPONIVEL if alertas is None else
+                "Nenhum red flag disparado nesta análise (ou histórico insuficiente para avaliar).")
+        linha += 1
+    else:
+        for alerta in alertas:
+            if not isinstance(alerta, dict):
+                continue
+            tipo = str(alerta.get("tipo") or "—")
+            mensagem = str(alerta.get("mensagem") or "")
+            celula = ws.cell(row=linha, column=2, value=f"• [{tipo}] {mensagem}")
+            celula.alignment = Alignment(wrap_text=True, vertical="top")
+            linha += 1
+    linha += 1
+
+    ws.cell(row=linha, column=1, value="Margem de segurança (motor operacional)").font = FONTE_TITULO_SECAO
+    linha += 1
+    if not dcf_operacional.get("disponivel"):
+        ws.cell(row=linha, column=2,
+                value=f"{NAO_DISPONIVEL} — DCF operacional: "
+                      f"{dcf_operacional.get('motivo') or 'motivo não informado nesta análise.'}")
+        linha += 1
+    else:
+        moeda_op = dcf_operacional.get("moeda")
+        margem = dcf_operacional.get("margem_seguranca_pct")
+        _rotulo_valor(ws, linha, "Valor intrínseco (DCF operacional)", dcf_operacional.get("preco_alvo"),
+                      numero_formato=_fmt_moeda(moeda_op) if dcf_operacional.get("preco_alvo") is not None else None)
+        linha += 1
+        _rotulo_valor(
+            ws, linha, "Margem de segurança (%)", margem if margem is not None else NAO_DISPONIVEL,
+            numero_formato=_FMT_PERCENT_PONTOS if margem is not None else None,
+            comentario="Preço ATUAL vs. valor intrínseco - quanto o preço pode cair e ainda estar dentro "
+                       "da tese. NUNCA confundir com 'Potencial (modelo, %)' acima (upside até o "
+                       "preço-alvo) - são conceitos diferentes, os dois partem do mesmo valor intrínseco.",
+        )
+        linha += 1
+        divergencia = dcf_operacional.get("divergencia_vs_motor_agregado_pct")
+        if divergencia is not None:
+            _rotulo_valor(ws, linha, "Divergência vs. motor agregado (%)", divergencia,
+                          numero_formato=_FMT_PERCENT_PONTOS)
+            linha += 1
+    linha += 1
+
+    ws.cell(row=linha, column=1, value="Premissas implícitas de mercado (Reverse DCF)").font = FONTE_TITULO_SECAO
+    linha += 1
+    agregado = reverse_dcf.get("crescimento_terminal_implicito_motor_agregado") or {}
+    operacional = reverse_dcf.get("margem_ebit_implicita_motor_operacional") or {}
+    if not agregado and not operacional:
+        ws.cell(row=linha, column=2, value=NAO_DISPONIVEL)
+        linha += 1
+    else:
+        if agregado.get("disponivel"):
+            _rotulo_valor(ws, linha, "Crescimento implícito (motor agregado, %)",
+                          agregado.get("g_terminal_implicito"), numero_formato=_FMT_PERCENT_FRACAO)
+        else:
+            ws.cell(row=linha, column=1, value="Crescimento implícito (motor agregado)")
+            ws.cell(row=linha, column=2,
+                    value=f"{NAO_DISPONIVEL} — {agregado.get('motivo') or 'motivo não informado.'}")
+        linha += 1
+        if operacional.get("disponivel"):
+            vetor = operacional.get("margem_ebit_implicita_vetor") or []
+            _rotulo_valor(ws, linha, "Margem EBIT implícita (motor operacional, %)",
+                          vetor[0] if vetor else None, numero_formato=_FMT_PERCENT_FRACAO)
+        else:
+            ws.cell(row=linha, column=1, value="Margem EBIT implícita (motor operacional)")
+            ws.cell(row=linha, column=2,
+                    value=f"{NAO_DISPONIVEL} — {operacional.get('motivo') or 'motivo não informado.'}")
+        linha += 1
+    return linha
+
 
 # ============================================================
 # Aba 2 - Dados Históricos
