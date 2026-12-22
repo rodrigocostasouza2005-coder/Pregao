@@ -4,7 +4,9 @@ from unittest.mock import patch
 
 import pytest
 
-from data.coordenador_central.dcf import calcular_dcf, resolver_crescimento_implicito
+from data.coordenador_central.dcf import (
+    calcular_dcf, calcular_sensibilidade_dcf, resolver_crescimento_implicito,
+)
 from data.coordenador_central import premissas_automaticas as _pa
 
 
@@ -75,6 +77,72 @@ def test_dcf_aceita_caixa_liquido_como_divida_negativa():
     assert resultado["disponivel"] is True
     assert resultado["cenarios"]["base"]["valor_patrimonio"] > resultado["cenarios"]["base"]["valor_empresa"]
 
+
+
+# ============================================================================
+# Guard de patrimônio negativo (Etapa 1.2, 2026-12-22) - mesmo racional do
+# RAIL3 em dcf_operacional.py, replicado por cenário porque calcular_dcf
+# produz três cenários independentes.
+# ============================================================================
+
+def test_dcf_bloqueia_cenario_com_patrimonio_negativo_sem_bloquear_os_outros():
+    # Dívida líquida entre o valor da firma do cenário pessimista (~10979.6
+    # com as taxas-padrão de _premissas) e o do cenário base (~14030.8) -
+    # só o pessimista deveria cruzar pra patrimônio negativo.
+    resultado = calcular_dcf(_premissas(divida_liquida=12000.0), preco_atual=20.0)
+    assert resultado["disponivel"] is True  # premissas em si eram suficientes
+
+    pessimista = resultado["cenarios"]["pessimista"]
+    assert pessimista["disponivel"] is False
+    assert pessimista["preco_alvo"] is None
+    assert pessimista["upside_pct"] is None
+    assert pessimista["tipo_bloqueio"] == _pa.TIPO_BLOQUEIO_REJEICAO_MODELO
+    assert "patrim" in pessimista["motivo"].lower()
+    # Transparência: valor da firma/dívida continuam expostos mesmo bloqueado.
+    assert pessimista["valor_empresa"] < pessimista["divida_liquida"]
+
+    base = resultado["cenarios"]["base"]
+    otimista = resultado["cenarios"]["otimista"]
+    assert base["disponivel"] is True and base["preco_alvo"] is not None
+    assert otimista["disponivel"] is True and otimista["preco_alvo"] is not None
+
+
+def test_sensibilidade_dcf_marca_celula_indisponivel_quando_patrimonio_fica_negativo():
+    resultado = calcular_sensibilidade_dcf(_premissas(divida_liquida=11300.0), preco_atual=20.0)
+    assert resultado["disponivel"] is True
+
+    linha_wacc_alto = next(l for l in resultado["linhas"] if l["delta_wacc"] == pytest.approx(0.02))
+    celula_bloqueada = linha_wacc_alto["celulas"][0]
+    assert celula_bloqueada["disponivel"] is False
+    assert celula_bloqueada["preco_alvo"] is None
+    assert celula_bloqueada["motivo"] is not None and "patrim" in celula_bloqueada["motivo"].lower()
+
+    linha_wacc_base = next(l for l in resultado["linhas"] if l["delta_wacc"] == pytest.approx(0.0))
+    celula_disponivel = linha_wacc_base["celulas"][2]
+    assert celula_disponivel["disponivel"] is True
+    assert celula_disponivel["preco_alvo"] is not None
+
+
+def test_reverse_dcf_agregado_acha_fronteira_quando_guard_bloqueia_g_baixo():
+    # Dívida líquida entre o valor da firma do cenário base em g=0 (~11436.9)
+    # e em g=0.07 (~22331.1) - o guard bloqueia g_terminal baixo, mas existe
+    # solução em g mais alto porque valor_empresa(g) é monótono crescente
+    # (Gordon Growth).
+    premissas = _premissas(divida_liquida=12500.0)
+    bloqueado_em_zero = calcular_dcf({**premissas, "g_terminal": 0.0})["cenarios"]["base"]
+    assert bloqueado_em_zero["disponivel"] is False
+    disponivel_em_007 = calcular_dcf({**premissas, "g_terminal": 0.07})["cenarios"]["base"]
+    assert disponivel_em_007["disponivel"] is True
+
+    preco_sintetico = disponivel_em_007["preco_alvo"]
+    resultado = resolver_crescimento_implicito(premissas, preco_sintetico)
+
+    assert resultado["disponivel"] is True
+    assert resultado["g_terminal_implicito"] == pytest.approx(0.07, abs=1e-3)
+    # Prova de que a fronteira foi de fato buscada (não ficou presa em g=0,
+    # que estava bloqueado pelo guard).
+    assert resultado["dominio_busca"]["minimo"] > 0.0
+    assert resultado["preco_alvo_round_trip"] == pytest.approx(preco_sintetico, rel=1e-4)
 
 
 def test_fluxo_monta_premissas_somente_com_dados_observados_e_taxas_manuais():

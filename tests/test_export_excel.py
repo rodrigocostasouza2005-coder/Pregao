@@ -329,6 +329,46 @@ def test_sensibilidade_formula_bate_com_motor_python(_mocks_rede):
 
 
 # ============================================================
+# Guard de patrimônio negativo por cenário (Etapa 1.2, 2026-12-22)
+# ============================================================
+
+def test_dcf_patrimonio_negativo_no_cenario_mostra_texto_nunca_formula_viva(_mocks_rede, monkeypatch):
+    """Achado real da auditoria 2026-12-22: a fórmula nativa `=patrimônio/
+    ações` recalcularia um preço-alvo negativo AO VIVO no Excel mesmo com
+    o Python já tendo bloqueado o cenário (ver guard em
+    data/coordenador_central/dcf.py:calcular_dcf) - só gating em Python
+    não bastava. Dívida líquida escolhida pra bloquear SÓ o cenário base
+    (valor da firma ~R$13,48M) sem bloquear o otimista (~R$15,20M)."""
+    premissas_patrimonio_negativo = _premissas_ok(divida_liquida=14_000_000.0)
+    monkeypatch.setattr(
+        export_excel.premissas_automaticas, "montar_premissas_dcf",
+        lambda ticker, fundamentos: premissas_patrimonio_negativo,
+    )
+    resultado_py = calcular_dcf(premissas_patrimonio_negativo, preco_atual=42.0)
+    assert resultado_py["cenarios"]["base"]["disponivel"] is False
+    assert resultado_py["cenarios"]["otimista"]["disponivel"] is True
+
+    dados = export_excel.gerar_workbook_ticker("TESTE3")
+    ws_dcf = _carregar(dados, data_only=False)["DCF"]
+
+    celula_base = ws_dcf[f"B{export_excel.DCF_LINHA_PRECO_ALVO}"]
+    assert isinstance(celula_base.value, str) and not celula_base.value.startswith("=")
+    assert export_excel.NAO_DISPONIVEL in celula_base.value
+    upside_base = ws_dcf[f"B{export_excel.DCF_LINHA_UPSIDE}"]
+    assert upside_base.value == export_excel.NAO_DISPONIVEL
+
+    # Cenário não bloqueado continua com fórmula nativa de verdade.
+    celula_otimista = ws_dcf[f"C{export_excel.DCF_LINHA_PRECO_ALVO}"]
+    assert isinstance(celula_otimista.value, str) and celula_otimista.value.startswith("=")
+
+    # Transparência: o patrimônio (negativo) do cenário base continua
+    # exposto via fórmula nativa normal - só o preço-alvo/upside são
+    # substituídos por texto explícito.
+    celula_patrimonio_base = ws_dcf[f"B{export_excel.DCF_LINHA_PATRIMONIO}"]
+    assert isinstance(celula_patrimonio_base.value, str) and celula_patrimonio_base.value.startswith("=")
+
+
+# ============================================================
 # Degradação sem quebrar o arquivo (ex.: banco sem FCF -> DCF bloqueado)
 # ============================================================
 
