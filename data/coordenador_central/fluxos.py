@@ -24,7 +24,8 @@ from data.coordenador_central import indicadores_setoriais
 from data.coordenador_central import premissas_operacional as premissas_operacional_automatico
 from data.coordenador_central import qualidade_contabil
 from data.coordenador_central import sintese_ia as sintese_ia_comite
-from data.coordenador_central.dcf_operacional import calcular_dcf_operacional
+from data.coordenador_central.dcf import resolver_crescimento_implicito
+from data.coordenador_central.dcf_operacional import calcular_dcf_operacional, resolver_margem_ebit_implicita
 
 # Achado real (auditoria híbrida 2026-11-13, teste ponta a ponta com
 # PETR4 sem mock de rede): o timeout PADRÃO do executor (30s, ver
@@ -351,10 +352,73 @@ def _anexar_dcf_operacional(consolidado: dict, resultados: dict, ticker: str) ->
         resultado["divergencia_vs_motor_agregado_pct"] = divergencia_pct
         resultado["alertas_qualidade"] = _alertas_qualidade_contabil(ticker)
         consolidado["dcf_operacional"] = resultado
+        consolidado["reverse_dcf"] = _reverse_dcf(premissas_dcf, premissas_op, fundamentos.get("preco"))
         _anexar_comparacao_research_dcf(consolidado, premissas_op, ticker)
     except Exception as exc:
         print(f"[fluxos] _anexar_dcf_operacional: falha inesperada: {exc!r}")
         consolidado["dcf_operacional"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
+        motivo_reverse = f"motor operacional falhou antes do reverse DCF: {exc!r}"
+        consolidado["reverse_dcf"] = {
+            "preco_mercado_usado": None,
+            "crescimento_terminal_implicito_motor_agregado": {"disponivel": False, "motivo": motivo_reverse},
+            "margem_ebit_implicita_motor_operacional": {"disponivel": False, "motivo": motivo_reverse},
+            "fonte": None,
+        }
+
+
+def _reverse_dcf(premissas_dcf: dict | None, premissas_op: dict | None, preco_atual) -> dict:
+    """Camada ADITIVA (Reverse DCF, missão "Visão 360 - expor dados
+    ocultos", 2026-12-18): que crescimento perpétuo (motor agregado) e
+    que margem EBIT (motor operacional) o MERCADO já embute no preço de
+    hoje? As duas funções que resolvem isso (data/coordenador_central/
+    dcf.py:resolver_crescimento_implicito, data/coordenador_central/
+    dcf_operacional.py:resolver_margem_ebit_implicita) já existiam
+    prontas, testadas e documentadas (Fase 3/M4, 2026-12-15) - só eram
+    chamadas dentro de premissas_operacional.comparar_premissas_
+    tres_fontes e em teste, nunca no pipeline automático/UI (achado da
+    auditoria que originou esta missão).
+
+    Reaproveita `premissas_dcf`/`premissas_op` JÁ calculados nesta MESMA
+    análise (zero chamada de rede nova) - chama diretamente as duas
+    funções de reverse em vez de `comparar_premissas_tres_fontes`
+    (que também existe pronta) de propósito: aquela função reaproveita
+    `comparar_premissas_research_vs_modelo` por dentro, o que bateria de
+    novo em research_premissas/Supabase NA MESMA análise (já consultado
+    uma vez por `_anexar_comparacao_research_dcf` abaixo) só pra extrair
+    a 3a fonte - esta função evita essa 2a consulta.
+
+    'Sem solução' dentro do intervalo plausível (ambas as funções já
+    retornam isso como resultado VÁLIDO, documentado, nunca um erro) é
+    simplesmente repassado como veio - esta função nunca reinterpreta
+    nem esconde esse caso. Protegida por try/except em cada lado,
+    independentemente - um motor falhar não derruba a leitura do outro
+    (mesmo padrão de robustez do resto deste módulo)."""
+    if isinstance(premissas_dcf, dict):
+        try:
+            agregado = resolver_crescimento_implicito(premissas_dcf, preco_atual)
+        except Exception as exc:
+            agregado = {"disponivel": False, "motivo": f"falha inesperada no reverse do motor agregado: {exc!r}"}
+    else:
+        agregado = {"disponivel": False, "motivo": "premissas do motor agregado não disponíveis para esta análise."}
+
+    if isinstance(premissas_op, dict):
+        try:
+            operacional = resolver_margem_ebit_implicita(premissas_op, preco_atual)
+        except Exception as exc:
+            operacional = {"disponivel": False, "motivo": f"falha inesperada no reverse do motor operacional: {exc!r}"}
+    else:
+        operacional = {"disponivel": False, "motivo": "premissas do motor operacional não disponíveis para esta análise."}
+
+    return {
+        "preco_mercado_usado": preco_atual,
+        "crescimento_terminal_implicito_motor_agregado": agregado,
+        "margem_ebit_implicita_motor_operacional": operacional,
+        "fonte": (
+            "Bisseção sobre os motores de DCF já existentes (data/coordenador_central/dcf.py e "
+            "dcf_operacional.py), achando o parâmetro que faz o preço-alvo de cada modelo bater com o "
+            "preço de mercado REAL de hoje - nunca uma re-estimativa do histórico nem um número digitado."
+        ),
+    }
 
 
 def _alertas_qualidade_contabil(ticker: str) -> list:
@@ -525,6 +589,11 @@ def analisar_ticker(ticker: str, premissas_dcf: dict | None = None, sintese_ia: 
         consolidado = consolidacao.consolidar(resultados, ticker=ticker)
         _anexar_dcf_operacional(consolidado, resultados, ticker)
         _anexar_contexto_setorial(consolidado, resultados, ticker)
+        try:
+            consolidado["resumo_executivo_detalhado"] = consolidacao.montar_resumo_executivo_detalhado(consolidado)
+        except Exception as exc:
+            print(f"[fluxos] montar_resumo_executivo_detalhado: falha inesperada: {exc!r}")
+            consolidado["resumo_executivo_detalhado"] = {"disponivel": False, "motivo": f"falha inesperada: {exc!r}"}
         if sintese_ia:
             _anexar_sintese_ia(consolidado, ticker)
         duracao_ms = int((time.monotonic() - inicio) * 1000)
