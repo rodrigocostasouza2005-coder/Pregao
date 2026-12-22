@@ -328,6 +328,119 @@ def test_serie_historica_br_capex_e_dividendos_sao_so_direcao_nao_julgamento():
     assert serie["dividendos_pagos_ytd"]["tendencia"] == "RECUPERACAO"
 
 
+# ---------------------------------------------------------------------
+# ROIC TTM (2026-12-22, correção da comparação ROIC vs Ke - achado F3
+# CONFIRMED da auditoria 2026-12-22, Crítico): roic_pct (acima) é nível
+# TRIMESTRAL ISOLADO, incompatível em base temporal com Ke (sempre
+# anual) - roic_ttm_pct soma o NOPAT isolado dos últimos 4 trimestres
+# CIVIS CONSECUTIVOS / capital investido do trimestre mais recente dessa
+# janela. Sem janela de 4 consecutivos sem buraco, suspende com motivo
+# explícito - nunca anualiza por aproximação (x4) nem preenche o buraco.
+# ---------------------------------------------------------------------
+
+def _nota_com_ttm(periodo_label, nopat_isolado_abs, capital_investido_atual_abs, roic_pct=None):
+    return {
+        "disponivel": True, "periodo_label": periodo_label,
+        "metricas": {
+            "receita_liquida": {"yoy_variacao_pct": 0.0},
+            "ebit": {"yoy_variacao_pct": 0.0},
+            "lucro_liquido_consolidado": {"yoy_variacao_pct": 0.0},
+        },
+        "margem_bruta_pct": 30.0,
+        "balanco_fluxo_caixa": {
+            "roic_pct": roic_pct,
+            "nopat_isolado_abs": nopat_isolado_abs,
+            "capital_investido_atual_abs": capital_investido_atual_abs,
+        },
+    }
+
+
+def test_roic_ttm_soma_nopat_de_4_trimestres_consecutivos_sobre_capital_mais_recente():
+    """Caso normal: 4 trimestres civis consecutivos (1T a 4T2026), cada
+    um com NOPAT isolado diferente (inclusive um trimestre sazonalmente
+    mais forte, tipo Q4 de varejo) - TTM = soma dos 4 NOPAT / capital
+    investido do trimestre MAIS RECENTE (4T), nunca a média ingênua nem
+    o trimestre isolado x4."""
+    notas = {
+        (2026, 1): _nota_com_ttm("1T2026", 100.0, 1000.0),
+        (2026, 2): _nota_com_ttm("2T2026", 120.0, 1020.0),
+        (2026, 3): _nota_com_ttm("3T2026", 90.0, 1010.0),
+        (2026, 4): _nota_com_ttm("4T2026", 300.0, 1100.0),  # trimestre sazonalmente forte (ex: Q4 varejo)
+    }
+    with patch.object(reviewer, "trimestres_candidatos_br",
+                       return_value=[(2026, 4), (2026, 3), (2026, 2), (2026, 1)]), \
+         patch.object(reviewer, "montar_nota_br", side_effect=lambda t, a, tri: notas[(a, tri)]):
+        serie = reviewer.serie_historica_br("LREN3", n_trimestres=4)
+
+    nopat_ttm_esperado = 100.0 + 120.0 + 90.0 + 300.0
+    roic_ttm_esperado = nopat_ttm_esperado / 1100.0 * 100
+    assert serie["roic_ttm_pct"]["valor"] == pytest.approx(roic_ttm_esperado)
+    assert serie["roic_ttm_pct"]["motivo"] is None
+    # Nunca igual à aproximação ingênua de multiplicar o último
+    # trimestre isolado por 4 (300/1100*100*4) - é exatamente esse tipo
+    # de distorção sazonal que o TTM real evita.
+    roic_ttm_ingenuo = (300.0 / 1100.0 * 100) * 4
+    assert serie["roic_ttm_pct"]["valor"] != pytest.approx(roic_ttm_ingenuo)
+
+
+def test_roic_ttm_suspenso_quando_ha_buraco_no_meio_da_janela():
+    """3T2026 está ausente (DRE indisponível naquele trimestre) - os 4
+    trimestres com dado válido mais recentes (1T2025 a 2T2026, pulando
+    3T2025/4T2025 não, mas faltando 3T2026) NÃO cobrem 12 meses reais
+    consecutivos. TTM deve ficar indisponível com motivo explícito, nunca
+    aproximado somando trimestres não-consecutivos."""
+    notas = {
+        (2025, 4): _nota_com_ttm("4T2025", 80.0, 950.0),
+        (2026, 1): _nota_com_ttm("1T2026", 100.0, 1000.0),
+        (2026, 2): _nota_com_ttm("2T2026", 120.0, 1020.0),
+        (2026, 3): {"disponivel": False, "motivo": "DRE indisponível neste trimestre."},
+        (2026, 4): _nota_com_ttm("4T2026", 300.0, 1100.0),
+    }
+    with patch.object(reviewer, "trimestres_candidatos_br",
+                       return_value=[(2026, 4), (2026, 3), (2026, 2), (2026, 1), (2025, 4)]), \
+         patch.object(reviewer, "montar_nota_br", side_effect=lambda t, a, tri: notas[(a, tri)]):
+        serie = reviewer.serie_historica_br("LREN3", n_trimestres=5)
+
+    assert serie["roic_ttm_pct"]["valor"] is None
+    assert "CONSECUTIVOS" in serie["roic_ttm_pct"]["motivo"]
+
+
+def test_roic_ttm_suspenso_quando_menos_de_4_trimestres_com_dado():
+    """Empresa com só 2 trimestres de histórico disponível (ex: recém-
+    listada) - nunca aproxima TTM com menos de 4 pontos reais."""
+    notas = {
+        (2026, 1): _nota_com_ttm("1T2026", 100.0, 1000.0),
+        (2026, 2): _nota_com_ttm("2T2026", 120.0, 1020.0),
+    }
+    with patch.object(reviewer, "trimestres_candidatos_br", return_value=[(2026, 2), (2026, 1)]), \
+         patch.object(reviewer, "montar_nota_br", side_effect=lambda t, a, tri: notas[(a, tri)]):
+        serie = reviewer.serie_historica_br("NOVA3", n_trimestres=2)
+
+    assert serie["roic_ttm_pct"]["valor"] is None
+    assert serie["roic_ttm_pct"]["motivo"] is not None
+
+
+def test_roic_ttm_nao_quebra_quando_nopat_ou_capital_ausente_em_algum_trimestre():
+    """Trimestre com roic_pct calculado mas, por algum motivo, sem
+    nopat_isolado_abs/capital_investido_atual_abs (defensivo - não deve
+    acontecer na prática, já que ambos são preenchidos juntos em
+    _montar_balanco_fluxo_caixa, mas a série não pode quebrar nem
+    inventar valor se isso ocorrer)."""
+    notas = {
+        (2026, 1): _nota_com_ttm("1T2026", None, None, roic_pct=5.0),
+        (2026, 2): _nota_com_ttm("2T2026", 120.0, 1020.0),
+        (2026, 3): _nota_com_ttm("3T2026", 90.0, 1010.0),
+        (2026, 4): _nota_com_ttm("4T2026", 300.0, 1100.0),
+    }
+    with patch.object(reviewer, "trimestres_candidatos_br",
+                       return_value=[(2026, 4), (2026, 3), (2026, 2), (2026, 1)]), \
+         patch.object(reviewer, "montar_nota_br", side_effect=lambda t, a, tri: notas[(a, tri)]):
+        serie = reviewer.serie_historica_br("LREN3", n_trimestres=4)
+
+    assert serie["roic_ttm_pct"]["valor"] is None
+    assert serie["roic_ttm_pct"]["motivo"] is not None
+
+
 def test_serie_historica_br_exception_num_trimestre_e_logada_e_pulada(capsys):
     """Achado real (auditoria de continuação, 2026-11-23): único bloco
     except deste arquivo sem log (os outros sempre fazem print/

@@ -636,11 +636,20 @@ def test_despachante_escolhe_pvp_gordon_para_seguradora():
 # ============================================================
 # roic_vs_ke (2026-12-04, Fase 3 da missão "indicadores fundamentalistas"
 # - docs/auditoria-indicadores-fundamentalistas-20261203.md, item 31):
-# compara ROIC trimestral (CVM, via serie_historica_br) contra Ke (CAPM) -
+# compara ROIC (CVM, via serie_historica_br) contra Ke (CAPM) -
 # reaproveita contexto_macro()/_ke_capm já testados acima, zero fórmula
 # nova. Validado com rede real (ANBIMA/Focus) contra beta/ROIC plausíveis
 # de PETR4/WEGE3/ITUB4 antes de escrever estes testes mockados (mesma
 # convenção do resto deste arquivo - ver docstring do módulo no topo).
+#
+# CORREÇÃO 2026-12-22 (achado F3 CONFIRMED da auditoria 2026-12-22,
+# Crítico): o parâmetro `roic_ttm_pct` destes testes representa o ROIC
+# JÁ EM BASE TTM (não mais o trimestral isolado) - os valores numéricos
+# usados abaixo (15.0, 5.0 etc.) são só exemplos genéricos, a MECÂNICA da
+# função (subtração/motivo/rótulo) não mudou, só a semântica do dado de
+# entrada. Testes de que o TTM em si é calculado corretamente (soma de
+# NOPAT de 4 trimestres consecutivos, suspensão quando não há janela sem
+# buraco) estão em tests/test_earnings_reviewer_balanco_fluxo_caixa.py.
 # ============================================================
 
 def test_roic_vs_ke_calcula_diferenca_em_pp_quando_os_dois_existem():
@@ -670,6 +679,23 @@ def test_roic_vs_ke_diferenca_negativa_quando_roic_abaixo_do_custo_de_capital():
     resultado = pa.roic_vs_ke(5.0, 1.5)
     assert resultado["diferenca_pp"] < 0
     assert resultado["motivo"] is None
+
+
+def test_roic_vs_ke_repassa_motivo_real_quando_ttm_suspenso():
+    """Quando serie_historica_br não consegue montar um TTM real (ex:
+    buraco de trimestre no meio da janela), ela devolve roic_ttm_pct=None
+    com um motivo específico - roic_vs_ke precisa repassar ESSE motivo
+    (não um genérico "ROIC trimestral (CVM)") pra quem for investigar por
+    quê a comparação sumiu."""
+    motivo_real = (
+        "ROIC TTM indisponível: menos de 4 trimestres civis CONSECUTIVOS "
+        "(sem trimestre faltante no meio da janela) com NOPAT e capital "
+        "investido calculáveis."
+    )
+    resultado = pa.roic_vs_ke(None, 0.6067, roic_ttm_motivo=motivo_real)
+    assert resultado["roic_pct"] is None
+    assert resultado["diferenca_pp"] is None
+    assert motivo_real in resultado["motivo"]
 
 
 def test_roic_vs_ke_motivo_quando_roic_ausente():

@@ -510,7 +510,7 @@ def test_indicadores_novos_fase3_20261204_renderizam_com_dado_completo():
     assert "CONVERSÃO EBITDA→CAIXA" in textos
     assert "GIRO DE ATIVOS" in textos
     assert "Eficiência" in textos
-    assert "ROIC − Ke" in textos
+    assert "ROIC (TTM) − Ke" in textos
     # ressalva obrigatória: nunca apresenta Ke como WACC completo
     assert "WACC completo" in textos
     assert "Ke (CAPM)" in textos
@@ -527,7 +527,7 @@ def test_roic_ke_com_motivo_mostra_traco_sem_dado_fabricado():
     }
     at = _roda(_script(roic_ke=roic_ke))
     textos = _textos(at)
-    assert "ROIC − Ke" in textos
+    assert "ROIC (TTM) − Ke" in textos
     assert "WACC completo" in textos
 
 

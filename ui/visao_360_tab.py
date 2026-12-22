@@ -1382,7 +1382,16 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
     # calculado pelo Comitê (indicadores_comite, CVM) + beta já lido de
     # linha_valuation - zero fonte nova. Ver ressalva explícita no
     # rótulo devolvido (Ke, nunca WACC completo).
-    roic_ke = premissas_automaticas.roic_vs_ke(indicadores_comite.get("roic_trimestral_pct"), linha.get("beta"))
+    # 2026-12-22 (correção ROIC vs Ke, achado F3 da auditoria): passa o
+    # ROIC em base TTM (data/earnings/reviewer.py:serie_historica_br),
+    # nunca mais o trimestral isolado (bases temporais incompatíveis com
+    # o Ke anual - ver docstring de roic_vs_ke). "ROIC TRIMESTRAL" (linha
+    # abaixo) continua usando o nível isolado, sem relação com esta
+    # comparação.
+    roic_ke = premissas_automaticas.roic_vs_ke(
+        indicadores_comite.get("roic_ttm_pct"), linha.get("beta"),
+        roic_ttm_motivo=indicadores_comite.get("roic_ttm_motivo"),
+    )
 
     def num(valor, casas=2, sufixo="", prefixo=""):
         if not isinstance(valor, (int, float)) or isinstance(valor, bool):
@@ -1465,11 +1474,15 @@ def _render_fundamentos(ticker: str, linha: dict | None, consolidado: dict | Non
             # múltiplo isolado; rótulo deixa explícito que Ke não é WACC
             # completo (falta Kd real - ver docstring de
             # data/coordenador_central/premissas_automaticas.py).
-            ("ROIC − Ke (p.p.)", roic_ke_diferenca, roic_ke.get("rotulo_ke")),
+            ("ROIC (TTM) − Ke (p.p.)", roic_ke_diferenca, roic_ke.get("rotulo_ke")),
         ], "ROE/ROA/margens vêm do ponto atual (yfinance); ROIC só existe quando o Comitê já "
            "analisou o ticker (exige alíquota efetiva real e balanço no mesmo trimestre - nunca "
-           "aproximado com alíquota-padrão). Ke (CAPM) usa o mesmo beta/Rf/ERP do DCF automático - "
-           "NÃO é WACC completo (sem Kd real, falta despesa financeira isolada na CVM)."),
+           "aproximado com alíquota-padrão). 'ROIC TRIMESTRAL' é o nível do último trimestre "
+           "isolado (não anualizado, só pra tendência); 'ROIC (TTM) − Ke' usa o ROIC somado dos "
+           "últimos 4 trimestres consecutivos (mesma base anual do Ke) - os dois nunca são o mesmo "
+           "número de propósito, bases temporais diferentes. Ke (CAPM) usa o mesmo beta/Rf/ERP do "
+           "DCF automático - NÃO é WACC completo (sem Kd real, falta despesa financeira isolada na "
+           "CVM)."),
         ("Crescimento", [
             ("RECEITA LÍQUIDA YoY", receita_yoy_valor, receita_yoy_nota),
             ("LUCRO YoY", lucro_yoy_valor, "yfinance · ponto atual"),

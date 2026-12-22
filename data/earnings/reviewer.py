@@ -322,6 +322,15 @@ def _montar_balanco_fluxo_caixa(ticker: str, ano: int, trimestre: int, metricas:
         "metodo_dfc": None,
         "ebitda_ytd": None, "ebitda_ytd_ano_anterior": None, "ebitda_ytd_yoy_variacao_pct": None,
         "roic_pct": None, "aliquota_efetiva_pct": None,
+        # nopat_isolado_abs/capital_investido_atual_abs (2026-12-22,
+        # correção ROIC vs Ke): mesmos numerador/denominador que
+        # _roic_pct já calcula internamente pra virar a RAZÃO do
+        # trimestre isolado - expostos aqui separadamente só pra
+        # permitir somar NOPAT de vários trimestres (TTM) em
+        # serie_historica_br sem reconstruir a conta a partir do
+        # percentual arredondado. Preenchidos nas MESMAS condições de
+        # roic_pct (ver abaixo) - nunca um teria valor sem o outro.
+        "nopat_isolado_abs": None, "capital_investido_atual_abs": None,
         # conversao_ebitda_caixa_pct (2026-12-04, Fase 3 da missão
         # "indicadores fundamentalistas" - item classificado "trivial" na
         # auditoria docs/auditoria-indicadores-fundamentalistas-20261203.md:
@@ -374,6 +383,19 @@ def _montar_balanco_fluxo_caixa(ticker: str, ano: int, trimestre: int, metricas:
             bloco["roic_pct"] = _roic_pct(
                 ebit_isolado, aliquota, patrimonio_liquido, divida_total, caixa_equivalentes,
             )
+            # Duplica (não refatora) a conta de capital investido/NOPAT já
+            # feita dentro de _roic_pct - de propósito: _roic_pct é função
+            # pura testada isoladamente (ver tests/test_earnings_reviewer*),
+            # preferível duplicar 2 linhas de aritmética a mudar sua
+            # assinatura/retorno pra expor componentes internos.
+            if (
+                ebit_isolado is not None and patrimonio_liquido is not None
+                and divida_total is not None and caixa_equivalentes is not None
+            ):
+                capital_investido_calc = patrimonio_liquido + divida_total - caixa_equivalentes
+                if capital_investido_calc > 0:
+                    bloco["capital_investido_atual_abs"] = capital_investido_calc
+                    bloco["nopat_isolado_abs"] = ebit_isolado * (1 - aliquota)
             if bloco["roic_pct"] is None:
                 # Mesma distinção de _roic_pct: componente do balanço
                 # ausente é "não pôde ser obtido"; os três presentes com
@@ -850,6 +872,7 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
     )
 
     notas = []
+    periodos_notas = []  # (ano, tri) 1:1 com `notas` - só pra checar consecutividade real do TTM abaixo
     bloqueio_setor = None
     for ano, tri in reversed(candidatos):  # mais antigo primeiro
         try:
@@ -867,6 +890,7 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
             continue
         if nota.get("disponivel"):
             notas.append(nota)
+            periodos_notas.append((ano, tri))
         elif "plano de contas" in (nota.get("motivo") or ""):
             bloqueio_setor = nota["motivo"]
             break  # mesmo motivo bloquearia todos os trimestres - não repete a consulta
@@ -896,6 +920,59 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
     # já descarta None, então a série fica só com os pontos reais.
     bfc = lambda n: n.get("balanco_fluxo_caixa") or {}  # noqa: E731
     roic_niveis = _serie(lambda n: bfc(n).get("roic_pct"))
+
+    # ROIC TTM (2026-12-22, correção da comparação ROIC vs Ke - achado
+    # F3 da auditoria 2026-12-22): `roic_niveis` acima é NÍVEL TRIMESTRAL
+    # ISOLADO (de propósito, não anualizado - ver comentário em
+    # _roic_pct/_montar_balanco_fluxo_caixa), correto pra mostrar
+    # tendência trimestre a trimestre, mas INCOMPATÍVEL em base temporal
+    # com Ke (CAPM, sempre anual) - comparar os dois direto (como
+    # premissas_automaticas.roic_vs_ke fazia) rotulava quase qualquer
+    # empresa saudável como destruidora de valor.
+    #
+    # ROIC TTM = soma do NOPAT isolado dos ÚLTIMOS 4 TRIMESTRES CIVIS
+    # CONSECUTIVOS com dado completo (nunca só "os últimos 4 disponíveis"
+    # - se houver um buraco no meio, os 4 pontos cobrem mais de 12 meses
+    # reais e deixam de ser TTM) / capital investido do TRIMESTRE MAIS
+    # RECENTE dessa janela (ponto no tempo, não média dos 4 - balanço é
+    # saldo, não fluxo; usar a média exigiria o balanço de um 5º
+    # trimestre, fora da janela hoje pedida por data/market_researcher.py
+    # via n_trimestres default=4 - simplificação documentada, não
+    # escondida). Somar o NOPAT de 4 trimestres JÁ absorve a maior parte
+    # da sazonalidade (ex: varejo com Q4 forte) sem precisar de ajuste
+    # sazonal separado - multiplicar 1 trimestre isolado por 4, que é o
+    # que a comparação fazia antes via roic_pct cru, NÃO absorve.
+    #
+    # Se não houver 4 trimestres consecutivos com NOPAT/capital investido
+    # válidos nesta janela (empresa recém-listada, trimestre com balanço
+    # indisponível no meio, etc.), a comparação é SUSPENSA com motivo
+    # explícito - nunca anualizado por aproximação (ex: x4) nem com buraco
+    # preenchido silenciosamente.
+    def _trimestre_seguinte(periodo):
+        ano_p, tri_p = periodo
+        return (ano_p, tri_p + 1) if tri_p < 4 else (ano_p + 1, 1)
+
+    _pontos_ttm = [
+        (periodo, bfc(n).get("nopat_isolado_abs"), bfc(n).get("capital_investido_atual_abs"))
+        for periodo, n in zip(periodos_notas, notas)
+    ]
+    _pontos_ttm_validos = [p for p in _pontos_ttm if p[1] is not None and p[2] is not None]
+    roic_ttm_pct = None
+    roic_ttm_motivo = (
+        "ROIC TTM indisponível: menos de 4 trimestres civis CONSECUTIVOS (sem "
+        "trimestre faltante no meio da janela) com NOPAT e capital investido "
+        "calculáveis - nunca anualizado por aproximação (x4) nem com buraco "
+        "preenchido silenciosamente. Use o nível trimestral isolado (não "
+        "anualizado) só como ponto de tendência, nunca em comparação com Ke/WACC."
+    )
+    if len(_pontos_ttm_validos) >= 4:
+        _janela = _pontos_ttm_validos[-4:]
+        _consecutivos = all(
+            _trimestre_seguinte(_janela[i - 1][0]) == _janela[i][0] for i in range(1, 4)
+        )
+        if _consecutivos:
+            roic_ttm_pct = sum(p[1] for p in _janela) / _janela[-1][2] * 100
+            roic_ttm_motivo = None
     divida_liquida_niveis = _serie(lambda n: bfc(n).get("divida_liquida_atual"))
     divida_liquida_yoy = _serie(lambda n: bfc(n).get("divida_liquida_yoy_variacao_pct"))
     # _tendencia() assume "valor sobe" = RECUPERACAO (convenção usada pra
@@ -925,6 +1002,7 @@ def serie_historica_br(ticker: str, n_trimestres: int = 4) -> dict:
         "lucro_liquido_consolidado": {"yoy_pct_serie": lucro_yoy, "tendencia": _tendencia(lucro_yoy)},
         "margem_bruta_pct": {"serie": margem_bruta_niveis, "tendencia": _tendencia(margem_bruta_niveis)},
         "roic_pct": {"serie": roic_niveis, "tendencia": _tendencia(roic_niveis)},
+        "roic_ttm_pct": {"valor": roic_ttm_pct, "motivo": roic_ttm_motivo},
         "divida_liquida": {
             "serie": divida_liquida_niveis, "yoy_pct_serie": divida_liquida_yoy,
             "tendencia": divida_liquida_tendencia,
