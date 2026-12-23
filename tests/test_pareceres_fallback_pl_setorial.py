@@ -145,3 +145,45 @@ def test_pl_mantido_no_fallback_quando_consistente_com_pvp_roe_caso_itub4():
     assert parecer["preco_alvo_pl_setorial"] == 39.14 * 5.75 / 9.253
     assert parecer["limitacoes"] == []
     assert not any("descartado" in c.lower() for c in parecer["contras"])
+
+
+# ============================================================
+# Guard de patrimônio negativo no DCF (Etapa 1.2, 2026-12-22) - distinguir
+# "DCF bloqueado por patrimônio negativo" de "DCF indisponível por falta de
+# premissas": premissas aqui são COMPLETAS (dcf["disponivel"] True), só o
+# cenário-base projeta patrimônio negativo (dívida líquida > valor da
+# firma nesse cenário) - ver data/coordenador_central/dcf.py:calcular_dcf.
+# ============================================================
+
+def test_dcf_bloqueado_por_patrimonio_negativo_nao_finge_metodo_dcf_nem_falta_de_premissas():
+    premissas_dcf = {
+        "fcf_base": 1000.0, "wacc": 0.12, "g_terminal": 0.03,
+        "crescimento_fcf_otimista": 0.12, "crescimento_fcf_base": 0.08,
+        "crescimento_fcf_pessimista": 0.02,
+        # Valor da firma do cenário base com estas taxas é ~R$14.030,80 -
+        # dívida líquida acima disso cruza pro guard de patrimônio negativo.
+        "divida_liquida": 14500.0, "acoes": 100.0,
+        "fonte_premissas": "teste", "data_base": "2026-12-22",
+    }
+    analise = {
+        "fundamentos": {"preco": 20.0, "pl": 9.0, "roe": 15.0, "pvp": 1.2, "moeda": "R$"},
+        "comparativo_setorial": {"pl_mediana": 10.0, "roe_mediana": 14.0},
+        "premissas_dcf": premissas_dcf,
+    }
+    parecer = _parecer_valuation(analise, {}, [])
+
+    # Premissas eram suficientes - não é o caso "DCF indisponível".
+    assert parecer["dcf"]["disponivel"] is True
+    assert parecer["dcf"]["cenarios"]["base"]["disponivel"] is False
+    # Sem outro preço-alvo, cai pro fallback de P/L setorial (número
+    # inalterado - só a explicação do porquê do DCF não decidir muda).
+    assert parecer["preco_alvo"] == parecer["preco_alvo_pl_setorial"]
+    # O método não pode alegar "DCF... como alvo principal" (seria falso -
+    # quem decidiu foi o P/L) nem "falta de premissas" (também falso - o
+    # bloqueio é do guard de patrimônio, não de dado ausente).
+    assert "alvo principal" not in parecer["metodo"]
+    assert parecer["metodo"] != "Preço atual × P/L mediano setorial ÷ P/L atual; DCF não calculado por falta de premissas explícitas."
+    assert "patrim" in parecer["metodo"].lower()
+    assert "patrim" in (parecer["preco_alvo_rotulo"] or "").lower()
+    assert any("patrim" in c.lower() for c in parecer["contras"])
+    assert any("patrim" in c.lower() for c in parecer["limitacoes"])

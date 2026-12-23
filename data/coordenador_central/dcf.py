@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from math import isfinite
 
+from data.coordenador_central.premissas_automaticas import TIPO_BLOQUEIO_REJEICAO_MODELO
+
 
 CENARIOS = {
     "otimista": "OTIMISTA",
@@ -102,12 +104,8 @@ def calcular_dcf(premissas: dict | None, preco_atual=None) -> dict:
         vp_terminal = valor_terminal / ((1 + wacc) ** 5)
         valor_empresa = pv_fluxos + vp_terminal
         valor_patrimonio = valor_empresa - divida
-        valor_por_acao = valor_patrimonio / acoes
-        upside = (
-            (valor_por_acao / float(preco_atual) - 1) * 100
-            if _num(preco_atual) is not None and float(preco_atual) > 0 else None
-        )
-        cenarios[chave] = {
+
+        campos_comuns = {
             "rotulo": rotulo, "crescimento_fcf": crescimento,
             "wacc": wacc, "g_terminal": g,
             "valor_presente_fluxos": pv_fluxos,
@@ -116,8 +114,40 @@ def calcular_dcf(premissas: dict | None, preco_atual=None) -> dict:
             "valor_empresa": valor_empresa,
             "divida_liquida": divida,
             "valor_patrimonio": valor_patrimonio,
-            "acoes": acoes, "preco_alvo": valor_por_acao,
-            "upside_pct": upside, "projecao": projecao,
+            "acoes": acoes, "projecao": projecao,
+        }
+        if valor_patrimonio <= 0:
+            # Guard de patrimônio negativo (mesmo racional do RAIL3 em
+            # dcf_operacional.py:calcular_dcf_operacional - responsabilidade
+            # limitada dos acionistas nunca permite valor de patrimônio
+            # negativo; um DCF que chega lá está reportando um artefato de
+            # modelo, não um preço). Replicado aqui POR CENÁRIO (não uma vez
+            # só, como no motor operacional) porque calcular_dcf produz três
+            # cenários independentes (otimista/base/pessimista) - cada um
+            # com sua própria dívida líquida subtraída do mesmo valor da
+            # firma, então cada um pode cruzar pra patrimônio negativo em
+            # pontos diferentes (tipicamente o pessimista primeiro).
+            motivo = (
+                f"DCF ({rotulo.lower()}) projeta valor da firma de R$ {valor_empresa:,.2f} — menor que a "
+                f"dívida líquida informada (R$ {divida:,.2f}). Resultaria em valor de patrimônio negativo "
+                f"(R$ {valor_patrimonio:,.2f}), que não existe economicamente (responsabilidade limitada "
+                "dos acionistas). Preço-alvo não calculado neste cenário em vez de apresentar um valor "
+                "estruturalmente negativo sem significado econômico."
+            )
+            cenarios[chave] = {
+                **campos_comuns, "disponivel": False, "motivo": motivo,
+                "tipo_bloqueio": TIPO_BLOQUEIO_REJEICAO_MODELO,
+                "preco_alvo": None, "upside_pct": None,
+            }
+            continue
+        valor_por_acao = valor_patrimonio / acoes
+        upside = (
+            (valor_por_acao / float(preco_atual) - 1) * 100
+            if _num(preco_atual) is not None and float(preco_atual) > 0 else None
+        )
+        cenarios[chave] = {
+            **campos_comuns, "disponivel": True, "motivo": None, "tipo_bloqueio": None,
+            "preco_alvo": valor_por_acao, "upside_pct": upside,
         }
 
     return {
@@ -168,13 +198,22 @@ def calcular_sensibilidade_dcf(
             variacao["crescimento_fcf_base"] = crescimento
             calculo = calcular_dcf(variacao, preco_atual=preco_atual)
             base_cenario = ((calculo.get("cenarios") or {}).get("base") or {})
+            # Disponibilidade da CÉLULA depende de dois guards independentes:
+            # o de `calcular_dcf` como um todo (premissas insuficientes) e o
+            # de patrimônio negativo do próprio cenário "base" nesta variação
+            # específica de WACC/crescimento (ver guard em `calcular_dcf`
+            # acima) - sem o segundo, uma célula bloqueada reportaria
+            # `disponivel=True` com `preco_alvo=None`, que os consumidores
+            # (Excel, Visão 360) tratam como ausência silenciosa de dado, não
+            # como o resultado explícito que o guard pretende comunicar.
+            disponivel_celula = bool(calculo.get("disponivel")) and bool(base_cenario.get("disponivel", True))
             celulas.append({
                 "delta_crescimento": float(delta_crescimento),
                 "crescimento_fcf": crescimento,
                 "preco_alvo": base_cenario.get("preco_alvo"),
                 "upside_pct": base_cenario.get("upside_pct"),
-                "disponivel": bool(calculo.get("disponivel")),
-                "motivo": calculo.get("motivo"),
+                "disponivel": disponivel_celula,
+                "motivo": calculo.get("motivo") or (None if disponivel_celula else base_cenario.get("motivo")),
             })
         linhas.append({
             "delta_wacc": float(delta_wacc),
@@ -236,6 +275,16 @@ def _preco_alvo_em_g(premissas: dict, g: float, cenario: str, preco_atual=None) 
             "campos_faltantes": resultado.get("campos_faltantes"), "preco_alvo": None,
         }
     cenario_dict = (resultado.get("cenarios") or {}).get(cenario) or {}
+    # Guard de patrimônio negativo é POR CENÁRIO (ver `calcular_dcf`) - pode
+    # bloquear este `cenario` mesmo com `resultado["disponivel"]` True (as
+    # premissas em si eram suficientes). Sem este check, `preco_alvo` viria
+    # `None` com `disponivel=True` pro chamador, que faz aritmética direta
+    # sobre ele (bisseção em `resolver_crescimento_implicito`) - quebraria.
+    if not cenario_dict.get("disponivel", True):
+        return {
+            "disponivel": False, "motivo": cenario_dict.get("motivo"),
+            "campos_faltantes": [], "preco_alvo": None,
+        }
     return {"disponivel": True, "motivo": None, "preco_alvo": cenario_dict.get("preco_alvo")}
 
 
@@ -256,9 +305,14 @@ def resolver_crescimento_implicito(
 
     Nunca lança exceção e nunca força um g fora do domínio: qualquer
     indisponibilidade (premissas insuficientes, motor já bloqueado antes
-    do reverse, ou preço de mercado implicando g negativo) volta como
+    do reverse, guard de patrimônio negativo bloqueando g baixo, ou preço
+    de mercado implicando g fora do que sobra do domínio) volta como
     `disponivel=False` com `motivo` explícito - resultado VÁLIDO do
-    reverse, não um erro de bisseção.
+    reverse, não um erro de bisseção. Quando o guard de patrimônio
+    negativo de `calcular_dcf` bloqueia g=0%, o domínio efetivo de busca
+    passa a ser [piso, WACC) em vez de [0, WACC) - `piso` é achado por
+    bisseção sobre a disponibilidade (não sobre o preço), nunca sobre g=0
+    presumido disponível sem checar.
 
     Retorna, quando `disponivel=True`: `g_terminal_implicito`, o
     preço-alvo recalculado com esse g (`preco_alvo_round_trip` - prova de
@@ -282,35 +336,88 @@ def resolver_crescimento_implicito(
         return {**base_retorno, "motivo": "WACC/Ke ausente ou não positivo; reverse não calcula sem a taxa de desconto."}
     base_retorno["wacc"] = wacc
 
+    teto_dominio = wacc - max(wacc * 1e-9, 1e-12)
     probe_lo = _preco_alvo_em_g(p, 0.0, cenario, preco_atual=preco_num)
+    piso_dominio = 0.0
     if not probe_lo["disponivel"]:
-        return {
-            **base_retorno,
-            "motivo": "premissas insuficientes pro motor agregado, independente de g_terminal: " + str(probe_lo.get("motivo")),
-            "campos_faltantes": probe_lo.get("campos_faltantes"),
-        }
-    preco_em_g0 = probe_lo["preco_alvo"]
-    if preco_num < preco_em_g0 * (1 - tolerancia_relativa):
-        return {
-            **base_retorno,
-            "motivo": (
+        # Duas causas possíveis, e só uma delas é "independente de
+        # g_terminal": (a) premissas insuficientes (faltam campos) -
+        # bloqueia em QUALQUER g, inclusive no teto do domínio; (b) o guard
+        # de patrimônio negativo (ver `calcular_dcf`) - bloqueia só pra g
+        # BAIXO, porque valor_empresa(g) é monótono crescente em g (Gordon
+        # Growth: valor_terminal = fcf_terminal/(wacc-g) cresce com g), e
+        # existe g mais alto dentro do domínio onde o patrimônio deixa de
+        # ser negativo. Confirma qual caso é checando o teto do domínio: se
+        # falhar lá também, é (a) - motivo verdadeiramente g-independente.
+        probe_teto_inicial = _preco_alvo_em_g(p, teto_dominio, cenario, preco_atual=preco_num)
+        if not probe_teto_inicial["disponivel"]:
+            return {
+                **base_retorno,
+                "motivo": (
+                    "motor agregado indisponível em todo o domínio [0, WACC) - mesmo no teto do intervalo "
+                    f"de g_terminal aceito ({teto_dominio:.2%}): " + str(probe_teto_inicial.get("motivo"))
+                ),
+                "campos_faltantes": probe_lo.get("campos_faltantes") or probe_teto_inicial.get("campos_faltantes"),
+            }
+        # Bisseção sobre o booleano "disponível" (não sobre preço) pra achar
+        # a fronteira onde o guard de patrimônio negativo deixa de bloquear
+        # - mesmo padrão de `fronteira_lo` em dcf_operacional.py:
+        # resolver_margem_ebit_implicita (lá sobre delta de margem EBIT,
+        # aqui sobre g_terminal; ambos monótonos, cruzam a fronteira
+        # exatamente uma vez).
+        lo_fronteira, hi_fronteira = 0.0, teto_dominio
+        for _ in range(max_iteracoes):
+            if (hi_fronteira - lo_fronteira) < 1e-12:
+                break
+            meio_fronteira = (lo_fronteira + hi_fronteira) / 2
+            if _preco_alvo_em_g(p, meio_fronteira, cenario, preco_atual=preco_num)["disponivel"]:
+                hi_fronteira = meio_fronteira
+            else:
+                lo_fronteira = meio_fronteira
+        piso_dominio = hi_fronteira
+        probe_lo = _preco_alvo_em_g(p, piso_dominio, cenario, preco_atual=preco_num)
+        if not probe_lo["disponivel"]:
+            return {
+                **base_retorno,
+                "motivo": (
+                    "guard de patrimônio negativo bloqueia o motor agregado em praticamente todo o domínio "
+                    "[0, WACC) numericamente alcançável - a busca pela fronteira disponível/bloqueada não "
+                    "convergiu pra um ponto utilizável."
+                ),
+                "tipo_resultado": "SEM_SOLUCAO_GUARD_PATRIMONIO_NEGATIVO",
+            }
+    preco_em_piso = probe_lo["preco_alvo"]
+    if preco_num < preco_em_piso * (1 - tolerancia_relativa):
+        if piso_dominio == 0.0:
+            motivo = (
                 f"preço de mercado (R$ {preco_num:,.2f}) é menor que o preço-alvo deste motor mesmo com "
-                f"g_terminal=0% (R$ {preco_em_g0:,.2f}) - o crescimento perpétuo implícito seria negativo, "
+                f"g_terminal=0% (R$ {preco_em_piso:,.2f}) - o crescimento perpétuo implícito seria negativo, "
                 "fora do domínio aceito por calcular_dcf (mesmo guard que bloqueia g negativo pra qualquer "
                 "premissa manual). Sem solução dentro do domínio válido - não é um erro da bisseção."
-            ),
-            "tipo_resultado": "SEM_SOLUCAO_G_IMPLICITO_NEGATIVO",
-            "preco_alvo_em_g_zero": preco_em_g0,
+            )
+            tipo_resultado = "SEM_SOLUCAO_G_IMPLICITO_NEGATIVO"
+        else:
+            motivo = (
+                f"preço de mercado (R$ {preco_num:,.2f}) é menor que o preço-alvo mínimo alcançável dentro do "
+                f"domínio disponível (R$ {preco_em_piso:,.2f}, no piso de g_terminal={piso_dominio:.2%} - abaixo "
+                "disso o guard de patrimônio negativo bloqueia o cálculo, ver `calcular_dcf`). Sem solução "
+                "dentro do domínio válido - não é um erro da bisseção."
+            )
+            tipo_resultado = "SEM_SOLUCAO_ABAIXO_DO_PISO_DISPONIVEL"
+        return {
+            **base_retorno, "motivo": motivo, "tipo_resultado": tipo_resultado,
+            "preco_alvo_em_g_zero": preco_em_piso if piso_dominio == 0.0 else None,
+            "piso_dominio_g": piso_dominio,
         }
-    if abs(preco_num - preco_em_g0) <= tolerancia_relativa * preco_num:
+    if abs(preco_num - preco_em_piso) <= tolerancia_relativa * preco_num:
         return {
             **base_retorno, "disponivel": True, "motivo": None,
-            "g_terminal_implicito": 0.0, "preco_alvo_round_trip": preco_em_g0,
-            "diferenca_round_trip_pct": (preco_em_g0 / preco_num - 1) * 100,
-            "dominio_busca": {"minimo": 0.0, "maximo_teorico": wacc},
+            "g_terminal_implicito": piso_dominio, "preco_alvo_round_trip": preco_em_piso,
+            "diferenca_round_trip_pct": (preco_em_piso / preco_num - 1) * 100,
+            "dominio_busca": {"minimo": piso_dominio, "maximo_teorico": wacc},
         }
 
-    lo, hi = 0.0, wacc - max(wacc * 1e-9, 1e-12)
+    lo, hi = piso_dominio, teto_dominio
     probe_hi = _preco_alvo_em_g(p, hi, cenario, preco_atual=preco_num)
     if not probe_hi["disponivel"] or probe_hi["preco_alvo"] <= preco_num:
         return {
@@ -350,11 +457,13 @@ def resolver_crescimento_implicito(
         "preco_alvo_round_trip": preco_round_trip,
         "diferenca_round_trip_pct": diferenca_pct,
         "iteracoes": iteracoes,
-        "dominio_busca": {"minimo": 0.0, "maximo_teorico": wacc, "maximo_usado_na_busca": hi},
+        "dominio_busca": {"minimo": piso_dominio, "maximo_teorico": wacc, "maximo_usado_na_busca": hi},
         "observacao": (
-            "g_terminal_implicito resolvido por bisseção dentro de [0, WACC) - crescimento perpétuo "
-            "negativo está fora do domínio aceito por este motor (mesmo guard de calcular_dcf), nunca "
-            "forçado. 'preco_alvo_round_trip' recalcula o preço-alvo com o g encontrado - deve bater com "
-            "'preco_mercado' dentro da tolerância, prova de que a bisseção convergiu corretamente."
+            f"g_terminal_implicito resolvido por bisseção dentro de [{piso_dominio:.2%}, WACC) - crescimento "
+            "perpétuo negativo está fora do domínio aceito por este motor (mesmo guard de calcular_dcf), nunca "
+            "forçado; quando o piso é maior que 0%, é porque o guard de patrimônio negativo bloqueava g_terminal "
+            "mais baixo (ver `piso_dominio_g` nos resultados de indisponibilidade acima). 'preco_alvo_round_trip' "
+            "recalcula o preço-alvo com o g encontrado - deve bater com 'preco_mercado' dentro da tolerância, "
+            "prova de que a bisseção convergiu corretamente."
         ),
     }

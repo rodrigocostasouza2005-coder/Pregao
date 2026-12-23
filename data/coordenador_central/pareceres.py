@@ -437,6 +437,15 @@ def _parecer_valuation(dados, comparador, research=None):
     dcf_base = ((dcf.get("cenarios") or {}).get("base") or {}) if dcf.get("disponivel") else {}
     alvo_dcf = _numero(dcf_base.get("preco_alvo"))
     upside_dcf = _numero(dcf_base.get("upside_pct"))
+    # Guard de patrimônio negativo (ver calcular_dcf) bloqueia POR CENÁRIO -
+    # `dcf["disponivel"]` pode ficar True (premissas suficientes) com o
+    # cenário-base especificamente bloqueado (`dcf_base["disponivel"]`
+    # False). Distinguir isso de "premissas insuficientes" importa porque é
+    # um sinal real sobre a empresa (dívida líquida excede o valor da
+    # firma no cenário-base), não uma lacuna de dado - não quero que o
+    # fallback por P/L setorial abaixo (correto como NÚMERO, não há outro
+    # preço-alvo disponível) apague essa informação do parecer.
+    dcf_bloqueado_patrimonio_negativo = bool(dcf.get("disponivel")) and not dcf_base.get("disponivel", True)
 
     # Fix B (2026-12-08, ver _pl_suspeito_por_pvp_roe acima e docs/
     # auditoria-fallback-pl-setorial-20261208.md item 5, achado real do
@@ -460,6 +469,12 @@ def _parecer_valuation(dados, comparador, research=None):
     ) else None
 
     pros, contras, limitacoes = [], [], []
+    if dcf_bloqueado_patrimonio_negativo:
+        texto_patrimonio_negativo = (
+            "DCF (cenário-base) não produziu preço-alvo: " + str(dcf_base.get("motivo") or "")
+        )
+        contras.append(texto_patrimonio_negativo)
+        limitacoes.append(texto_patrimonio_negativo)
     if pl_suspeito:
         pl_implicito_por_pvp_roe = (pvp_proprio / (roe / 100.0)) if roe else None
         trecho_pl_implicito = (
@@ -622,12 +637,24 @@ def _parecer_valuation(dados, comparador, research=None):
     # upside_pct.
     if roe_contradiz_pl_setorial and recomendacao in ("COMPRA", "VENDA"):
         recomendacao = "NEUTRO"
-    metodo = (
-        "DCF de 5 anos + Gordon Growth; cenário-base como alvo principal. "
-        "WACC, crescimento, FCF, dívida e ações vêm das premissas identificadas."
-        if dcf.get("disponivel") else
-        "Preço atual × P/L mediano setorial ÷ P/L atual; DCF não calculado por falta de premissas explícitas."
-    )
+    # Chave aqui é `alvo_dcf is not None`, não `dcf.get("disponivel")`: o
+    # guard de patrimônio negativo (ver calcular_dcf) pode deixar
+    # `dcf["disponivel"]` True com o cenário-base especificamente
+    # bloqueado (alvo_dcf None) - usar o flag errado faria este texto
+    # alegar "DCF... como alvo principal" quando `alvo_principal` abaixo na
+    # verdade já caiu pro fallback de P/L setorial.
+    if alvo_dcf is not None:
+        metodo = (
+            "DCF de 5 anos + Gordon Growth; cenário-base como alvo principal. "
+            "WACC, crescimento, FCF, dívida e ações vêm das premissas identificadas."
+        )
+    elif dcf_bloqueado_patrimonio_negativo:
+        metodo = (
+            "Preço atual × P/L mediano setorial ÷ P/L atual; DCF (cenário-base) bloqueado por patrimônio "
+            "líquido negativo projetado (dívida líquida excede o valor da firma) - não é falta de premissas."
+        )
+    else:
+        metodo = "Preço atual × P/L mediano setorial ÷ P/L atual; DCF não calculado por falta de premissas explícitas."
     return {
         "id": "valuation_comparables", "nome": "Valuation por Múltiplos e Research",
         "recomendacao": recomendacao,
@@ -651,7 +678,12 @@ def _parecer_valuation(dados, comparador, research=None):
         "preco_alvo_rotulo": (
             "DCF: valor presente de 5 anos de FCF + valor terminal por Gordon Growth; ver cenários e premissas."
             if alvo_dcf is not None else
-            "Estimativa mecânica por P/L setorial; DCF indisponível até receber premissas completas. Não é alvo de research."
+            (
+                "Estimativa mecânica por P/L setorial; DCF (cenário-base) bloqueado por patrimônio líquido "
+                "negativo projetado, não por falta de premissas - ver motivo em 'contras'. Não é alvo de research."
+                if dcf_bloqueado_patrimonio_negativo else
+                "Estimativa mecânica por P/L setorial; DCF indisponível até receber premissas completas. Não é alvo de research."
+            )
             if alvo_proprio is not None else None
         ),
         "preco_alvo_pl_setorial": alvo_proprio,

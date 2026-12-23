@@ -1449,6 +1449,14 @@ def controle_dcf_inline(ticker: str, fundamentos: dict | None, historico: dict |
             return
 
         base = resultado["cenarios"]["base"]
+        if not base.get("disponivel", True):
+            # Guard de patrimônio negativo (ver data/coordenador_central/
+            # dcf.py:calcular_dcf) - `resultado["disponivel"]` fica True
+            # (premissas suficientes) mesmo com o cenário-base bloqueado;
+            # sem este check, `alvo`/`upside` abaixo viriam None e a
+            # mensagem mostraria "—" sem explicar o porquê.
+            st.warning(f"DCF (cenário base) não calculado: {base.get('motivo')}")
+            return
         alvo = base["preco_alvo"]
         upside = base.get("upside_pct")
         st.markdown(

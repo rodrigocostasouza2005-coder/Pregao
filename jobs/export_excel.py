@@ -1118,13 +1118,25 @@ def _preencher_dcf(ws, ws_premissas, ticker: str, premissas: dict, resultado_dcf
                  cenario.get("valor_patrimonio"), fmt_moeda)
         _formula(ws, cache_por_aba, coord_acoes, f"={ref_acoes}", cenario.get("acoes"), _FMT_NUMERO_0)
         ws[coord_acoes].fill = FILL_CALCULADO
-        _formula(ws, cache_por_aba, coord_preco_alvo, f"={coord_patrimonio}/{coord_acoes}",
-                 cenario.get("preco_alvo"), fmt_moeda)
+        if not cenario.get("disponivel", True):
+            # Guard de patrimônio negativo (ver data/coordenador_central/
+            # dcf.py:calcular_dcf) - SEM este branch, a fórmula nativa
+            # `=patrimonio/acoes` recalcularia um preço-alvo negativo ao
+            # vivo no Excel mesmo com o Python já tendo bloqueado o
+            # cenário (patrimônio aqui é real e negativo, só o preço-alvo
+            # dele não tem significado econômico - ver motivo acima,
+            # coord_patrimonio continua mostrando o número real).
+            ws[coord_preco_alvo] = f"{NAO_DISPONIVEL} — patrimônio líquido negativo"
+            ws[coord_preco_alvo].alignment = Alignment(wrap_text=True)
+            ws[coord_upside] = NAO_DISPONIVEL
+        else:
+            _formula(ws, cache_por_aba, coord_preco_alvo, f"={coord_patrimonio}/{coord_acoes}",
+                     cenario.get("preco_alvo"), fmt_moeda)
+            upside_cache = cenario.get("upside_pct")
+            _formula(ws, cache_por_aba, coord_upside, f"=({coord_preco_alvo}/{coord_preco_atual}-1)*100",
+                     upside_cache, _FMT_PERCENT_PONTOS)
         ws[coord_preco_alvo].font = FONTE_DESTAQUE
         ws[coord_preco_alvo].fill = FILL_DESTAQUE
-        upside_cache = cenario.get("upside_pct")
-        _formula(ws, cache_por_aba, coord_upside, f"=({coord_preco_alvo}/{coord_preco_atual}-1)*100",
-                 upside_cache, _FMT_PERCENT_PONTOS)
 
 
 # ============================================================
