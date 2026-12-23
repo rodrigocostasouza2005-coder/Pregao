@@ -206,7 +206,7 @@ def _mocks_rede(monkeypatch):
     )
     monkeypatch.setattr(
         export_excel.premissas_automaticas, "roic_vs_ke",
-        lambda roic_pct, beta: _roic_ke_fake(),
+        lambda roic_pct, beta, roic_ttm_motivo=None: _roic_ke_fake(),
     )
     return monkeypatch
 
@@ -542,7 +542,7 @@ def test_indicadores_novos_pr408_aparecem_preenchidos_ticker_normal(_mocks_rede)
         "EV/EBIT": fund["ev_ebit"], "Cobertura de juros": fund["cobertura_juros"],
         "Giro de ativos": fund["giro_ativos"], "FCO (anual)": fund["fco"],
         "CAGR receita (3 anos)": fund["cagr_receita_3a_pct"],
-        "ROIC − Ke (p.p.)": roic_ke["diferenca_pp"],
+        "ROIC (TTM) − Ke (p.p.)": roic_ke["diferenca_pp"],
     }
     for rotulo, valor_esperado in esperado.items():
         linha = _linha_por_rotulo(ws, rotulo)
@@ -595,7 +595,7 @@ def test_roic_ke_rotulo_nunca_diz_wacc_completo(_mocks_rede):
     dados = export_excel.gerar_workbook_ticker("TESTE3", consolidado=_consolidado_fake())
     wb = _carregar(dados, data_only=False)
     ws = wb["Indicadores Fundamentalistas"]
-    linha = _linha_por_rotulo(ws, "ROIC − Ke (p.p.)")
+    linha = _linha_por_rotulo(ws, "ROIC (TTM) − Ke (p.p.)")
     comentario = ws.cell(row=linha, column=2).comment
     assert comentario is not None
     texto = comentario.text
@@ -610,15 +610,15 @@ def test_roic_ke_indisponivel_mostra_motivo_real(_mocks_rede, monkeypatch):
     NAO_DISPONIVEL sem explicação nenhuma."""
     monkeypatch.setattr(
         export_excel.premissas_automaticas, "roic_vs_ke",
-        lambda roic_pct, beta: _roic_ke_fake(
+        lambda roic_pct, beta, roic_ttm_motivo=None: _roic_ke_fake(
             roic_pct=None, ke_pct=None, diferenca_pp=None,
-            motivo="Indisponível: ROIC trimestral (CVM) e Ke/CAPM (beta ou curva de juros ANBIMA indisponível).",
+            motivo="Indisponível: ROIC TTM (CVM) e Ke/CAPM (beta ou curva de juros ANBIMA indisponível).",
         ),
     )
     dados = export_excel.gerar_workbook_ticker("TESTE3", consolidado=None)
     wb = _carregar(dados, data_only=False)
     ws = wb["Indicadores Fundamentalistas"]
-    linha = _linha_por_rotulo(ws, "ROIC − Ke (p.p.)")
+    linha = _linha_por_rotulo(ws, "ROIC (TTM) − Ke (p.p.)")
     celula = ws.cell(row=linha, column=2)
     assert celula.value == export_excel.NAO_DISPONIVEL
     assert celula.comment is not None

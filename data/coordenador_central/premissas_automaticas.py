@@ -651,15 +651,32 @@ def montar_premissas_pvp_gordon(ticker: str, fundamentos: dict | None) -> dict:
 _ROTULO_KE_NAO_WACC = "Ke (CAPM) - não é WACC completo (falta Kd real, ver docstring deste módulo)"
 
 
-def roic_vs_ke(roic_pct, beta) -> dict:
-    """Compara ROIC (trimestral, não anualizado - data/earnings/
-    reviewer.py:_roic_pct, via serie_historica_br) contra Ke (CAPM) do
-    MESMO ticker - 2026-12-04, Fase 3 da missão "indicadores
-    fundamentalistas" (docs/auditoria-indicadores-fundamentalistas-
-    20261203.md, item 31: "ambos os números já existem em módulos
-    distintos, falta só comparar"). Reaproveita contexto_macro/_ke_capm
-    (MESMA fórmula/constantes já usadas pelo DCF automático acima) -
-    zero fórmula nova, zero fonte de dado nova.
+def roic_vs_ke(roic_ttm_pct, beta, roic_ttm_motivo=None) -> dict:
+    """Compara ROIC em base TTM (data/earnings/reviewer.py:
+    serie_historica_br, chave 'roic_ttm_pct' - soma do NOPAT dos últimos
+    4 trimestres civis CONSECUTIVOS / capital investido do trimestre
+    mais recente dessa janela) contra Ke (CAPM, sempre anual) do MESMO
+    ticker - 2026-12-04, Fase 3 da missão "indicadores fundamentalistas"
+    (docs/auditoria-indicadores-fundamentalistas-20261203.md, item 31:
+    "ambos os números já existem em módulos distintos, falta só
+    comparar"). Reaproveita contexto_macro/_ke_capm (MESMA fórmula/
+    constantes já usadas pelo DCF automático acima) - zero fórmula nova
+    pro Ke, zero fonte de dado nova.
+
+    CORREÇÃO 2026-12-22 (achado F3 CONFIRMED da auditoria 2026-12-22,
+    Crítico): até aqui, este parâmetro recebia o ROIC TRIMESTRAL ISOLADO
+    (não anualizado) e subtraía direto do Ke anual - bases temporais
+    incompatíveis (ROIC trimestral isolado é estruturalmente ~1/4 do
+    equivalente anual), o que classificava quase qualquer empresa
+    saudável como "destruidora de valor". Agora o parâmetro é o ROIC já
+    em base TTM (ver serie_historica_br) - mesma base anual do Ke. Não
+    anualizamos por aproximação simples (x4): somar o NOPAT real dos 4
+    trimestres já absorve sazonalidade (ex: varejo com Q4 forte) sem
+    precisar de ajuste sazonal; multiplicar um trimestre isolado por 4
+    não absorveria. Quando não há 4 trimestres consecutivos com dado
+    completo (empresa recém-listada, trimestre indisponível no meio), a
+    comparação é SUSPENSA (roic_ttm_motivo explica o porquê) - nunca
+    aproximada.
 
     RESSALVA OBRIGATÓRIA (documentada também na auditoria): Ke aqui NÃO
     é WACC completo - falta Kd real (despesa financeira isolada via CVM
@@ -670,17 +687,21 @@ def roic_vs_ke(roic_pct, beta) -> dict:
 
     Retorna {'roic_pct', 'ke_pct', 'diferenca_pp', 'rotulo_ke', 'motivo'}
     - 'motivo' é None quando os dois números existem; caso contrário
-    explica qual dos dois está ausente (ROIC trimestral da CVM ou Ke -
-    que por sua vez depende de beta e da Rf normalizada, ver
-    _rf_normalizada; desde 2026-12-09 não depende mais da curva ANBIMA à
-    vista)."""
+    explica qual dos dois está ausente (ROIC TTM da CVM - incluindo o
+    caso de TTM suspenso por falta de janela consecutiva, repassado via
+    `roic_ttm_motivo` - ou Ke, que por sua vez depende de beta e da Rf
+    normalizada, ver _rf_normalizada; desde 2026-12-09 não depende mais
+    da curva ANBIMA à vista)."""
     ke_info = contexto_macro(beta)
     ke_decimal = ke_info.get("ke_ticker")
-    roic_num = _num(roic_pct)
+    roic_num = _num(roic_ttm_pct)
     if roic_num is None or ke_decimal is None:
         partes_ausentes = []
         if roic_num is None:
-            partes_ausentes.append("ROIC trimestral (CVM)")
+            partes_ausentes.append(
+                f"ROIC TTM (CVM): {roic_ttm_motivo}" if roic_ttm_motivo
+                else "ROIC TTM (CVM)"
+            )
         if ke_decimal is None:
             partes_ausentes.append("Ke/CAPM (beta ou expectativa Focus de IPCA indisponível)")
         return {

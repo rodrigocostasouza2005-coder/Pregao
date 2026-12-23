@@ -424,10 +424,18 @@ def gerar_workbook_ticker(ticker: str, consolidado: dict | None = None) -> bytes
     # Comitê já analisou este ticker) + beta já lido por linha_valuation.
     # Zero fonte nova, zero fórmula nova - roic_vs_ke já deixa explícito
     # (via 'rotulo_ke') que é Ke (CAPM), nunca WACC completo.
+    # 2026-12-22 (correção ROIC vs Ke, achado F3 da auditoria): ROIC em
+    # base TTM, não mais o trimestral isolado - bases temporais
+    # incompatíveis com Ke anual (ver docstring de roic_vs_ke em
+    # data/coordenador_central/premissas_automaticas.py).
     analistas = ((consolidado or {}).get("pareceres_analistas") or {}).get("analistas") or []
     parecer_market_researcher = next((a for a in analistas if a.get("id") == "market_researcher"), None)
-    roic_trimestral_pct = ((parecer_market_researcher or {}).get("indicadores") or {}).get("roic_trimestral_pct")
-    roic_ke = premissas_automaticas.roic_vs_ke(roic_trimestral_pct, (linha or {}).get("beta"))
+    indicadores_market_researcher = (parecer_market_researcher or {}).get("indicadores") or {}
+    roic_ttm_pct = indicadores_market_researcher.get("roic_ttm_pct")
+    roic_ttm_motivo = indicadores_market_researcher.get("roic_ttm_motivo")
+    roic_ke = premissas_automaticas.roic_vs_ke(
+        roic_ttm_pct, (linha or {}).get("beta"), roic_ttm_motivo=roic_ttm_motivo,
+    )
 
     agora = datetime.now(timezone.utc)
 
@@ -778,7 +786,7 @@ def _preencher_indicadores(ws, ticker: str, indicadores: dict | None, linha_dado
          "yfinance · fluxo de caixa operacional do último exercício anual, sem nenhum ajuste - "
          "diferente da conversão EBITDA→caixa (acumulado no ano/YTD, fonte CVM).", False),
         ("CAGR receita (3 anos)", fund.get("cagr_receita_3a_pct"), _FMT_PERCENT_PONTOS, nota_cagr, False),
-        ("ROIC − Ke (p.p.)", roic_ke.get("diferenca_pp"), _FMT_PERCENT_PONTOS, comentario_roic_ke, False),
+        ("ROIC (TTM) − Ke (p.p.)", roic_ke.get("diferenca_pp"), _FMT_PERCENT_PONTOS, comentario_roic_ke, False),
     ]
     for rotulo, valor, fmt, nota, bloqueio_setor_financeiro in campos:
         if valor is None and bloqueio_setor_financeiro and financeiro:
@@ -1272,9 +1280,12 @@ def _preencher_notas(ws, ticker: str, agora: datetime):
         "Dados Históricos: yfinance, via data/prices.py:obter_historico (1 ano, diário).",
         "Indicadores Fundamentalistas: yfinance, via data/prices.py:obter_indicadores (ponto atual) e "
         "data/prices.py:obter_fundamentos_avancados (EV/EBIT, cobertura de juros, giro de ativos, FCO "
-        "anual, CAGR de receita de 3 anos — PR #408); ROIC vs Ke via "
-        "data/coordenador_central/premissas_automaticas.py:roic_vs_ke (só existe quando o Comitê já "
-        "analisou o ticker). EV/EBIT, cobertura de juros e margem bruta não existem para bancos/"
+        "anual, CAGR de receita de 3 anos — PR #408); ROIC (TTM) vs Ke via "
+        "data/coordenador_central/premissas_automaticas.py:roic_vs_ke (ROIC em base TTM — soma do "
+        "NOPAT dos últimos 4 trimestres civis consecutivos / capital investido do trimestre mais "
+        "recente, ver data/earnings/reviewer.py:serie_historica_br — só existe quando o Comitê já "
+        "analisou o ticker e há 4 trimestres consecutivos sem buraco). EV/EBIT, cobertura de juros e "
+        "margem bruta não existem para bancos/"
         "seguradoras (plano de contas COSIF) — aparecem como \"Não disponível\" com o motivo real em "
         "comentário da célula, nunca um número fabricado. Ke é sempre CAPM — NUNCA WACC completo "
         "(falta Kd real).",

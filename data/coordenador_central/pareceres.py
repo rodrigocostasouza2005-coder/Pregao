@@ -272,10 +272,22 @@ def _parecer_market(dados):
     # dentro da tese, sem 1 ponto único pra consultar o indicador bruto).
     roic_ultimo = roic_validos[-1] if roic_validos else None
     receita_yoy_ultimo = receita_validada[-1] if receita_validada else None
+    # roic_ttm_pct (2026-12-22, correção ROIC vs Ke - achado F3 da
+    # auditoria 2026-12-22): já vem pronto de
+    # data/earnings/reviewer.py:serie_historica_br (TTM real, 4
+    # trimestres consecutivos, ver docstring lá) - repassado aqui só
+    # pra chegar até `roic_vs_ke` (chamado na Visão 360/Excel), nunca
+    # recalculado. `roic_trimestral_pct`/`roic_ultimo` acima continuam
+    # intocados - nível trimestral isolado, usado só como ponto de
+    # tendência, nunca mais em comparação com Ke.
+    roic_ttm_info = historico.get("roic_ttm_pct") or {}
+    roic_ttm_pct = roic_ttm_info.get("valor")
+    roic_ttm_motivo = roic_ttm_info.get("motivo")
     _valores_indicadores = (
         roe, margem, divida, fcf, pl, pl_setor, roic_ultimo, receita_yoy_ultimo,
         roa, margem_bruta, divida_bruta, liquidez_corrente, p_fcf,
         ebitda_ytd_yoy_ultimo, fcf_ytd_yoy_ultimo, conversao_ebitda_caixa_ultimo,
+        roic_ttm_pct,
     )
     indicadores = {
         "moeda": fundamentos.get("moeda") or "R$",
@@ -297,6 +309,8 @@ def _parecer_market(dados):
         "ebitda_ytd_yoy_pct": ebitda_ytd_yoy_ultimo,
         "fcf_ytd_yoy_pct": fcf_ytd_yoy_ultimo,
         "conversao_ebitda_caixa_pct": conversao_ebitda_caixa_ultimo,
+        "roic_ttm_pct": roic_ttm_pct,
+        "roic_ttm_motivo": roic_ttm_motivo,
     } if any(v is not None for v in _valores_indicadores) else {}
     return {
         "id": "market_researcher", "nome": "Market Researcher — Analista de Empresas",
